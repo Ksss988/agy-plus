@@ -1,69 +1,73 @@
-# AGY+ (`agy-plus`) 🚀
+# AGY+ (`agy-plus`)
 
-> **All-in-One Non-Invasive Desktop Enhancer & Companion for Google Antigravity IDE / Desktop / `agy` CLI.**  
-> **Google Antigravity（反重力）桌面端零侵入增强助手：本机 CDP 热注入、原生设置扩展、免 TUN 代理启动、无人值守自动审批、会话轨迹接龙与 Skills 管理。**
+Lightweight CDP companion for Google Antigravity 2.0 desktop client. Runs over loopback DevTools protocol (`127.0.0.1:9229`) without modifying `app.asar`.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#)
 
----
+## Features
 
-## ✨ Features / 核心特性
+- **Standalone `AGY+` Control Center (`Alt+P`)**
+  - Mounts a dedicated `AGY+` button next to the sidebar Settings entry (`[data-testid="settings-button"]`) and keeps the official Settings screens untouched.
+- **Dual Typography Scaling**
+  - Independent scaling for UI / Conversation prose (`12px – 24px`) and Code / Terminal blocks (`11px – 22px`).
+- **Live Bilingual Switch (`简体中文` / `English`)**
+  - `WeakMap`-backed DOM translation that switches between Chinese and English in real time without unpacking `app.asar`, skipping `pre`, `code`, `.xterm`, and active editor containers.
+- **Native Labs Unlocker**
+  - One-click toggles for built-in gated Antigravity 2.0 capabilities (`jetski.developer.customFlagOverrides` & provider preferences):
+    - Native Context Window & Model Quota Ring (`[data-testid="context-usage-indicator"]`) next to the send button
+    - Historical Step Forking & Git Worktree Branching
+    - Selection Quoting
+    - Conversation Chapter Navigator
+    - Split View & Bottom Terminal Panel
+    - Keybinding Customization & Developer Flags
+- **Loopback HMR & Proxy Launcher**
+  - Watches `src/injector/modules/*.js` and hot-reloads changes into the running client within 120ms. Supports passing `--proxy-server` on launch.
 
-- **⚡ Zero-Invasion CDP Hot Injection（零侵入 CDP 动态热注入）**
-  - Attaches to running Antigravity 2.0 instances via loopback Chrome DevTools Protocol (`127.0.0.1:9229`) without modifying `app.asar` or `workbench.html`. Survives official auto-updates and preserves macOS code signatures.
-  - 支持毫秒级无重启热重载（HMR）：修改注入层代码保存后 120ms 内自动在运行中的客户端内热替换生效。
-- **🎨 Native UI & Typography Scaling（像素级原生外观与字号微调）**
-  - Seamlessly mounts a native `.agy-card` `Font Size` control row (`12px – 24px` presets & `±1px` stepper) directly inside `Settings -> Appearance`.
-- **🌐 No-TUN Proxy Launcher（免 TUN 代理直连启动）**
-  - Passes `--proxy-server` and `--remote-debugging-port` flags cleanly upon client launch.
-- **🛣️ Roadmap（演进规划）**
-  - [ ] **Prompt Draft Queue（提示词暂存队列）**：AI 执行长任务时在输入框旁暂存下一轮图文指令，回合结束后自动按序发送。
-  - [ ] **Smart Auto-Accept & Auto-Retry（免打扰分级审批 + 异常中断自愈）**：白名单命令自动放行、高危命令拦截告警、网络波动自动重试。
-  - [ ] **Brain Session Reader & Turn Rewind（`transcript.jsonl` 会话阅读器与跨号接龙）**：可视化查看每一步思考与工具耗时，支持任意轮次分支回退与跨账号无缝续接。
-  - [ ] **Skills / Rules / MCP Visual Hub（可视化配置工作台）**：一键管理全局与工作区 `SKILL.md`、Rules 及 MCP 服务。
-
----
-
-## 🚀 Quick Start / 快速上手
+## Quick Start
 
 ```bash
-# Start background bridge and launch/attach Antigravity 2.0
+# Start background bridge (127.0.0.1:47835) and attach/launch Antigravity
 npm start
 
-# Force hot-reload UI payload into running client (<100ms, no restart)
+# Hot-reload injector modules into the running client
 npm run reload
 
-# Check bridge & CDP connection status
+# Check bridge and CDP status
 npm run status
+
+# Run syntax and bundle verification
+npm test
 ```
 
-On Windows, you can also double-click `start-agy-plus.bat`.
+On Windows, you can also run `start-agy-plus.bat`.
 
----
-
-## 🏗️ Project Architecture / 目录结构
+## Project Structure
 
 ```text
 agy-plus/
 ├── bin/
-│   └── agy-plus.js              # Unified CLI entry (start / daemon / reload / status)
+│   └── agy-plus.js              # CLI entry (start / daemon / reload / status)
+├── scripts/
+│   └── check.js                 # Syntax and bundle verification
 ├── src/
 │   ├── core/
-│   │   ├── cdp-client.js        # Zero-dependency RFC6455 WebSocket CDP client & page discovery
-│   │   ├── config-store.js      # Local settings persistence & schema migration
-│   │   └── process-launcher.js  # Cross-platform binary locator & proxy/CDP flag builder
+│   │   ├── cdp-client.js        # Zero-dependency WebSocket CDP client
+│   │   ├── config-store.js      # Local settings persistence
+│   │   └── process-launcher.js  # Binary discovery & launch flag builder
 │   ├── bridge/
-│   │   └── bridge-server.js     # Loopback HTTP RPC bridge + HMR file watcher
+│   │   └── bridge-server.js     # Local HTTP bridge + HMR watcher
 │   └── injector/
-│       └── runtime-payload.js   # Renderer DOM enhancer injected into Antigravity 2.0
+│       ├── runtime-payload.js   # Modular payload assembler
+│       └── modules/
+│           ├── 01-state.js      # State hydration & UI/code font scaling
+│           ├── 02-observer.js   # MutationObserver & Alt+P shortcut
+│           ├── 03-labs.js       # Native hidden flags & preference sync
+│           ├── 04-i18n.js       # Reversible WeakMap zh/en switcher
+│           └── 05-panel.js      # Standalone sidebar button & AGY+ modal
 └── config/
-    └── settings.json            # User runtime preferences (git-ignored)
+    └── settings.json            # Local user preferences (git-ignored)
 ```
 
----
+## License
 
-## 📄 License
-
-Released under the [MIT License](LICENSE).  
-*Disclaimer: This project is an independent community tool and is not affiliated with or endorsed by Google LLC.*
+[MIT](LICENSE)
