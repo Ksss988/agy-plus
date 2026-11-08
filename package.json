@@ -1,0 +1,27 @@
+{
+  "name": "agy-plus",
+  "version": "0.1.0",
+  "description": "AgyPlus (AGY+) — Non-invasive CDP Desktop Enhancer & Companion for Google Antigravity IDE / App / agy CLI",
+  "main": "src/bridge/bridge-server.js",
+  "bin": {
+    "agy-plus": "./bin/agy-plus.js"
+  },
+  "scripts": {
+    "start": "node bin/agy-plus.js start",
+    "daemon": "node bin/agy-plus.js daemon",
+    "reload": "node bin/agy-plus.js reload",
+    "status": "node bin/agy-plus.js status"
+  },
+  "keywords": [
+    "antigravity",
+    "google-antigravity",
+    "antigravity-ide",
+    "agy",
+    "agy-plus",
+    "cdp",
+    "ai-coding",
+    "agent-skills",
+    "mcp"
+  ],
+  "license": "MIT"
+}
