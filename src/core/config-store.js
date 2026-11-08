@@ -5,18 +5,83 @@ const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const CONFIG_DIR = path.join(PROJECT_ROOT, 'config');
 const SETTINGS_PATH = path.join(CONFIG_DIR, 'settings.json');
 
+const DEFAULT_LABS = {
+  contextUsage: true,
+  conversationForking: true,
+  selectionQuoting: true,
+  chapterNavigator: true,
+  splitView: true,
+  bottomTerminal: true,
+  keybindingCustomization: true,
+  workspaceTools: true,
+  thoughtSteering: false,
+  developerTools: false
+};
+
 const DEFAULT_CONFIG = {
   fontSize: 15,
   minFontSize: 12,
   maxFontSize: 24,
   defaultFontSize: 14,
+  codeFontSize: 13,
+  minCodeFontSize: 11,
+  maxCodeFontSize: 22,
+  defaultCodeFontSize: 13,
+  language: 'zh-CN',
+  labs: { ...DEFAULT_LABS },
   cdpPort: 9229,
   bridgePort: 47835,
   proxyUrl: '',
   autoAcceptSafe: false,
   autoRetryInterrupted: false,
-  executablePath: ''
+  executablePath: '',
+  updatedAt: 0
 };
+
+function clampInt(val, min, max, fallback) {
+  const num = Number(val);
+  if (Number.isNaN(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+function normalizeLanguage(lang) {
+  if (lang === 'en-US' || lang === 'en') return 'en-US';
+  return 'zh-CN';
+}
+
+function normalizeLabs(labsPatch) {
+  const merged = { ...DEFAULT_LABS };
+  if (labsPatch && typeof labsPatch === 'object' && !Array.isArray(labsPatch)) {
+    for (const [k, v] of Object.entries(labsPatch)) {
+      if (k in DEFAULT_LABS) {
+        merged[k] = Boolean(v);
+      }
+    }
+  }
+  return merged;
+}
+
+function normalizeConfig(raw = {}) {
+  const base = {};
+  for (const key of Object.keys(DEFAULT_CONFIG)) {
+    base[key] = key in raw ? raw[key] : DEFAULT_CONFIG[key];
+  }
+  if (raw.daemonPort && !raw.bridgePort) {
+    base.bridgePort = raw.daemonPort;
+  }
+
+  base.fontSize = clampInt(base.fontSize, base.minFontSize, base.maxFontSize, DEFAULT_CONFIG.fontSize);
+  base.codeFontSize = clampInt(
+    base.codeFontSize,
+    base.minCodeFontSize,
+    base.maxCodeFontSize,
+    DEFAULT_CONFIG.codeFontSize
+  );
+  base.language = normalizeLanguage(base.language);
+  base.labs = normalizeLabs(raw.labs);
+  base.updatedAt = Number(raw.updatedAt) || 0;
+  return base;
+}
 
 function ensureStorageDir() {
   if (!fs.existsSync(CONFIG_DIR)) {
@@ -27,31 +92,31 @@ function ensureStorageDir() {
 function readConfig() {
   ensureStorageDir();
   if (!fs.existsSync(SETTINGS_PATH)) {
-    fs.writeFileSync(SETTINGS_PATH, JSON.stringify(DEFAULT_CONFIG, null, 2), 'utf8');
-    return { ...DEFAULT_CONFIG };
+    const initial = normalizeConfig();
+    fs.writeFileSync(SETTINGS_PATH, JSON.stringify(initial, null, 2), 'utf8');
+    return initial;
   }
   try {
     const raw = fs.readFileSync(SETTINGS_PATH, 'utf8');
     const parsed = JSON.parse(raw);
-    // Migrate legacy daemonPort key if present
-    if (parsed.daemonPort && !parsed.bridgePort) {
-      parsed.bridgePort = parsed.daemonPort;
-    }
-    return { ...DEFAULT_CONFIG, ...parsed };
+    return normalizeConfig(parsed);
   } catch {
-    return { ...DEFAULT_CONFIG };
+    return normalizeConfig();
   }
 }
 
-function updateConfig(patch) {
+function updateConfig(patch = {}) {
   const current = readConfig();
-  const merged = { ...current, ...patch };
-  if (typeof merged.fontSize === 'number') {
-    merged.fontSize = Math.max(
-      merged.minFontSize,
-      Math.min(merged.maxFontSize, Math.round(merged.fontSize))
-    );
-  }
+  const nextLabs =
+    patch.labs && typeof patch.labs === 'object'
+      ? { ...current.labs, ...patch.labs }
+      : current.labs;
+  const merged = normalizeConfig({
+    ...current,
+    ...patch,
+    labs: nextLabs,
+    updatedAt: Date.now()
+  });
   ensureStorageDir();
   fs.writeFileSync(SETTINGS_PATH, JSON.stringify(merged, null, 2), 'utf8');
   return merged;
@@ -61,6 +126,7 @@ module.exports = {
   PROJECT_ROOT,
   CONFIG_DIR,
   SETTINGS_PATH,
+  DEFAULT_LABS,
   DEFAULT_CONFIG,
   ensureStorageDir,
   readConfig,
