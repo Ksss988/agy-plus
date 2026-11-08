@@ -4,32 +4,43 @@ const http = require('http');
 const crypto = require('crypto');
 const { readConfig, updateConfig } = require('../core/config-store');
 const { executeCdpBatch, listInspectablePages } = require('../core/cdp-client');
+const { MODULES_DIR, readModuleBundle, buildRuntimePayload } = require('../injector/runtime-payload');
 
-const PAYLOAD_FILE = path.resolve(__dirname, '..', 'injector', 'runtime-payload.js');
+const PAYLOAD_ENTRY = path.resolve(__dirname, '..', 'injector', 'runtime-payload.js');
 const activeTargets = new Map();
 let latestRevision = '';
 
 function computePayloadRevision() {
   try {
-    const source = fs.readFileSync(PAYLOAD_FILE, 'utf8');
-    const cfgRaw = JSON.stringify(readConfig());
-    return crypto.createHash('sha1').update(`${source}|${cfgRaw}`).digest('hex').slice(0, 12);
+    const entrySource = fs.readFileSync(PAYLOAD_ENTRY, 'utf8');
+    const moduleSource = readModuleBundle();
+    return crypto
+      .createHash('sha1')
+      .update(`${entrySource}|${moduleSource}`)
+      .digest('hex')
+      .slice(0, 12);
   } catch {
     return String(Date.now());
   }
 }
 
 function composeRuntimeScript(config, revision) {
-  const payloadCode = fs.readFileSync(PAYLOAD_FILE, 'utf8');
-  const bootstrap = JSON.stringify({
+  return buildRuntimePayload({
     fontSize: config.fontSize,
     minFontSize: config.minFontSize,
     maxFontSize: config.maxFontSize,
     defaultFontSize: config.defaultFontSize,
+    codeFontSize: config.codeFontSize,
+    minCodeFontSize: config.minCodeFontSize,
+    maxCodeFontSize: config.maxCodeFontSize,
+    defaultCodeFontSize: config.defaultCodeFontSize,
+    language: config.language,
+    labs: config.labs,
     bridgePort: config.bridgePort,
+    cdpPort: config.cdpPort,
+    updatedAt: config.updatedAt || 0,
     revision
   });
-  return `window.__AGYPLUS_BOOTSTRAP__ = ${bootstrap};\n${payloadCode}`;
 }
 
 async function syncRendererTargets(forceUpdate = false) {
@@ -46,8 +57,8 @@ async function syncRendererTargets(forceUpdate = false) {
 
   let injectedCount = 0;
   for (const page of pages) {
-    const previousRev = activeTargets.get(page.id);
-    if (!forceUpdate && previousRev === revision) {
+    const prevRecord = activeTargets.get(page.id);
+    if (!forceUpdate && prevRecord && prevRecord.revision === revision) {
       try {
         const probe = await executeCdpBatch(page.webSocketDebuggerUrl, [
           {
@@ -63,14 +74,20 @@ async function syncRendererTargets(forceUpdate = false) {
           continue;
         }
       } catch {
-        // Proceed with re-injection
+        // Re-inject when target inspection fails
       }
     }
 
     try {
       const script = composeRuntimeScript(config, revision);
-      await executeCdpBatch(page.webSocketDebuggerUrl, [
-        { method: 'Page.enable' },
+      const commands = [{ method: 'Page.enable' }];
+      if (prevRecord && prevRecord.scriptId) {
+        commands.push({
+          method: 'Page.removeScriptToEvaluateOnNewDocument',
+          params: { identifier: prevRecord.scriptId }
+        });
+      }
+      commands.push(
         {
           method: 'Page.addScriptToEvaluateOnNewDocument',
           params: { source: script }
@@ -79,10 +96,17 @@ async function syncRendererTargets(forceUpdate = false) {
           method: 'Runtime.evaluate',
           params: { expression: script, awaitPromise: false }
         }
-      ]);
-      activeTargets.set(page.id, revision);
+      );
+
+      const responses = await executeCdpBatch(page.webSocketDebuggerUrl, commands);
+      const addCmdIdx = prevRecord && prevRecord.scriptId ? 3 : 2;
+      const scriptId = responses[addCmdIdx]?.result?.identifier || null;
+
+      activeTargets.set(page.id, { revision, scriptId });
       injectedCount++;
-      console.log(`[agy-plus] Synced runtime [${revision}] -> ${page.title || page.id} (fontSize=${config.fontSize}px)`);
+      console.log(
+        `[agy-plus] Synced runtime [${revision}] -> ${page.title || page.id} (ui=${config.fontSize}px, code=${config.codeFontSize}px, lang=${config.language})`
+      );
     } catch (err) {
       console.warn(`[agy-plus] Target sync skipped (${page.id}): ${err.message}`);
     }
@@ -92,20 +116,23 @@ async function syncRendererTargets(forceUpdate = false) {
 }
 
 function attachHotReloadWatcher() {
-  const injectorDir = path.dirname(PAYLOAD_FILE);
+  const watchDirs = [path.dirname(PAYLOAD_ENTRY), MODULES_DIR];
   let timer = null;
 
-  try {
-    fs.watch(injectorDir, (_event, filename) => {
-      if (!filename || !filename.endsWith('.js')) return;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        console.log(`[agy-plus HMR] Reloading ${filename} into active renderer...`);
-        syncRendererTargets(true);
-      }, 120);
-    });
-  } catch (err) {
-    console.warn('[agy-plus HMR] Watcher error:', err.message);
+  for (const dir of watchDirs) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      fs.watch(dir, (_event, filename) => {
+        if (!filename || !filename.endsWith('.js')) return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          console.log(`[agy-plus HMR] Reloading ${filename} into active renderer...`);
+          syncRendererTargets(true);
+        }, 120);
+      });
+    } catch (err) {
+      console.warn('[agy-plus HMR] Watcher error:', err.message);
+    }
   }
 }
 
@@ -130,8 +157,8 @@ function startBridgeServer() {
         JSON.stringify({
           ok: true,
           service: 'agy-plus',
-          revision: latestRevision,
-          bundleHash: latestRevision,
+          revision: latestRevision || computePayloadRevision(),
+          bundleHash: latestRevision || computePayloadRevision(),
           settings: readConfig()
         })
       );
@@ -167,8 +194,9 @@ function startBridgeServer() {
         try {
           const patch = JSON.parse(body || '{}');
           const updated = updateConfig(patch);
+          latestRevision = computePayloadRevision();
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: true, settings: updated }));
+          res.end(JSON.stringify({ ok: true, revision: latestRevision, settings: updated }));
         } catch (err) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: err.message }));
@@ -212,5 +240,6 @@ if (require.main === module) {
 
 module.exports = {
   startBridgeServer,
-  syncRendererTargets
+  syncRendererTargets,
+  composeRuntimeScript
 };
