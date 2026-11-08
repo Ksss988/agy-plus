@@ -37,12 +37,17 @@ function spawnBackgroundBridge() {
 
 async function runCli() {
   const args = process.argv.slice(2);
-  const subcommand = args[0] && !args[0].startsWith('--') ? args[0] : 'start';
+  const subcommand = args.find((a) => !a.startsWith('--')) || 'start';
 
   for (const arg of args) {
     if (arg.startsWith('--font-size=')) {
       const size = Number(arg.split('=')[1]);
       if (!Number.isNaN(size)) updateConfig({ fontSize: size });
+    } else if (arg.startsWith('--code-font-size=')) {
+      const size = Number(arg.split('=')[1]);
+      if (!Number.isNaN(size)) updateConfig({ codeFontSize: size });
+    } else if (arg.startsWith('--lang=')) {
+      updateConfig({ language: arg.slice('--lang='.length).trim() });
     } else if (arg.startsWith('--proxy=')) {
       updateConfig({ proxyUrl: arg.slice('--proxy='.length).trim() });
     } else if (arg.startsWith('--exe=')) {

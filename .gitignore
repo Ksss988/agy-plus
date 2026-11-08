@@ -8,4 +8,4 @@ config/settings.json
 config/*-snapshot.json
 .env
 .env.*
-
+.vscode/

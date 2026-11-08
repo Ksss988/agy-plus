@@ -10,7 +10,8 @@
     "start": "node bin/agy-plus.js start",
     "daemon": "node bin/agy-plus.js daemon",
     "reload": "node bin/agy-plus.js reload",
-    "status": "node bin/agy-plus.js status"
+    "status": "node bin/agy-plus.js status",
+    "test": "node scripts/check.js"
   },
   "keywords": [
     "antigravity",
