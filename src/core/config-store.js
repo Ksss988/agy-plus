@@ -21,16 +21,17 @@ const DEFAULT_LABS = {
 const DEFAULT_CONFIG = {
   fontSize: 14,
   minFontSize: 12,
-  maxFontSize: 24,
+  maxFontSize: 20,
   defaultFontSize: 14,
   codeFontSize: 13,
   minCodeFontSize: 11,
-  maxCodeFontSize: 22,
+  maxCodeFontSize: 19,
   defaultCodeFontSize: 13,
   customChatWidthEnabled: false,
   customChatWidthPx: 960,
   sidebarProjectMaxConvos: 6,
-  colorfulMode: true,
+  colorMode: 'off',
+  colorfulMode: false,
   compactMode: false,
   codeBlockWordWrap: false,
   collapseLongCodeBlocks: false,
@@ -51,6 +52,18 @@ function clampInt(val, min, max, fallback) {
   const num = Number(val);
   if (Number.isNaN(num)) return fallback;
   return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+function clampStep(val, min, max, step, fallback) {
+  const num = Number(val);
+  if (Number.isNaN(num)) return fallback;
+  const snapped = min + Math.round((num - min) / step) * step;
+  return Math.max(min, Math.min(max, snapped));
+}
+
+function normalizeColorMode(mode) {
+  if (mode === 'subtle' || mode === 'vibrant' || mode === 'off') return mode;
+  return 'off';
 }
 
 function normalizeLanguage(lang) {
@@ -79,22 +92,25 @@ function normalizeConfig(raw = {}) {
     base.bridgePort = raw.daemonPort;
   }
 
-  base.fontSize = clampInt(base.fontSize, base.minFontSize, base.maxFontSize, DEFAULT_CONFIG.fontSize);
-  base.codeFontSize = clampInt(
-    base.codeFontSize,
-    base.minCodeFontSize,
-    base.maxCodeFontSize,
-    DEFAULT_CONFIG.codeFontSize
-  );
-  base.customChatWidthPx = clampInt(base.customChatWidthPx, 680, 1600, 960);
+  base.minFontSize = 12;
+  base.maxFontSize = 20;
+  base.defaultFontSize = 14;
+  base.minCodeFontSize = 11;
+  base.maxCodeFontSize = 19;
+  base.defaultCodeFontSize = 13;
+
+  base.fontSize = clampStep(base.fontSize, 12, 20, 2, DEFAULT_CONFIG.fontSize);
+  base.codeFontSize = clampStep(base.codeFontSize, 11, 19, 2, DEFAULT_CONFIG.codeFontSize);
+  base.customChatWidthPx = clampStep(base.customChatWidthPx, 680, 1600, 40, 960);
   base.sidebarProjectMaxConvos = clampInt(
     base.sidebarProjectMaxConvos,
     1,
-    20,
+    10,
     DEFAULT_CONFIG.sidebarProjectMaxConvos
   );
   base.customChatWidthEnabled = Boolean(base.customChatWidthEnabled);
-  base.colorfulMode = base.colorfulMode !== false;
+  base.colorMode = normalizeColorMode(raw.colorMode);
+  base.colorfulMode = base.colorMode !== 'off';
   base.compactMode = Boolean(base.compactMode);
   base.codeBlockWordWrap = Boolean(base.codeBlockWordWrap);
   base.collapseLongCodeBlocks = Boolean(base.collapseLongCodeBlocks);

@@ -55,6 +55,18 @@ function clampInt(val, min, max, fallback) {
   return Math.max(min, Math.min(max, Math.round(num)));
 }
 
+function clampStep(val, min, max, step, fallback) {
+  const num = Number(val);
+  if (Number.isNaN(num)) return fallback;
+  const snapped = min + Math.round((num - min) / step) * step;
+  return Math.max(min, Math.min(max, snapped));
+}
+
+function normalizeColorMode(mode) {
+  if (mode === 'subtle' || mode === 'vibrant' || mode === 'off') return mode;
+  return 'off';
+}
+
 function hydrateState() {
   let cached = {};
   try {
@@ -70,16 +82,17 @@ function hydrateState() {
   const merged = {
     fontSize: 14,
     minFontSize: 12,
-    maxFontSize: 24,
+    maxFontSize: 20,
     defaultFontSize: 14,
     codeFontSize: 13,
     minCodeFontSize: 11,
-    maxCodeFontSize: 22,
+    maxCodeFontSize: 19,
     defaultCodeFontSize: 13,
     customChatWidthEnabled: false,
     customChatWidthPx: 960,
     sidebarProjectMaxConvos: 6,
-    colorfulMode: true,
+    colorMode: 'off',
+    colorfulMode: false,
     compactMode: false,
     codeBlockWordWrap: false,
     collapseLongCodeBlocks: false,
@@ -103,12 +116,20 @@ function hydrateState() {
   delete merged.chatLineHeight;
   delete merged.codeFontFamily;
 
-  merged.fontSize = clampInt(merged.fontSize, merged.minFontSize, merged.maxFontSize, 14);
-  merged.codeFontSize = clampInt(merged.codeFontSize, merged.minCodeFontSize, merged.maxCodeFontSize, 13);
-  merged.customChatWidthPx = clampInt(merged.customChatWidthPx, 680, 1600, 960);
-  merged.sidebarProjectMaxConvos = clampInt(merged.sidebarProjectMaxConvos, 1, 20, 6);
+  merged.minFontSize = 12;
+  merged.maxFontSize = 20;
+  merged.defaultFontSize = 14;
+  merged.minCodeFontSize = 11;
+  merged.maxCodeFontSize = 19;
+  merged.defaultCodeFontSize = 13;
+
+  merged.fontSize = clampStep(merged.fontSize, 12, 20, 2, 14);
+  merged.codeFontSize = clampStep(merged.codeFontSize, 11, 19, 2, 13);
+  merged.customChatWidthPx = clampStep(merged.customChatWidthPx, 680, 1600, 40, 960);
+  merged.sidebarProjectMaxConvos = clampInt(merged.sidebarProjectMaxConvos, 1, 10, 6);
   merged.customChatWidthEnabled = Boolean(merged.customChatWidthEnabled);
-  merged.colorfulMode = merged.colorfulMode !== false;
+  merged.colorMode = normalizeColorMode(primary.colorMode || secondary.colorMode);
+  merged.colorfulMode = merged.colorMode !== 'off';
   merged.compactMode = Boolean(merged.compactMode);
   merged.codeBlockWordWrap = Boolean(merged.codeBlockWordWrap);
   merged.collapseLongCodeBlocks = Boolean(merged.collapseLongCodeBlocks);
@@ -125,6 +146,7 @@ ctx.STYLE_NODE_ID = STYLE_NODE_ID;
 ctx.SVG_DEFS_ID = SVG_DEFS_ID;
 ctx.DEFAULT_LABS = DEFAULT_LABS;
 ctx.clampInt = clampInt;
+ctx.clampStep = clampStep;
 ctx.state = hydrateState();
 window.__AGYPLUS_REVISION__ = ctx.state.revision || '0.2.0';
 
@@ -134,13 +156,18 @@ ctx.persistState = function persistState(patch = {}, notifyBridge = true) {
   }
   const rest = { ...patch };
   delete rest.labs;
+  if ('colorfulMode' in rest && !('colorMode' in rest)) {
+    rest.colorMode = rest.colorfulMode ? 'subtle' : 'off';
+  }
   Object.assign(ctx.state, rest);
   ctx.state.updatedAt = Date.now();
 
-  ctx.state.fontSize = clampInt(ctx.state.fontSize, ctx.state.minFontSize, ctx.state.maxFontSize, 14);
-  ctx.state.codeFontSize = clampInt(ctx.state.codeFontSize, ctx.state.minCodeFontSize, ctx.state.maxCodeFontSize, 13);
-  ctx.state.customChatWidthPx = clampInt(ctx.state.customChatWidthPx, 680, 1600, 960);
-  ctx.state.sidebarProjectMaxConvos = clampInt(ctx.state.sidebarProjectMaxConvos, 1, 20, 6);
+  ctx.state.fontSize = clampStep(ctx.state.fontSize, 12, 20, 2, 14);
+  ctx.state.codeFontSize = clampStep(ctx.state.codeFontSize, 11, 19, 2, 13);
+  ctx.state.customChatWidthPx = clampStep(ctx.state.customChatWidthPx, 680, 1600, 40, 960);
+  ctx.state.sidebarProjectMaxConvos = clampInt(ctx.state.sidebarProjectMaxConvos, 1, 10, 6);
+  ctx.state.colorMode = normalizeColorMode(ctx.state.colorMode);
+  ctx.state.colorfulMode = ctx.state.colorMode !== 'off';
   ctx.state.language = ctx.state.language === 'en-US' ? 'en-US' : 'zh-CN';
 
   try {
@@ -211,7 +238,8 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
       `::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.45); }`
     );
   }
-  if (s.colorfulMode !== false) {
+  const cm = s.colorMode || 'off';
+  if (cm === 'subtle' || cm === 'vibrant') {
     rules.push(
       `@keyframes agyplus-spin-rainbow {`,
       `  0%   { color: #3186ff; }`,
@@ -220,7 +248,7 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
       `  75%  { color: #fbbc04; }`,
       `  100% { color: #00b95c; }`,
       `}`,
-      `html[data-agyplus-colorful="true"] body::before {`,
+      `html[data-agyplus-colorful] body::before {`,
       `  content: "";`,
       `  position: fixed;`,
       `  top: 0; left: 0; right: 0; height: 2px;`,
@@ -229,81 +257,165 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
       `  pointer-events: none;`,
       `  opacity: 0.92;`,
       `}`,
-      `html[data-agyplus-colorful="true"] [data-testid="app-icon-new-conversation-button"] svg path,`,
-      `html[data-agyplus-colorful="true"] svg.home-greeting-mark path,`,
-      `html[data-agyplus-colorful="true"] svg.floating-icon path,`,
-      `html[data-agyplus-colorful="true"] svg[viewBox="0 0 180 180"] > path {`,
-      `  fill: url(#agyplus-ag-brand-grad) !important;`,
-      `}`,
-      `html[data-agyplus-colorful="true"] [data-testid="app-icon-new-conversation-button"] svg,`,
-      `html[data-agyplus-colorful="true"] svg.home-greeting-mark {`,
+      `html[data-agyplus-colorful] [data-testid="app-icon-new-conversation-button"] svg,`,
+      `html[data-agyplus-colorful] svg.home-greeting-mark {`,
       `  filter: drop-shadow(0 1px 6px rgba(49, 134, 255, 0.35));`,
       `  transition: transform 180ms ease, filter 180ms ease;`,
       `}`,
-      `html[data-agyplus-colorful="true"] [data-testid="app-icon-new-conversation-button"]:hover svg {`,
+      `html[data-agyplus-colorful] [data-testid="app-icon-new-conversation-button"]:hover svg {`,
       `  transform: scale(1.08);`,
       `  filter: drop-shadow(0 2px 10px rgba(252, 65, 61, 0.45));`,
       `}`,
-      `html[data-agyplus-colorful="true"] [data-testid="status-loading-spinner"] {`,
+      `html[data-agyplus-colorful] [data-testid="status-loading-spinner"] {`,
       `  opacity: 1 !important;`,
       `}`,
-      `html[data-agyplus-colorful="true"] [data-testid="status-loading-spinner"] > span[data-agent-state-dot]:nth-child(1) {`,
+      `html[data-agyplus-colorful] [data-testid="status-loading-spinner"] > span[data-agent-state-dot]:nth-child(1) {`,
       `  background-color: #3186ff !important;`,
       `  box-shadow: 0 0 6px rgba(49, 134, 255, 0.8) !important;`,
       `}`,
-      `html[data-agyplus-colorful="true"] [data-testid="status-loading-spinner"] > span[data-agent-state-dot]:nth-child(2) {`,
+      `html[data-agyplus-colorful] [data-testid="status-loading-spinner"] > span[data-agent-state-dot]:nth-child(2) {`,
       `  background-color: #fc413d !important;`,
       `  box-shadow: 0 0 6px rgba(252, 65, 61, 0.8) !important;`,
       `}`,
-      `html[data-agyplus-colorful="true"] [data-testid="status-loading-spinner"] > span[data-agent-state-dot]:nth-child(3) {`,
+      `html[data-agyplus-colorful] [data-testid="status-loading-spinner"] > span[data-agent-state-dot]:nth-child(3) {`,
       `  background-color: #00b95c !important;`,
       `  box-shadow: 0 0 6px rgba(0, 185, 92, 0.8) !important;`,
       `}`,
-      `html[data-agyplus-colorful="true"] [data-testid="status-loading-spinner"] > span[data-agent-state-dot]:nth-child(4) {`,
+      `html[data-agyplus-colorful] [data-testid="status-loading-spinner"] > span[data-agent-state-dot]:nth-child(4) {`,
       `  background-color: #fbbc04 !important;`,
       `  box-shadow: 0 0 6px rgba(251, 188, 4, 0.8) !important;`,
       `}`,
-      `html[data-agyplus-colorful="true"] [data-testid="status-task-running"] {`,
+      `html[data-agyplus-colorful] [data-testid="status-task-running"] {`,
       `  opacity: 1 !important;`,
       `  filter: drop-shadow(0 0 5px rgba(56, 189, 248, 0.5));`,
       `}`,
-      `html[data-agyplus-colorful="true"] [data-testid="status-task-running"] > path:first-child {`,
+      `html[data-agyplus-colorful] [data-testid="status-task-running"] > path:first-child {`,
       `  stroke: #38bdf8 !important;`,
       `}`,
-      `html[data-agyplus-colorful="true"] [data-testid="status-task-running"] > path:last-child {`,
+      `html[data-agyplus-colorful] [data-testid="status-task-running"] > path:last-child {`,
       `  stroke: #34d399 !important;`,
       `}`,
-      `html[data-agyplus-colorful="true"] .animate-spin {`,
+      `html[data-agyplus-colorful] .animate-spin {`,
       `  animation: spin 1s linear infinite, agyplus-spin-rainbow 2.4s ease-in-out infinite alternate !important;`,
       `}`,
-      `html[data-agyplus-colorful="true"] [role="navigation"][aria-label="Sidebar"] {`,
+      `html[data-agyplus-colorful] [data-testid="conversation-archive-button"],`,
+      `html[data-agyplus-colorful] [data-testid="conversation-archive-button"] svg,`,
+      `html[data-agyplus-colorful] [data-testid="palette-archive-button"],`,
+      `html[data-agyplus-colorful] [data-testid="palette-archive-button"] svg,`,
+      `html[data-agyplus-colorful] [data-testid="palette-unarchive-button"],`,
+      `html[data-agyplus-colorful] [data-testid="palette-unarchive-button"] svg,`,
+      `html[data-agyplus-colorful] button[aria-label="Archive conversation"] svg,`,
+      `html[data-agyplus-colorful] button[aria-label*="归档"] svg,`,
+      `html[data-agyplus-colorful] button:has(svg path[d^="M480-256.16L626.15-402.31"]) svg,`,
+      `html[data-agyplus-colorful] button:has(svg path[d^="M480-548.46L333.85-402.31"]) svg {`,
+      `  color: #f59e0b !important;`,
+      `  opacity: 0.92 !important;`,
+      `}`,
+      `html[data-agyplus-colorful] [data-testid="conversation-archive-button"]:hover,`,
+      `html[data-agyplus-colorful] [data-testid="palette-archive-button"]:hover,`,
+      `html[data-agyplus-colorful] [data-testid="palette-unarchive-button"]:hover,`,
+      `html[data-agyplus-colorful] button[aria-label="Archive conversation"]:hover,`,
+      `html[data-agyplus-colorful] button[aria-label*="归档"]:hover,`,
+      `html[data-agyplus-colorful] button:has(svg path[d^="M480-256.16L626.15-402.31"]):hover,`,
+      `html[data-agyplus-colorful] button:has(svg path[d^="M480-548.46L333.85-402.31"]):hover {`,
+      `  color: #fbbf24 !important;`,
+      `  background-color: rgba(245, 158, 11, 0.16) !important;`,
+      `  opacity: 1 !important;`,
+      `}`,
+      `html[data-agyplus-colorful] button[aria-label="Stop execution"],`,
+      `html[data-agyplus-colorful] button[aria-label="Stop execution"] svg,`,
+      `html[data-agyplus-colorful] button[aria-label="停止执行"],`,
+      `html[data-agyplus-colorful] button[aria-label="停止执行"] svg,`,
+      `html[data-agyplus-colorful] [data-testid="running-row-stop"],`,
+      `html[data-agyplus-colorful] [data-testid="running-row-stop"] svg,`,
+      `html[data-agyplus-colorful] [data-testid="running-selection-stop"],`,
+      `html[data-agyplus-colorful] button[aria-label="Cancel Task"] svg,`,
+      `html[data-agyplus-colorful] button[aria-label="Stop subagent"] svg,`,
+      `html[data-agyplus-colorful] button:has(svg path[d^="M330-330H630V-630H330v300Z"]) svg {`,
+      `  color: #fc413d !important;`,
+      `  opacity: 0.96 !important;`,
+      `  filter: drop-shadow(0 0 4px rgba(252, 65, 61, 0.35));`,
+      `}`,
+      `html[data-agyplus-colorful] button[aria-label="Stop execution"]:hover,`,
+      `html[data-agyplus-colorful] button[aria-label="停止执行"]:hover,`,
+      `html[data-agyplus-colorful] [data-testid="running-row-stop"]:hover,`,
+      `html[data-agyplus-colorful] button:has(svg path[d^="M330-330H630V-630H330v300Z"]):hover {`,
+      `  color: #ff5252 !important;`,
+      `  background-color: rgba(252, 65, 61, 0.18) !important;`,
+      `  opacity: 1 !important;`,
+      `}`,
+      `html[data-agyplus-colorful] [data-testid="input-cancel-button"] {`,
+      `  background: linear-gradient(135deg, rgba(252, 65, 61, 0.24) 0%, rgba(239, 68, 68, 0.14) 100%) !important;`,
+      `  border: 1px solid rgba(252, 65, 61, 0.5) !important;`,
+      `  box-shadow: 0 0 10px rgba(252, 65, 61, 0.32) !important;`,
+      `}`,
+      `html[data-agyplus-colorful] [role="navigation"].bg-sidebar {`,
       `  background-image: radial-gradient(circle at 18% 0%, rgba(49, 134, 255, 0.075) 0%, rgba(139, 92, 246, 0.035) 36%, transparent 72%) !important;`,
       `}`,
-      `html[data-agyplus-colorful="true"] [data-testid="conversation-row-sidebar"][data-selected="true"] {`,
+      `html[data-agyplus-colorful] [data-testid="conversation-row-sidebar"][data-selected="true"] {`,
       `  background: linear-gradient(90deg, rgba(49, 134, 255, 0.18) 0%, rgba(139, 92, 246, 0.06) 100%) !important;`,
       `  box-shadow: inset 2.5px 0 0 #3b82f6 !important;`,
       `}`,
-      `html[data-agyplus-colorful="true"] [data-testid="new-conversation-button"] svg { color: #38bdf8 !important; }`,
-      `html[data-agyplus-colorful="true"] [data-testid="automations-button"] svg { color: #a78bfa !important; }`,
-      `html[data-agyplus-colorful="true"] [role="navigation"][aria-label="Sidebar"] button:has(svg path[d^="M480-405.39"]) svg { color: #f472b6 !important; }`,
-      `html[data-agyplus-colorful="true"] [data-testid="concierge-button"] svg { color: #34d399 !important; }`,
-      `html[data-agyplus-colorful="true"] [data-testid="settings-button"] svg { color: #60a5fa !important; }`,
-      `html[data-agyplus-colorful="true"] [data-testid="sidebar-add-project-button"] svg { color: #34d399 !important; }`,
-      `html[data-agyplus-colorful="true"] [data-testid="project-header"][aria-expanded="true"] svg { color: #fbbf24 !important; }`,
-      `html[data-agyplus-colorful="true"] [data-testid="project-header"][aria-expanded="false"] svg { color: #60a5fa !important; }`,
-      `html[data-agyplus-colorful="true"] [data-testid="conversation-pin-button"] svg,`,
-      `html[data-agyplus-colorful="true"] [data-testid="conversation-pinned-indicator"],`,
-      `html[data-agyplus-colorful="true"] [data-testid="pinned-section-header"] svg { color: #f59e0b !important; }`,
-      `html[data-agyplus-colorful="true"] [data-testid="status-unread-dot"] > div:last-child {`,
+      `html[data-agyplus-colorful] [data-testid="new-conversation-button"] svg { color: #38bdf8 !important; }`,
+      `html[data-agyplus-colorful] [data-testid="automations-button"] svg { color: #a78bfa !important; }`,
+      `html[data-agyplus-colorful] [role="navigation"].bg-sidebar button:has(svg path[d^="M480-405.39"]) svg { color: #f472b6 !important; }`,
+      `html[data-agyplus-colorful] [data-testid="concierge-button"] svg { color: #34d399 !important; }`,
+      `html[data-agyplus-colorful] [data-testid="settings-button"] svg { color: #60a5fa !important; }`,
+      `html[data-agyplus-colorful] [data-testid="sidebar-add-project-button"] svg { color: #34d399 !important; }`,
+      `html[data-agyplus-colorful] [data-testid="project-header"][aria-expanded="true"] svg { color: #fbbf24 !important; }`,
+      `html[data-agyplus-colorful] [data-testid="project-header"][aria-expanded="false"] svg { color: #60a5fa !important; }`,
+      `html[data-agyplus-colorful] [data-testid="conversation-pin-button"] svg,`,
+      `html[data-agyplus-colorful] [data-testid="conversation-pinned-indicator"],`,
+      `html[data-agyplus-colorful] [data-testid="pinned-section-header"] svg { color: #f59e0b !important; }`,
+      `html[data-agyplus-colorful] [data-testid="status-unread-dot"] > div:last-child {`,
       `  background-color: #38bdf8 !important;`,
       `  box-shadow: 0 0 6px rgba(56, 189, 248, 0.85) !important;`,
       `}`,
-      `html[data-agyplus-colorful="true"] [data-testid="user-input-step"] {`,
+      `html[data-agyplus-colorful] [data-testid="user-input-step"] {`,
       `  border-color: rgba(59, 130, 246, 0.26) !important;`,
       `  background-image: linear-gradient(135deg, rgba(49, 134, 255, 0.085) 0%, rgba(139, 92, 246, 0.045) 100%) !important;`,
       `}`,
-      `html[data-agyplus-colorful="true"] ::-webkit-scrollbar-thumb {`,
+      `html[data-agyplus-colorful] ::-webkit-scrollbar-thumb {`,
       `  background: linear-gradient(180deg, rgba(59, 130, 246, 0.38), rgba(139, 92, 246, 0.38)) !important;`,
+      `}`
+    );
+  }
+  if (cm === 'vibrant') {
+    rules.push(
+      `html[data-agyplus-colorful="vibrant"] [role="navigation"].bg-sidebar {`,
+      `  background-image: linear-gradient(168deg, rgba(49, 134, 255, 0.15) 0%, rgba(139, 92, 246, 0.11) 40%, rgba(252, 65, 61, 0.07) 76%, rgba(0, 185, 92, 0.09) 100%) !important;`,
+      `  border-right: 1px solid rgba(99, 102, 241, 0.24) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="vibrant"] [role="navigation"].bg-sidebar .bg-sidebar {`,
+      `  background-color: transparent !important;`,
+      `}`,
+      `html[data-agyplus-colorful="vibrant"] [data-testid="conversation-view"],`,
+      `html[data-agyplus-colorful="vibrant"] [data-testid="subagent-tab-sidebar"] {`,
+      `  background-image: radial-gradient(ellipse at 16% 0%, rgba(49, 134, 255, 0.13) 0%, transparent 54%), radial-gradient(ellipse at 86% 14%, rgba(168, 85, 247, 0.11) 0%, transparent 52%), radial-gradient(ellipse at 50% 100%, rgba(0, 185, 92, 0.08) 0%, transparent 58%) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="vibrant"] [data-testid="conversation-row-sidebar"][data-selected="true"] {`,
+      `  background: linear-gradient(90deg, rgba(49, 134, 255, 0.26) 0%, rgba(139, 92, 246, 0.16) 65%, rgba(244, 114, 182, 0.10) 100%) !important;`,
+      `  box-shadow: inset 3px 0 0 #3186ff, 0 2px 10px -2px rgba(49, 134, 255, 0.22) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="vibrant"] [data-testid="project-header"] {`,
+      `  background: linear-gradient(90deg, rgba(59, 130, 246, 0.09) 0%, rgba(139, 92, 246, 0.04) 100%) !important;`,
+      `  border-radius: 8px !important;`,
+      `}`,
+      `html[data-agyplus-colorful="vibrant"] [data-testid="user-input-step"] {`,
+      `  border-color: rgba(99, 102, 241, 0.36) !important;`,
+      `  background-image: linear-gradient(135deg, rgba(49, 134, 255, 0.15) 0%, rgba(139, 92, 246, 0.11) 55%, rgba(244, 114, 182, 0.07) 100%) !important;`,
+      `  box-shadow: 0 4px 16px -4px rgba(49, 134, 255, 0.14) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="vibrant"] [data-agyplus-ext="settings-modal"] [role="dialog"] {`,
+      `  background-image: radial-gradient(ellipse at 100% 0%, rgba(49, 134, 255, 0.12) 0%, rgba(139, 92, 246, 0.08) 38%, transparent 70%) !important;`,
+      `  border-color: rgba(99, 102, 241, 0.3) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="vibrant"] [data-agyplus-ext="settings-modal"] .bg-sidebar {`,
+      `  background-image: linear-gradient(175deg, rgba(49, 134, 255, 0.13) 0%, rgba(139, 92, 246, 0.09) 60%, rgba(244, 114, 182, 0.06) 100%) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="vibrant"] .agy-card {`,
+      `  background-image: linear-gradient(135deg, rgba(49, 134, 255, 0.06) 0%, rgba(139, 92, 246, 0.04) 100%) !important;`,
+      `  border-color: rgba(99, 102, 241, 0.22) !important;`,
       `}`
     );
   }
@@ -311,14 +423,116 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
   return rules.filter(Boolean).join('\n');
 };
 
+const OFFICIAL_QAA_ARCH_D =
+  'M85.9734 89.3438C91.2234 93.2812 99.0984 90.6562 91.8796 83.4375C70.2234 62.4375 74.8171 4.6875 47.9109 4.6875C21.0046 4.6875 25.5984 62.4375 3.94213 83.4375C-3.93287 91.3125 4.59838 93.2812 9.84838 89.3438C30.1921 75.5625 28.8796 51.2812 47.9109 51.2812C66.9421 51.2812 65.6296 75.5625 85.9734 89.3438Z';
+
+const OFFICIAL_QAA_BLOBS = [
+  `<g filter="url(#agyplus-qaa-f0)"><ellipse cx="25.6357" cy="30.161" rx="25.6357" ry="30.161" transform="matrix(-0.112784 0.99362 -0.99362 -0.112781 59.5896 -33.5392)" fill="#FFE432"/></g>`,
+  `<g filter="url(#agyplus-qaa-f1)"><ellipse cx="93.6143" cy="23.4505" rx="33.1883" ry="33.9179" transform="rotate(76.9243 93.6143 23.4505)" fill="#FC413D"/></g>`,
+  `<g filter="url(#agyplus-qaa-f2)"><ellipse cx="-4.78051" cy="30.8098" rx="34.686" ry="44.9344" transform="rotate(74.1257 -4.78051 30.8098)" fill="#00B95C"/></g>`,
+  `<g filter="url(#agyplus-qaa-f3)"><ellipse cx="-4.78051" cy="30.8098" rx="34.686" ry="44.9344" transform="rotate(74.1257 -4.78051 30.8098)" fill="#00B95C"/></g>`,
+  `<g filter="url(#agyplus-qaa-f4)"><ellipse cx="-2.31406" cy="32.1899" rx="33.9975" ry="37.4282" transform="rotate(45.6065 -2.31406 32.1899)" fill="#00B95C"/></g>`,
+  `<g filter="url(#agyplus-qaa-f5)"><ellipse cx="70.2862" cy="101.861" rx="32.6449" ry="31.4359" transform="rotate(76.9243 70.2862 101.861)" fill="#3186FF"/></g>`,
+  `<g filter="url(#agyplus-qaa-f6)"><ellipse cx="37.7619" cy="39.8298" rx="37.7619" ry="39.8298" transform="matrix(-0.409539 0.912293 -0.912294 -0.409537 98.9683 -33.1266)" fill="#FBBC04"/></g>`,
+  `<g filter="url(#agyplus-qaa-f7)"><path d="M-12.0493 152.344C-32.7264 144.227 2.61016 77.4428 11.3972 55.0598C20.1841 32.6769 44.0695 21.1122 64.7466 29.2295C85.4236 37.3467 109.932 82.0552 101.145 104.438C92.3577 126.8 8.6 160.461 -12.0493 152.344Z" fill="#3186FF"/></g>`,
+  `<g filter="url(#agyplus-qaa-f8)"><path d="M113.238 69.2209C107.702 75.6818 93.256 72.3872 80.9716 61.8621C68.6872 51.337 63.2163 37.567 68.752 31.1061C74.2876 24.6451 88.7336 27.9398 101.018 38.4649C113.302 48.99 118.773 62.7599 113.238 69.2209Z" fill="#749BFF"/></g>`,
+  `<g filter="url(#agyplus-qaa-f9)"><ellipse cx="89.2491" cy="10.7078" rx="49.7713" ry="30.9393" transform="rotate(34.0763 89.2491 10.7078)" fill="#FC413D"/></g>`,
+  `<g filter="url(#agyplus-qaa-f10)"><ellipse cx="11.4944" cy="17.2241" rx="26.6705" ry="15.5102" transform="rotate(112.516 11.4944 17.2241)" fill="#FFEE48"/></g>`
+].join('');
+
+ctx.OFFICIAL_QAA_ARCH_D = OFFICIAL_QAA_ARCH_D;
+ctx.OFFICIAL_QAA_BLOBS = OFFICIAL_QAA_BLOBS;
+
 ctx.ensureSvgDefs = function ensureSvgDefs() {
   if (document.getElementById(SVG_DEFS_ID)) return;
   const host = document.body || document.documentElement;
   if (!host) return;
+  const filters = [
+    ['f0', '-12.1334', '-45.9232', '77.7263', '68.9091', '4.37664'],
+    ['f1', '17.4083', '-52.1006', '152.412', '151.102', '21.1588'],
+    ['f2', '-85.0138', '-40.729', '160.467', '143.078', '17.987'],
+    ['f3', '-85.0138', '-40.729', '160.467', '143.078', '17.987'],
+    ['f4', '-74.0787', '-39.502', '143.529', '143.384', '17.987'],
+    ['f5', '4.5942', '35.0845', '131.384', '133.554', '17.0929'],
+    ['f6', '-23.3161', '-84.096', '140.966', '138.215', '15.4911'],
+    ['f7', '-46.1105', '-1.03333', '176.759', '182.283', '13.8342'],
+    ['f8', '41.8338', '3.04072', '98.3219', '94.2455', '12.379'],
+    ['f9', '23.6047', '-48.077', '131.289', '117.57', '10.4556'],
+    ['f10', '-31.9837', '-34.0061', '86.9561', '102.461', '12.9406']
+  ]
+    .map(
+      ([id, x, y, w, h, std]) =>
+        `<filter id="agyplus-qaa-${id}" x="${x}" y="${y}" width="${w}" height="${h}" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend mode="normal" in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur stdDeviation="${std}" result="effect1_foregroundBlur"/></filter>`
+    )
+    .join('');
+
   const wrap = document.createElement('div');
-  wrap.innerHTML = `<svg id="${SVG_DEFS_ID}" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none" aria-hidden="true"><defs><linearGradient id="agyplus-ag-brand-grad" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00B95C"/><stop offset="30%" stop-color="#3186FF"/><stop offset="68%" stop-color="#FBBC04"/><stop offset="100%" stop-color="#FC413D"/></linearGradient><linearGradient id="agyplus-arch-grad" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00B95C"/><stop offset="32%" stop-color="#3186FF"/><stop offset="68%" stop-color="#8B5CF6"/><stop offset="100%" stop-color="#FC413D"/></linearGradient><linearGradient id="agyplus-plus-grad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#FFEE48"/><stop offset="50%" stop-color="#FBBC04"/><stop offset="100%" stop-color="#FC413D"/></linearGradient></defs></svg>`;
+  wrap.innerHTML = `<svg id="${SVG_DEFS_ID}" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none" aria-hidden="true"><defs>${filters}<clipPath id="agyplus-qaa-clip"><rect width="96" height="96" fill="white"/></clipPath><mask id="agyplus-qaa-mask" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="4" width="95" height="88"><path d="${OFFICIAL_QAA_ARCH_D}" fill="black"/></mask><linearGradient id="agyplus-plus-grad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#FFEE48"/><stop offset="50%" stop-color="#FBBC04"/><stop offset="100%" stop-color="#FC413D"/></linearGradient></defs></svg>`;
   const svgEl = wrap.firstElementChild;
   if (svgEl) host.appendChild(svgEl);
+};
+
+const MONO_ANTIGRAVITY_INNER_SVG = `<path d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z" fill="currentColor"></path>`;
+const OFFICIAL_QAA_INNER_SVG = `<g clip-path="url(#agyplus-qaa-clip)"><path d="${OFFICIAL_QAA_ARCH_D}" fill="#3186FF"/><g mask="url(#agyplus-qaa-mask)">${OFFICIAL_QAA_BLOBS}</g></g>`;
+
+ctx.syncOfficialColorfulLogo = function syncOfficialColorfulLogo() {
+  const isColorful = (ctx.state.colorMode || 'off') !== 'off';
+  const targets = document.querySelectorAll(
+    '[data-testid="app-icon-new-conversation-button"] svg, svg.home-greeting-mark, svg.floating-icon, svg[data-agyplus-logo-patched]'
+  );
+  targets.forEach((svg) => {
+    if (isColorful) {
+      if (svg.getAttribute('data-agyplus-logo-patched') !== 'true') {
+        svg.__agyplusOrigViewBox = svg.getAttribute('viewBox') || '0 0 180 180';
+        svg.__agyplusOrigInner = svg.innerHTML;
+        svg.setAttribute('viewBox', '0 0 96 96');
+        svg.setAttribute('data-agyplus-logo-patched', 'true');
+        svg.innerHTML = OFFICIAL_QAA_INNER_SVG;
+      }
+    } else if (svg.getAttribute('data-agyplus-logo-patched') === 'true') {
+      svg.setAttribute('viewBox', svg.__agyplusOrigViewBox || '0 0 180 180');
+      svg.innerHTML = svg.__agyplusOrigInner || MONO_ANTIGRAVITY_INNER_SVG;
+      svg.removeAttribute('data-agyplus-logo-patched');
+    }
+  });
+};
+
+ctx.getHostServices = function getHostServices() {
+  if (ctx._cachedStore && ctx._cachedAuthService) {
+    return { store: ctx._cachedStore, authService: ctx._cachedAuthService };
+  }
+  const seeds = [
+    document.querySelector('[data-testid="settings-button"]'),
+    document.querySelector('[data-testid="app-icon-new-conversation-button"]'),
+    document.body && document.body.firstElementChild
+  ].filter(Boolean);
+
+  let store = ctx._cachedStore || null;
+  let authService = ctx._cachedAuthService || null;
+
+  for (const el of seeds) {
+    const fk = Object.keys(el).find(
+      (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
+    );
+    let cur = fk ? el[fk] : null;
+    while (cur && (!store || !authService)) {
+      const val = cur.memoizedProps && cur.memoizedProps.value;
+      if (val && typeof val === 'object') {
+        if (!store && val.store && typeof val.store.getState === 'function') {
+          store = val.store;
+        }
+        if (!authService && val.core && val.core.authService) {
+          authService = val.core.authService;
+        }
+      }
+      cur = cur.return;
+    }
+    if (store && authService) break;
+  }
+
+  if (store) ctx._cachedStore = store;
+  if (authService) ctx._cachedAuthService = authService;
+  return { store, authService };
 };
 
 ctx.applyTypographyStyles = function applyTypographyStyles() {
@@ -337,11 +551,13 @@ ctx.applyTypographyStyles = function applyTypographyStyles() {
     document.documentElement.setAttribute('data-agyplus-font-scaled', 'true');
   }
 
-  if (ctx.state.colorfulMode === false) {
+  const cm = ctx.state.colorMode || 'off';
+  if (cm === 'off') {
     document.documentElement.removeAttribute('data-agyplus-colorful');
   } else {
-    document.documentElement.setAttribute('data-agyplus-colorful', 'true');
+    document.documentElement.setAttribute('data-agyplus-colorful', cm);
   }
+  ctx.syncOfficialColorfulLogo();
 };
 
 ctx.installSidebarConvoLimitHook = function installSidebarConvoLimitHook() {
@@ -380,7 +596,7 @@ ctx.installSidebarConvoLimitHook = function installSidebarConvoLimitHook() {
 
   const wrapped = function agyplusSidebarFlatItemsWrapper(a) {
     const r = origFn.call(this, a);
-    const limit = clampInt(ctx.state && ctx.state.sidebarProjectMaxConvos, 1, 20, 6);
+    const limit = clampInt(ctx.state && ctx.state.sidebarProjectMaxConvos, 1, 10, 6);
     if (
       limit === 6 ||
       !a ||
@@ -445,7 +661,7 @@ ctx.installSidebarConvoLimitHook = function installSidebarConvoLimitHook() {
 
 ctx.refreshSidebarConvoList = function refreshSidebarConvoList() {
   const roots = document.querySelectorAll(
-    '[data-testid^="conversation-list-"], [role="navigation"][aria-label="Sidebar"]'
+    '[data-testid^="conversation-list-"], [role="navigation"].bg-sidebar'
   );
   const visitedFibers = new Set();
   roots.forEach((el) => {

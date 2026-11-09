@@ -1,5 +1,7 @@
 const ENTRY_BTN_ATTR = 'entry-btn';
 const MODAL_ATTR = 'settings-modal';
+const ACCOUNT_POPOVER_ATTR = 'account-popover';
+const KNOWN_ACCOUNTS_KEY = 'agyplus_known_accounts_v1';
 
 const APPEARANCE_DEFAULTS = {
   fontSize: 14,
@@ -7,7 +9,7 @@ const APPEARANCE_DEFAULTS = {
   customChatWidthEnabled: false,
   customChatWidthPx: 960,
   sidebarProjectMaxConvos: 6,
-  colorfulMode: true,
+  colorMode: 'off',
   compactMode: false,
   codeBlockWordWrap: false,
   collapseLongCodeBlocks: false,
@@ -17,7 +19,11 @@ const APPEARANCE_DEFAULTS = {
 const RESET_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>`;
 
 function getAgyPlusLogoSvg(size = 18) {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 96 96" fill="none" xmlns="http://www.w3.org/2000/svg" class="shrink-0" style="filter: drop-shadow(0 1px 4px rgba(49, 134, 255, 0.35));"><path d="M78.5 86.2C83.3 89.8 90.5 87.4 83.9 80.8C64.1 61.6 68.3 8.8 43.7 8.8C19.1 8.8 23.3 61.6 3.5 80.8C-3.7 88.0 4.1 89.8 8.9 86.2C27.5 73.6 26.3 51.4 43.7 51.4C61.1 51.4 59.9 73.6 78.5 86.2Z" fill="url(#agyplus-arch-grad)"/><path d="M75 6C76.6569 6 78 7.34315 78 9V17H86C87.6569 17 89 18.3431 89 20C89 21.6569 87.6569 23 86 23H78V31C78 32.6569 76.6569 34 75 34C73.3431 34 72 32.6569 72 31V23H64C62.3431 23 61 21.6569 61 20C61 18.3431 62.3431 17 64 17H72V9C72 7.34315 73.3431 6 75 6Z" fill="url(#agyplus-plus-grad)"/></svg>`;
+  const archD =
+    ctx.OFFICIAL_QAA_ARCH_D ||
+    'M85.9734 89.3438C91.2234 93.2812 99.0984 90.6562 91.8796 83.4375C70.2234 62.4375 74.8171 4.6875 47.9109 4.6875C21.0046 4.6875 25.5984 62.4375 3.94213 83.4375C-3.93287 91.3125 4.59838 93.2812 9.84838 89.3438C30.1921 75.5625 28.8796 51.2812 47.9109 51.2812C66.9421 51.2812 65.6296 75.5625 85.9734 89.3438Z';
+  const blobs = ctx.OFFICIAL_QAA_BLOBS || '';
+  return `<svg width="${size}" height="${size}" viewBox="0 0 96 96" fill="none" xmlns="http://www.w3.org/2000/svg" class="shrink-0" style="filter: drop-shadow(0 1px 4px rgba(49, 134, 255, 0.35));"><g clip-path="url(#agyplus-qaa-clip)"><g transform="translate(-3, 2) scale(0.92)"><path d="${archD}" fill="#3186FF"/><g mask="url(#agyplus-qaa-mask)">${blobs}</g></g><path d="M76 5C77.6569 5 79 6.34315 79 8V16H87C88.6569 16 90 17.3431 90 19C90 20.6569 88.6569 22 87 22H79V30C79 31.6569 77.6569 33 76 33C74.3431 33 73 31.6569 73 30V22H65C63.3431 22 62 20.6569 62 19C62 17.3431 63.3431 16 65 16H73V8C73 6.34315 74.3431 5 76 5Z" fill="url(#agyplus-plus-grad)"/></g></svg>`;
 }
 
 // Note: Do NOT add bg-transparent to GROUP_ITEM_CLS or nav items;
@@ -25,7 +31,7 @@ function getAgyPlusLogoSvg(size = 18) {
 const GROUP_WRAP_CLS =
   'inline-flex items-center rounded-lg border border-border bg-secondary/20 p-0.5 gap-0.5 select-none h-8';
 const GROUP_ITEM_CLS =
-  'inline-flex items-center justify-center transition-colors text-secondary-foreground outline-none cursor-pointer border-none shrink-0 select-none h-full hover:text-foreground data-[pressed]:bg-secondary data-[pressed]:text-foreground disabled:opacity-50 disabled:pointer-events-none text-sm px-2 rounded-md gap-1.5 tabular-nums';
+  'inline-flex items-center justify-center transition-colors text-secondary-foreground outline-none cursor-pointer border-none shrink-0 select-none h-full hover:text-foreground data-[pressed]:bg-secondary data-[pressed]:text-foreground disabled:opacity-50 disabled:pointer-events-none text-xs px-2 rounded-md gap-1.5 tabular-nums';
 
 let activeTab = window.__AGYPLUS_ACTIVE_TAB__ || 'appearance';
 if (!['general', 'appearance', 'labs'].includes(activeTab)) {
@@ -48,7 +54,7 @@ function isAppearanceModified() {
     Boolean(s.customChatWidthEnabled) !== APPEARANCE_DEFAULTS.customChatWidthEnabled ||
     (s.customChatWidthEnabled && s.customChatWidthPx !== APPEARANCE_DEFAULTS.customChatWidthPx) ||
     (Number(s.sidebarProjectMaxConvos) || 6) !== APPEARANCE_DEFAULTS.sidebarProjectMaxConvos ||
-    (s.colorfulMode !== false) !== APPEARANCE_DEFAULTS.colorfulMode ||
+    (s.colorMode || 'off') !== APPEARANCE_DEFAULTS.colorMode ||
     Boolean(s.compactMode) !== APPEARANCE_DEFAULTS.compactMode ||
     Boolean(s.codeBlockWordWrap) !== APPEARANCE_DEFAULTS.codeBlockWordWrap ||
     Boolean(s.collapseLongCodeBlocks) !== APPEARANCE_DEFAULTS.collapseLongCodeBlocks ||
@@ -65,9 +71,298 @@ function syncAppearanceHeaderResetBtn() {
   btn.style.pointerEvents = dirty ? 'auto' : 'none';
 }
 
+function getKnownAccounts() {
+  try {
+    const raw = localStorage.getItem(KNOWN_ACCOUNTS_KEY);
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveKnownAccount(user) {
+  if (!user || (!user.email && !user.name)) return;
+  const email = String(user.email || '').trim();
+  const name = String(user.name || email || '').trim();
+  if (!email && !name) return;
+  const list = getKnownAccounts();
+  const key = email || name;
+  const entry = {
+    key,
+    name,
+    email,
+    profilePictureUrl: user.profilePictureUrl || '',
+    tierDescription: user.userTier?.description || user.tierDescription || '',
+    lastActiveAt: Date.now()
+  };
+  const filtered = list.filter((item) => (item.email || item.name) !== key);
+  filtered.unshift(entry);
+  try {
+    localStorage.setItem(KNOWN_ACCOUNTS_KEY, JSON.stringify(filtered.slice(0, 8)));
+  } catch {}
+}
+
+function removeKnownAccount(key) {
+  const list = getKnownAccounts().filter((item) => (item.email || item.name) !== key);
+  try {
+    localStorage.setItem(KNOWN_ACCOUNTS_KEY, JSON.stringify(list));
+  } catch {}
+}
+
+function getUserAccountInfo() {
+  const { store, authService } =
+    typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : {};
+  let user = null;
+  let authState = 'signedOut';
+  if (store && typeof store.getState === 'function') {
+    if (!ctx._storeSubscribed && typeof store.subscribe === 'function') {
+      ctx._storeSubscribed = true;
+      let lastSig = '';
+      store.subscribe(() => {
+        try {
+          const st = store.getState();
+          const u = typeof window.mu === 'function' ? window.mu(st) : null;
+          const a = typeof window.Il === 'function' ? window.Il(st) : null;
+          const sig = `${a?.state || ''}|${u?.email || ''}|${u?.name || ''}`;
+          if (sig !== lastSig) {
+            lastSig = sig;
+            if (typeof ctx.refreshEntryButton === 'function') ctx.refreshEntryButton();
+          }
+        } catch {}
+      });
+    }
+    try {
+      const st = store.getState();
+      if (typeof window.mu === 'function') user = window.mu(st);
+      if (typeof window.Il === 'function') {
+        const a = window.Il(st);
+        if (a && a.state) authState = a.state;
+      } else if (user && (user.email || user.name)) {
+        authState = 'signedIn';
+      }
+    } catch {}
+  }
+  if (user && (user.email || user.name)) {
+    saveKnownAccount(user);
+  }
+  return { user, authState, store, authService };
+}
+
+function renderAvatarHtml(user, sizePx = 18) {
+  const name = (user && (user.name || user.email)) || '?';
+  const initial = name.trim().charAt(0).toUpperCase() || 'U';
+  if (user && user.profilePictureUrl) {
+    return `<img src="${user.profilePictureUrl}" alt="" style="width:${sizePx}px;height:${sizePx}px;border-radius:9999px;object-fit:cover;display:block;" class="shrink-0" />`;
+  }
+  const fontSize = Math.max(9, Math.round(sizePx * 0.52));
+  return `<span style="width:${sizePx}px;height:${sizePx}px;border-radius:9999px;background:linear-gradient(135deg,#3186ff,#8b5cf6);color:#fff;font-size:${fontSize}px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;line-height:1;" class="shrink-0">${initial}</span>`;
+}
+
+ctx.closeAccountPopover = function closeAccountPopover() {
+  const pop = document.querySelector(`[data-agyplus-ext="${ACCOUNT_POPOVER_ATTR}"]`);
+  if (pop) pop.remove();
+};
+
+ctx.openAccountPopover = function openAccountPopover(anchorEl) {
+  ctx.closeAccountPopover();
+  const { user, authState, store, authService } = getUserAccountInfo();
+  const isSignedIn = Boolean(user && (user.email || user.name)) || authState === 'signedIn';
+
+  const overlay = document.createElement('div');
+  overlay.setAttribute('data-agyplus-ext', ACCOUNT_POPOVER_ATTR);
+  overlay.setAttribute('translate', 'no');
+  overlay.className = 'fixed inset-0 z-[5100]';
+  overlay.style.webkitAppRegion = 'no-drag';
+
+  const card = document.createElement('div');
+  card.className =
+    'fixed bg-background text-foreground rounded-xl border border-border shadow-2xl overflow-hidden flex flex-col select-none animate-modalScaleIn';
+  card.style.width = '268px';
+  card.style.fontSize = '13px';
+  card.style.zIndex = '5101';
+
+  const rect = anchorEl ? anchorEl.getBoundingClientRect() : { left: 16, top: window.innerHeight - 80, bottom: window.innerHeight - 48 };
+  const bottomOffset = Math.max(12, window.innerHeight - rect.top + 6);
+  const leftOffset = Math.max(12, Math.min(window.innerWidth - 280, rect.left));
+  card.style.bottom = `${bottomOffset}px`;
+  card.style.left = `${leftOffset}px`;
+
+  const profileSec = document.createElement('div');
+  profileSec.className = 'p-3 border-b border-border flex items-center gap-2.5';
+  profileSec.style.background =
+    'linear-gradient(135deg, rgba(49, 134, 255, 0.10) 0%, rgba(139, 92, 246, 0.06) 100%)';
+
+  const avatarWrap = document.createElement('div');
+  avatarWrap.className = 'shrink-0 relative flex items-center justify-center';
+  avatarWrap.innerHTML = renderAvatarHtml(user, 36);
+
+  const infoCol = document.createElement('div');
+  infoCol.className = 'min-w-0 flex-1 flex flex-col gap-0.5';
+
+  const nameRow = document.createElement('div');
+  nameRow.className = 'flex items-center gap-1.5 min-w-0';
+
+  const nameSpan = document.createElement('span');
+  nameSpan.className = 'text-sm font-medium text-foreground truncate';
+  nameSpan.textContent = isSignedIn ? user?.name || user?.email || 'User' : t('未登录', 'Not Signed In');
+  nameRow.appendChild(nameSpan);
+
+  const tierText = user?.userTier?.description || '';
+  if (tierText) {
+    const tierBadge = document.createElement('span');
+    tierBadge.className = 'text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0';
+    tierBadge.style.background = 'rgba(49, 134, 255, 0.18)';
+    tierBadge.style.color = '#60a5fa';
+    tierBadge.textContent = tierText.replace(/^Google AI\s+/i, '');
+    nameRow.appendChild(tierBadge);
+  }
+  infoCol.appendChild(nameRow);
+
+  if (user?.email) {
+    const emailSpan = document.createElement('span');
+    emailSpan.className = 'text-xs text-muted-foreground truncate';
+    emailSpan.textContent = user.email;
+    infoCol.appendChild(emailSpan);
+  }
+
+  profileSec.appendChild(avatarWrap);
+  profileSec.appendChild(infoCol);
+  card.appendChild(profileSec);
+
+  const known = getKnownAccounts();
+  if (known.length > 0) {
+    const listWrap = document.createElement('div');
+    listWrap.className = 'p-1.5 border-b border-border flex flex-col gap-0.5 max-h-[148px] overflow-y-auto';
+    const curKey = (user && (user.email || user.name)) || '';
+
+    for (const acc of known) {
+      const accKey = acc.email || acc.name;
+      const isCurrent = isSignedIn && accKey === curKey;
+      const row = document.createElement('div');
+      row.className =
+        'flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-secondary/60 transition-colors cursor-pointer';
+      row.innerHTML = `${renderAvatarHtml(acc, 20)}<div class="min-w-0 flex-1 flex flex-col"><span class="text-xs font-medium text-foreground truncate">${acc.name || acc.email}</span>${acc.email ? `<span class="text-[10px] text-muted-foreground truncate">${acc.email}</span>` : ''}</div>`;
+
+      if (isCurrent) {
+        const curBadge = document.createElement('span');
+        curBadge.className = 'text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0';
+        curBadge.style.background = 'rgba(0, 185, 92, 0.16)';
+        curBadge.style.color = '#34d399';
+        curBadge.textContent = t('当前', 'Active');
+        row.appendChild(curBadge);
+      } else {
+        const switchSpan = document.createElement('span');
+        switchSpan.className = 'text-[10px] px-1.5 py-0.5 rounded bg-secondary text-secondary-foreground hover:text-foreground shrink-0';
+        switchSpan.textContent = t('切换', 'Switch');
+        row.appendChild(switchSpan);
+      }
+
+      row.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        ctx.closeAccountPopover();
+        if (isCurrent) return;
+        try {
+          if (isSignedIn && authService && typeof authService.logout === 'function') {
+            await authService.logout();
+          }
+          if (authService && typeof authService.showLoginFlow === 'function') {
+            await authService.showLoginFlow();
+          }
+        } catch {}
+      });
+      listWrap.appendChild(row);
+    }
+    card.appendChild(listWrap);
+  }
+
+  const actionsWrap = document.createElement('div');
+  actionsWrap.className = 'p-1.5 flex flex-col gap-0.5';
+
+  function addMenuBtn(iconSvg, label, onClick, danger = false) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className =
+      'w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs border-none bg-transparent cursor-pointer transition-colors hover:bg-secondary text-left outline-none';
+    b.style.color = danger ? '#fc413d' : 'var(--foreground)';
+    b.innerHTML = `<span class="shrink-0 flex items-center opacity-85">${iconSvg}</span><span class="truncate flex-1">${label}</span>`;
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ctx.closeAccountPopover();
+      onClick();
+    });
+    actionsWrap.appendChild(b);
+  }
+
+  addMenuBtn(
+    `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>`,
+    isSignedIn ? t('切换 / 登录其他账号', 'Switch / Add Account') : t('登录账号', 'Sign In'),
+    async () => {
+      try {
+        if (isSignedIn && authService && typeof authService.logout === 'function') {
+          await authService.logout();
+        }
+        if (authService && typeof authService.showLoginFlow === 'function') {
+          await authService.showLoginFlow();
+        }
+      } catch {}
+    }
+  );
+
+  addMenuBtn(
+    `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+    t('账号与订阅管理', 'Account & Plan Settings'),
+    () => {
+      try {
+        if (store && typeof store.dispatch === 'function' && typeof window.nw === 'function') {
+          store.dispatch(window.nw('Account'));
+        }
+        const settingsBtn = document.querySelector('[data-testid="settings-button"]');
+        if (settingsBtn) settingsBtn.click();
+        requestAnimationFrame(() => {
+          if (store && typeof store.dispatch === 'function' && typeof window.nw === 'function') {
+            store.dispatch(window.nw('Account'));
+          }
+        });
+      } catch {}
+    }
+  );
+
+  if (isSignedIn) {
+    addMenuBtn(
+      `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fc413d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>`,
+      t('退出当前账号', 'Sign Out'),
+      async () => {
+        try {
+          if (authService && typeof authService.logout === 'function') {
+            await authService.logout();
+          }
+        } catch {}
+      },
+      true
+    );
+  }
+
+  card.appendChild(actionsWrap);
+  overlay.appendChild(card);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) ctx.closeAccountPopover();
+  });
+  document.body.appendChild(overlay);
+};
+function buildAccountPillInner(user, authState) {
+  const isSignedIn = Boolean(user && (user.email || user.name)) || authState === 'signedIn';
+  const displayName = isSignedIn
+    ? user?.name || (user?.email ? user.email.split('@')[0] : 'User')
+    : t('未登录', 'Sign In');
+  return `${renderAvatarHtml(user, 16)}<span class="truncate text-xs text-foreground/90 font-normal" style="max-width:86px;">${displayName}</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 opacity-60"><polyline points="6 9 12 15 18 9"/></svg>`;
+}
+
 function createEntryButtonElement(referenceBtn) {
-  const btn = document.createElement('button');
-  btn.type = 'button';
+  const btn = document.createElement('div');
+  btn.setAttribute('role', 'button');
+  btn.tabIndex = 0;
   btn.setAttribute('data-agyplus-ext', ENTRY_BTN_ATTR);
   btn.setAttribute('translate', 'no');
   btn.className =
@@ -86,16 +381,34 @@ function createEntryButtonElement(referenceBtn) {
   labelWrap.style.webkitTextFillColor = 'transparent';
   labelWrap.textContent = 'AGY+';
 
-  const badge = document.createElement('span');
-  badge.setAttribute('data-agyplus-role', 'entry-badge');
-  badge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-secondary text-muted-foreground font-mono shrink-0';
-  badge.textContent = `${ctx.state.fontSize}px`;
+  const accountPill = document.createElement('span');
+  accountPill.setAttribute('data-agyplus-role', 'account-trigger');
+  accountPill.className =
+    'inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md bg-secondary/45 hover:bg-secondary text-secondary-foreground hover:text-foreground transition-colors shrink-0 cursor-pointer';
+  accountPill.title = t('点击快速切换或管理账号', 'Click to switch or manage account');
+
+  const { user, authState } = getUserAccountInfo();
+  accountPill.innerHTML = buildAccountPillInner(user, authState);
+
+  accountPill.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const existing = document.querySelector(`[data-agyplus-ext="${ACCOUNT_POPOVER_ATTR}"]`);
+    if (existing) {
+      ctx.closeAccountPopover();
+    } else {
+      ctx.openAccountPopover(btn);
+    }
+  });
 
   btn.appendChild(iconWrap);
   btn.appendChild(labelWrap);
-  btn.appendChild(badge);
+  btn.appendChild(accountPill);
 
   btn.addEventListener('click', (e) => {
+    if (e.target && e.target.closest && e.target.closest('[data-agyplus-role="account-trigger"]')) {
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     ctx.toggleModal();
@@ -108,8 +421,12 @@ ctx.refreshEntryButton = function refreshEntryButton() {
   const btn = document.querySelector(`[data-agyplus-ext="${ENTRY_BTN_ATTR}"]`);
   if (!btn) return;
   btn.title = t('AGY+ 设置 (Alt+P)', 'AGY+ Settings (Alt+P)');
-  const badge = btn.querySelector('[data-agyplus-role="entry-badge"]');
-  if (badge) badge.textContent = `${ctx.state.fontSize}px`;
+  const accountPill = btn.querySelector('[data-agyplus-role="account-trigger"]');
+  if (accountPill) {
+    accountPill.title = t('点击快速切换或管理账号', 'Click to switch or manage account');
+    const { user, authState } = getUserAccountInfo();
+    accountPill.innerHTML = buildAccountPillInner(user, authState);
+  }
 };
 
 ctx.ensureEntryButton = function ensureEntryButton() {
@@ -215,7 +532,21 @@ function createSwitch(checked, onChange) {
   return btn;
 }
 
-function createToggleGroup(options, currentVal, onSelect) {
+function createToggleGroup(options, currentVal, onSelect, defaultValue) {
+  const wrap = document.createElement('div');
+  wrap.className = 'flex items-center gap-2 select-none';
+
+  if (defaultValue !== undefined) {
+    const defOpt = options.find((o) => o.value === defaultValue);
+    const defLabel = defOpt ? defOpt.label : String(defaultValue);
+    const resetBtn = createResetIconBtn(
+      t(`还原默认 (${defLabel})`, `Reset to default (${defLabel})`),
+      currentVal !== defaultValue,
+      () => onSelect(defaultValue)
+    );
+    wrap.appendChild(resetBtn);
+  }
+
   const group = document.createElement('div');
   group.setAttribute('role', 'group');
   group.setAttribute('data-slot', 'toggle-group');
@@ -228,14 +559,111 @@ function createToggleGroup(options, currentVal, onSelect) {
     btn.className = GROUP_ITEM_CLS;
     btn.setAttribute('aria-pressed', String(isActive));
     if (isActive) btn.setAttribute('data-pressed', '');
-    btn.textContent = opt.label;
+    if (opt.iconSvg) {
+      btn.innerHTML = `<span class="shrink-0 flex items-center">${opt.iconSvg}</span><span>${opt.label}</span>`;
+    } else {
+      btn.textContent = opt.label;
+    }
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       onSelect(opt.value);
     });
     group.appendChild(btn);
   }
-  return group;
+
+  wrap.appendChild(group);
+  return wrap;
+}
+
+function createStepperControl({
+  value,
+  defaultValue,
+  min,
+  max,
+  step = 1,
+  unit = '',
+  onChange
+}) {
+  let cur = Number(value);
+  if (Number.isNaN(cur)) cur = defaultValue ?? min;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'flex items-center gap-2 select-none';
+
+  let resetBtn = null;
+  if (typeof defaultValue === 'number') {
+    resetBtn = createResetIconBtn(
+      t(`还原默认 (${defaultValue}${unit})`, `Reset to default (${defaultValue}${unit})`),
+      cur !== defaultValue,
+      () => applyValue(defaultValue)
+    );
+    wrap.appendChild(resetBtn);
+  }
+
+  const box = document.createElement('div');
+  box.setAttribute('data-agyplus-role', 'stepper');
+  box.className =
+    'inline-flex items-center rounded-lg border border-border bg-secondary/20 p-0.5 h-8 select-none';
+
+  const minusBtn = document.createElement('button');
+  minusBtn.type = 'button';
+  minusBtn.setAttribute('data-agyplus-role', 'stepper-minus');
+  minusBtn.setAttribute('aria-label', t('减少', 'Decrease'));
+  minusBtn.className =
+    'inline-flex items-center justify-center h-full w-7 rounded-md text-secondary-foreground hover:text-foreground hover:bg-secondary disabled:opacity-35 disabled:pointer-events-none cursor-pointer border-none bg-transparent transition-colors font-mono text-sm outline-none';
+  minusBtn.textContent = '−';
+
+  const valSpan = document.createElement('span');
+  valSpan.setAttribute('data-agyplus-role', 'stepper-value');
+  valSpan.className =
+    'px-2.5 text-xs font-mono font-medium text-foreground tabular-nums text-center select-none';
+  valSpan.style.minWidth = unit ? '54px' : '38px';
+
+  const plusBtn = document.createElement('button');
+  plusBtn.type = 'button';
+  plusBtn.setAttribute('data-agyplus-role', 'stepper-plus');
+  plusBtn.setAttribute('aria-label', t('增加', 'Increase'));
+  plusBtn.className =
+    'inline-flex items-center justify-center h-full w-7 rounded-md text-secondary-foreground hover:text-foreground hover:bg-secondary disabled:opacity-35 disabled:pointer-events-none cursor-pointer border-none bg-transparent transition-colors font-mono text-sm outline-none';
+  plusBtn.textContent = '+';
+
+  function syncStepperUi() {
+    valSpan.textContent = `${cur}${unit}`;
+    minusBtn.disabled = cur <= min;
+    plusBtn.disabled = cur >= max;
+    if (resetBtn) {
+      const isDiff = cur !== defaultValue;
+      resetBtn.style.visibility = isDiff ? 'visible' : 'hidden';
+      resetBtn.style.opacity = isDiff ? '1' : '0';
+      resetBtn.style.pointerEvents = isDiff ? 'auto' : 'none';
+    }
+  }
+
+  function applyValue(nextRaw) {
+    const clamped = Math.max(min, Math.min(max, nextRaw));
+    if (clamped === cur) return;
+    cur = clamped;
+    syncStepperUi();
+    if (onChange) onChange(cur);
+    syncAppearanceHeaderResetBtn();
+  }
+
+  minusBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    applyValue(cur - step);
+  });
+
+  plusBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    applyValue(cur + step);
+  });
+
+  syncStepperUi();
+  box.appendChild(minusBtn);
+  box.appendChild(valSpan);
+  box.appendChild(plusBtn);
+  wrap.appendChild(box);
+  return wrap;
 }
 
 function createTickSlider({
@@ -481,15 +909,14 @@ function renderAppearanceTab(container) {
       createTickSlider({
         value: ctx.state.fontSize,
         defaultValue: APPEARANCE_DEFAULTS.fontSize,
-        min: ctx.state.minFontSize,
-        max: ctx.state.maxFontSize,
-        step: 1,
+        min: 12,
+        max: 20,
+        step: 2,
         unit: 'px',
-        marks: [12, 14, 16, 18, 20, 22, 24],
+        marks: [12, 14, 16, 18, 20],
         onInput: (next) => {
           ctx.persistState({ fontSize: next }, false);
           ctx.applyTypographyStyles();
-          ctx.refreshEntryButton();
         },
         onCommit: (next) => ctx.persistState({ fontSize: next }, true)
       })
@@ -501,11 +928,11 @@ function renderAppearanceTab(container) {
       createTickSlider({
         value: ctx.state.codeFontSize,
         defaultValue: APPEARANCE_DEFAULTS.codeFontSize,
-        min: ctx.state.minCodeFontSize,
-        max: ctx.state.maxCodeFontSize,
-        step: 1,
+        min: 11,
+        max: 19,
+        step: 2,
         unit: 'px',
-        marks: [11, 13, 15, 17, 19, 22],
+        marks: [11, 13, 15, 17, 19],
         onInput: (next) => {
           ctx.persistState({ codeFontSize: next }, false);
           ctx.applyTypographyStyles();
@@ -515,33 +942,40 @@ function renderAppearanceTab(container) {
     )
   );
 
+  const colorOffSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg>`;
+  const colorSubtleSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>`;
+  const colorVibrantSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f472b6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="#fbbc04"/><circle cx="17.5" cy="10.5" r=".5" fill="#fc413d"/><circle cx="8.5" cy="7.5" r=".5" fill="#00b95c"/><circle cx="6.5" cy="12.5" r=".5" fill="#3186ff"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-5-4.5-9.6-10-9.6z"/></svg>`;
+
   const layoutSec = createSection(t('布局与代码块', 'Layout & Code Blocks'));
   layoutSec.card.appendChild(
     createRow(
-      t('缤纷彩色界面', 'Colorful Interface'),
-      createSwitch(
-        ctx.state.colorfulMode !== false,
-        (next) => ctx.updateSetting({ colorfulMode: next }),
-        APPEARANCE_DEFAULTS.colorfulMode
+      t('彩色模式', 'Color Mode'),
+      createToggleGroup(
+        [
+          { value: 'off', label: t('无彩色', 'Off'), iconSvg: colorOffSvg },
+          { value: 'subtle', label: t('有点彩色', 'Subtle'), iconSvg: colorSubtleSvg },
+          { value: 'vibrant', label: t('彩色面板', 'Vibrant'), iconSvg: colorVibrantSvg }
+        ],
+        ctx.state.colorMode || 'off',
+        (next) => ctx.updateSetting({ colorMode: next }),
+        APPEARANCE_DEFAULTS.colorMode
       )
     )
   );
   layoutSec.card.appendChild(
     createRow(
-      t('项目默认展示会话数', 'Conversations per Project'),
-      createTickSlider({
+      t('项目展开会话数', 'Conversations per Project'),
+      createStepperControl({
         value: ctx.state.sidebarProjectMaxConvos ?? APPEARANCE_DEFAULTS.sidebarProjectMaxConvos,
         defaultValue: APPEARANCE_DEFAULTS.sidebarProjectMaxConvos,
         min: 1,
-        max: 20,
+        max: 10,
         step: 1,
         unit: '',
-        marks: [1, 3, 6, 10, 15, 20],
-        onInput: (next) => {
-          ctx.persistState({ sidebarProjectMaxConvos: next }, false);
+        onChange: (next) => {
+          ctx.persistState({ sidebarProjectMaxConvos: next }, true);
           ctx.applySidebarConvoLimit();
-        },
-        onCommit: (next) => ctx.persistState({ sidebarProjectMaxConvos: next }, true)
+        }
       })
     )
   );
@@ -558,19 +992,17 @@ function renderAppearanceTab(container) {
     layoutSec.card.appendChild(
       createRow(
         t('对话最大宽度', 'Max Conversation Width'),
-        createTickSlider({
+        createStepperControl({
           value: ctx.state.customChatWidthPx,
           defaultValue: APPEARANCE_DEFAULTS.customChatWidthPx,
           min: 680,
           max: 1600,
           step: 40,
           unit: 'px',
-          marks: [680, 960, 1280, 1600],
-          onInput: (next) => {
-            ctx.persistState({ customChatWidthPx: next }, false);
+          onChange: (next) => {
+            ctx.persistState({ customChatWidthPx: next }, true);
             ctx.applyTypographyStyles();
-          },
-          onCommit: (next) => ctx.persistState({ customChatWidthPx: next }, true)
+          }
         })
       )
     );
@@ -850,6 +1282,9 @@ ctx.openModal = function openModal() {
 };
 
 ctx.closeModal = function closeModal() {
+  if (typeof ctx.closeAccountPopover === 'function') {
+    ctx.closeAccountPopover();
+  }
   const modal = document.querySelector(`[data-agyplus-ext="${MODAL_ATTR}"]`);
   if (modal) modal.remove();
 };
