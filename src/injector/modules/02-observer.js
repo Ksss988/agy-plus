@@ -31,6 +31,8 @@ ctx.boot = function boot() {
   const domObserver = new MutationObserver((mutations) => {
     if (!document.getElementById(ctx.STYLE_NODE_ID) || !document.getElementById(ctx.SVG_DEFS_ID)) {
       ctx.applyTypographyStyles();
+    } else if (typeof ctx.syncOfficialColorfulLogo === 'function') {
+      ctx.syncOfficialColorfulLogo();
     }
 
     if (typeof ctx.ensureEntryButton === 'function') {
