@@ -1,10 +1,6 @@
 const ENTRY_BTN_ATTR = 'entry-btn';
 const MODAL_ATTR = 'settings-modal';
 
-const UI_FONT_PRESETS = [13, 14, 15, 16, 18];
-const CODE_FONT_PRESETS = [12, 13, 14, 15, 16];
-const CHAT_WIDTH_PRESETS = [800, 960, 1120, 1280];
-
 // Note: Do NOT add bg-transparent to GROUP_ITEM_CLS or nav items;
 // in Antigravity's CSS bundle, .bg-transparent overrides .data-[pressed]:bg-secondary and .bg-sidebar-secondary.
 const GROUP_WRAP_CLS =
@@ -172,47 +168,122 @@ function createToggleGroup(options, currentVal, onSelect) {
   return group;
 }
 
-function createStepperGroup({ value, min, max, step = 1, unit = 'px', presets, onChange }) {
+function createTickSlider({ value, min, max, step = 1, unit = 'px', marks = [], onInput, onCommit }) {
   const wrap = document.createElement('div');
-  wrap.className = 'inline-flex items-center gap-1.5 flex-wrap justify-end';
+  wrap.className = 'flex items-center gap-3 select-none';
 
-  if (Array.isArray(presets) && presets.length) {
-    wrap.appendChild(
-      createToggleGroup(
-        presets.map((p) => ({ value: p, label: `${p}` })),
-        value,
-        (v) => onChange(v)
-      )
-    );
+  const trackCol = document.createElement('div');
+  trackCol.className = 'flex flex-col gap-1';
+  trackCol.style.width = '184px';
+
+  const sliderBox = document.createElement('div');
+  sliderBox.className = 'relative flex items-center w-full h-5';
+
+  const tickRow = document.createElement('div');
+  tickRow.className = 'absolute flex justify-between items-center pointer-events-none z-10';
+  tickRow.style.left = '7px';
+  tickRow.style.right = '7px';
+  tickRow.style.top = '50%';
+  tickRow.style.transform = 'translateY(-50%)';
+
+  const totalSteps = Math.max(1, Math.round((max - min) / step));
+  const tickDots = [];
+  const tickCount = totalSteps <= 16 ? totalSteps + 1 : marks.length || 5;
+
+  for (let i = 0; i < tickCount; i++) {
+    const tickVal =
+      totalSteps <= 16
+        ? min + i * step
+        : marks[i] !== undefined
+        ? marks[i]
+        : Math.round(min + (i / (tickCount - 1)) * (max - min));
+    const dot = document.createElement('span');
+    dot.dataset.val = String(tickVal);
+    dot.style.width = '3px';
+    dot.style.height = '3px';
+    dot.style.borderRadius = '9999px';
+    dot.style.transition = 'background-color 120ms ease';
+    tickRow.appendChild(dot);
+    tickDots.push(dot);
   }
 
-  const stepGroup = document.createElement('div');
-  stepGroup.setAttribute('role', 'group');
-  stepGroup.setAttribute('data-slot', 'toggle-group');
-  stepGroup.className = GROUP_WRAP_CLS;
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.min = String(min);
+  input.max = String(max);
+  input.step = String(step);
+  input.value = String(value);
+  input.className = 'agyplus-range-slider w-full cursor-pointer outline-none relative z-20';
 
-  const minusBtn = document.createElement('button');
-  minusBtn.type = 'button';
-  minusBtn.className = GROUP_ITEM_CLS;
-  minusBtn.disabled = value <= min;
-  minusBtn.textContent = '−';
-  minusBtn.addEventListener('click', () => onChange(Math.max(min, value - step)));
+  const valBadge = document.createElement('span');
+  valBadge.className = 'text-xs font-mono font-medium text-foreground text-right tabular-nums shrink-0';
+  valBadge.style.width = '44px';
 
-  const valLabel = document.createElement('span');
-  valLabel.className = 'text-xs font-mono text-foreground px-2 select-none tabular-nums';
-  valLabel.textContent = `${value}${unit}`;
+  const labelRow = document.createElement('div');
+  labelRow.className = 'relative text-[10px] font-mono text-muted-foreground';
+  labelRow.style.height = '14px';
+  labelRow.style.marginLeft = '7px';
+  labelRow.style.marginRight = '7px';
+  const markBtns = [];
 
-  const plusBtn = document.createElement('button');
-  plusBtn.type = 'button';
-  plusBtn.className = GROUP_ITEM_CLS;
-  plusBtn.disabled = value >= max;
-  plusBtn.textContent = '+';
-  plusBtn.addEventListener('click', () => onChange(Math.min(max, value + step)));
+  const displayMarks = marks.length ? marks : [min, Math.round((min + max) / 2), max];
+  for (const mVal of displayMarks) {
+    const pct = ((mVal - min) / (max - min)) * 100;
+    const mBtn = document.createElement('button');
+    mBtn.type = 'button';
+    mBtn.dataset.val = String(mVal);
+    mBtn.className = 'absolute top-0 border-none p-0 cursor-pointer transition-colors hover:text-foreground tabular-nums';
+    mBtn.style.left = `${pct}%`;
+    mBtn.style.transform = 'translateX(-50%)';
+    mBtn.style.background = 'transparent';
+    mBtn.style.lineHeight = '1';
+    mBtn.textContent = `${mVal}`;
+    mBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      input.value = String(mVal);
+      syncVisuals(mVal);
+      if (onInput) onInput(mVal);
+      if (onCommit) onCommit(mVal);
+    });
+    labelRow.appendChild(mBtn);
+    markBtns.push(mBtn);
+  }
 
-  stepGroup.appendChild(minusBtn);
-  stepGroup.appendChild(valLabel);
-  stepGroup.appendChild(plusBtn);
-  wrap.appendChild(stepGroup);
+  function syncVisuals(cur) {
+    const pct = Math.max(0, Math.min(100, ((cur - min) / (max - min)) * 100));
+    input.style.background = `linear-gradient(to right, var(--primary) ${pct}%, var(--secondary) ${pct}%)`;
+    valBadge.textContent = `${cur}${unit}`;
+    for (const d of tickDots) {
+      const tv = Number(d.dataset.val);
+      d.style.backgroundColor = tv <= cur ? 'rgba(255, 255, 255, 0.85)' : 'rgba(148, 163, 184, 0.45)';
+    }
+    for (const mb of markBtns) {
+      const mv = Number(mb.dataset.val);
+      mb.style.color = mv === cur ? 'var(--foreground)' : '';
+      mb.style.fontWeight = mv === cur ? '600' : '400';
+    }
+  }
+
+  syncVisuals(value);
+
+  input.addEventListener('input', () => {
+    const next = Number(input.value);
+    syncVisuals(next);
+    if (onInput) onInput(next);
+  });
+
+  input.addEventListener('change', () => {
+    const next = Number(input.value);
+    syncVisuals(next);
+    if (onCommit) onCommit(next);
+  });
+
+  sliderBox.appendChild(tickRow);
+  sliderBox.appendChild(input);
+  trackCol.appendChild(sliderBox);
+  trackCol.appendChild(labelRow);
+  wrap.appendChild(trackCol);
+  wrap.appendChild(valBadge);
 
   return wrap;
 }
@@ -315,28 +386,37 @@ function renderAppearanceTab(container) {
   fontSec.card.appendChild(
     createRow(
       t('界面字号', 'UI Font Size'),
-      createStepperGroup({
+      createTickSlider({
         value: ctx.state.fontSize,
         min: ctx.state.minFontSize,
         max: ctx.state.maxFontSize,
         step: 1,
         unit: 'px',
-        presets: UI_FONT_PRESETS,
-        onChange: (next) => ctx.setFontSize(next, true)
+        marks: [12, 14, 16, 18, 20, 22, 24],
+        onInput: (next) => {
+          ctx.persistState({ fontSize: next }, false);
+          ctx.applyTypographyStyles();
+          ctx.refreshEntryButton();
+        },
+        onCommit: (next) => ctx.persistState({ fontSize: next }, true)
       })
     )
   );
   fontSec.card.appendChild(
     createRow(
       t('代码字号', 'Code Font Size'),
-      createStepperGroup({
+      createTickSlider({
         value: ctx.state.codeFontSize,
         min: ctx.state.minCodeFontSize,
         max: ctx.state.maxCodeFontSize,
         step: 1,
         unit: 'px',
-        presets: CODE_FONT_PRESETS,
-        onChange: (next) => ctx.setCodeFontSize(next, true)
+        marks: [11, 13, 15, 17, 19, 22],
+        onInput: (next) => {
+          ctx.persistState({ codeFontSize: next }, false);
+          ctx.applyTypographyStyles();
+        },
+        onCommit: (next) => ctx.persistState({ codeFontSize: next }, true)
       })
     )
   );
@@ -355,14 +435,18 @@ function renderAppearanceTab(container) {
     layoutSec.card.appendChild(
       createRow(
         t('对话最大宽度', 'Max Conversation Width'),
-        createStepperGroup({
+        createTickSlider({
           value: ctx.state.customChatWidthPx,
           min: 680,
           max: 1600,
           step: 40,
           unit: 'px',
-          presets: CHAT_WIDTH_PRESETS,
-          onChange: (next) => ctx.updateSetting({ customChatWidthPx: next }, true)
+          marks: [680, 960, 1280, 1600],
+          onInput: (next) => {
+            ctx.persistState({ customChatWidthPx: next }, false);
+            ctx.applyTypographyStyles();
+          },
+          onCommit: (next) => ctx.persistState({ customChatWidthPx: next }, true)
         })
       )
     );
@@ -563,6 +647,28 @@ ctx.openModal = function openModal() {
     }
     .animate-modalFadeIn { animation: modalFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
     .animate-modalScaleIn { animation: modalScaleIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+    .agyplus-range-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 6px;
+      border-radius: 9999px;
+      margin: 0;
+    }
+    .agyplus-range-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 9999px;
+      background: var(--primary, #2f71e3);
+      border: 2px solid #ffffff;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      cursor: pointer;
+      transition: transform 120ms ease;
+    }
+    .agyplus-range-slider::-webkit-slider-thumb:hover {
+      transform: scale(1.12);
+    }
   `;
   modal.appendChild(animStyle);
 
