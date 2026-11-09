@@ -67,7 +67,7 @@ function hydrateState() {
   const secondary = cachedNewer ? bootstrap : cached;
 
   const merged = {
-    fontSize: 15,
+    fontSize: 14,
     minFontSize: 12,
     maxFontSize: 24,
     defaultFontSize: 14,
@@ -100,7 +100,7 @@ function hydrateState() {
   delete merged.chatLineHeight;
   delete merged.codeFontFamily;
 
-  merged.fontSize = clampInt(merged.fontSize, merged.minFontSize, merged.maxFontSize, 15);
+  merged.fontSize = clampInt(merged.fontSize, merged.minFontSize, merged.maxFontSize, 14);
   merged.codeFontSize = clampInt(merged.codeFontSize, merged.minCodeFontSize, merged.maxCodeFontSize, 13);
   merged.customChatWidthPx = clampInt(merged.customChatWidthPx, 680, 1600, 960);
   merged.customChatWidthEnabled = Boolean(merged.customChatWidthEnabled);
@@ -131,7 +131,7 @@ ctx.persistState = function persistState(patch = {}, notifyBridge = true) {
   Object.assign(ctx.state, rest);
   ctx.state.updatedAt = Date.now();
 
-  ctx.state.fontSize = clampInt(ctx.state.fontSize, ctx.state.minFontSize, ctx.state.maxFontSize, 15);
+  ctx.state.fontSize = clampInt(ctx.state.fontSize, ctx.state.minFontSize, ctx.state.maxFontSize, 14);
   ctx.state.codeFontSize = clampInt(ctx.state.codeFontSize, ctx.state.minCodeFontSize, ctx.state.maxCodeFontSize, 13);
   ctx.state.customChatWidthPx = clampInt(ctx.state.customChatWidthPx, 680, 1600, 960);
   ctx.state.language = ctx.state.language === 'en-US' ? 'en-US' : 'zh-CN';
@@ -233,7 +233,7 @@ ctx.updateSetting = function updateSetting(patch, notifyBridge = true) {
 };
 
 ctx.setFontSize = function setFontSize(nextSize, notifyBridge = true) {
-  const bounded = clampInt(nextSize, ctx.state.minFontSize, ctx.state.maxFontSize, 15);
+  const bounded = clampInt(nextSize, ctx.state.minFontSize, ctx.state.maxFontSize, 14);
   ctx.updateSetting({ fontSize: bounded }, notifyBridge);
 };
 
