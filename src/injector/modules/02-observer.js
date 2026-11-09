@@ -43,7 +43,7 @@ ctx.boot = function boot() {
     subtree: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ['placeholder', 'title', 'aria-label', 'aria-labelledby', 'role']
+    attributeFilter: ['placeholder', 'title', 'aria-label']
   };
   domObserver.observe(document.documentElement, obsOpts);
 

@@ -81,7 +81,7 @@ for (const [oldZh, enKey] of Object.entries(legacyReverseSource)) {
 }
 
 const longEntries = Array.from(map.entries())
-  .filter(([k]) => k.length > 15 && k.includes(' '))
+  .filter(([k, v]) => k.length > 15 && k.includes(' ') && k !== v && !v.includes(k))
   .sort((a, b) => b[0].length - a[0].length);
 
 const i18nCache = window.__AGYPLUS_I18N_CACHE__ || {
@@ -354,109 +354,155 @@ try {
   }
 } catch {}
 
-function processTextNode(node, targetLang) {
-  if (!node || node.nodeType !== 3) return;
-  if (isCodeOrEditor(node)) return;
+function isIsolatedElementSelf(el) {
+  if (!el || el.nodeType !== 1) return false;
+  const tag = el.tagName;
+  if (SKIP_TAGS.has(tag) || tag === 'DATALIST') return true;
+  if (tag === 'OPTION' && !el.hasAttribute('value')) return true;
+  if (el.isContentEditable) return true;
+  if (typeof el.matches === 'function' && el.matches(CODE_ISOLATION_SELECTOR)) return true;
+  return false;
+}
 
+function processTextNode(node, targetLang, skipIsolationCheck = false) {
+  if (!node || node.nodeType !== 3) return;
   const raw = node.nodeValue;
   if (!raw || !raw.trim()) return;
+
+  const lastZh = lastZhTextMap.get(node);
+  let origRec = origTextMap.get(node);
+
+  // Fast O(1) short-circuit to prevent MutationObserver microtask loops
+  if (targetLang !== 'en-US' && lastZh === raw) return;
+  if (targetLang === 'en-US' && origRec && origRec.raw === raw) return;
+
+  if (!skipIsolationCheck && isCodeOrEditor(node)) return;
 
   const valNorm = norm(raw);
   if (isFilePathOrUri(valNorm)) return;
 
-  const leadMatch = raw.match(/^\s*/);
-  const trailMatch = raw.match(/\s*$/);
-  const lead = leadMatch ? leadMatch[0] : '';
-  const trail = trailMatch ? trailMatch[0] : '';
-
-  let origEn = origTextMap.get(node);
-  const lastZh = lastZhTextMap.get(node);
-
-  // If React updated the text node to a new English value, refresh origEn
-  if (!origEn || (raw !== lastZh && !reverseMap.has(valNorm))) {
-    if (reverseMap.has(valNorm)) {
-      origEn = reverseMap.get(valNorm);
-    } else {
-      origEn = valNorm;
-    }
-    origTextMap.set(node, origEn);
+  if (!origRec || (raw !== lastZh && raw !== origRec.raw && !reverseMap.has(valNorm))) {
+    const leadMatch = raw.match(/^\s*/);
+    const trailMatch = raw.match(/\s*$/);
+    const lead = leadMatch ? leadMatch[0] : '';
+    const trail = trailMatch ? trailMatch[0] : '';
+    const origEn = reverseMap.has(valNorm) ? reverseMap.get(valNorm) : valNorm;
+    origRec = {
+      raw: reverseMap.has(valNorm) ? lead + origEn + trail : raw,
+      origEn,
+      lead,
+      trail
+    };
+    origTextMap.set(node, origRec);
   }
 
   if (targetLang === 'en-US') {
-    const restored = lead + origEn + trail;
-    if (node.nodeValue !== restored) {
-      node.nodeValue = restored;
+    if (node.nodeValue !== origRec.raw) {
+      node.nodeValue = origRec.raw;
     }
     return;
   }
 
-  const zhCore = translateDynamicString(origEn, node);
-  if (zhCore && zhCore !== origEn) {
-    const nextVal = lead + zhCore + trail;
+  const zhCore = translateDynamicString(origRec.origEn, node);
+  if (zhCore && zhCore !== origRec.origEn) {
+    const nextVal = origRec.lead + zhCore.trim() + origRec.trail;
     lastZhTextMap.set(node, nextVal);
     if (node.nodeValue !== nextVal) {
       node.nodeValue = nextVal;
     }
+  } else {
+    lastZhTextMap.set(node, raw);
   }
 }
 
-function processElementAttrs(el, targetLang) {
+function processElementAttrs(el, targetLang, skipIsolationCheck = false) {
   if (!el || el.nodeType !== 1) return;
   if (SKIP_TAGS.has(el.tagName)) return;
-  if (isCodeOrEditor(el)) return;
 
   let attrBag = origAttrMap.get(el);
-  if (!attrBag) {
-    attrBag = {};
-    origAttrMap.set(el, attrBag);
-  }
+  let checkedIsolation = skipIsolationCheck;
 
   for (const attr of ['placeholder', 'title', 'aria-label']) {
     const current = el.getAttribute(attr);
     if (!current || !current.trim()) continue;
+
+    const rec = attrBag && attrBag[attr];
+    if (targetLang !== 'en-US' && rec && rec.lastZh === current) continue;
+    if (targetLang === 'en-US' && rec && rec.origRaw === current) continue;
+
+    if (!checkedIsolation) {
+      if (isCodeOrEditor(el)) return;
+      checkedIsolation = true;
+    }
+
     const t = norm(current);
     if (isFilePathOrUri(t)) continue;
 
-    if (!attrBag[attr]) {
-      attrBag[attr] = reverseMap.get(t) || t;
+    if (!attrBag) {
+      attrBag = {};
+      origAttrMap.set(el, attrBag);
     }
-    const origEn = attrBag[attr];
+
+    let entry = attrBag[attr];
+    if (!entry || (current !== entry.lastZh && current !== entry.origRaw && !reverseMap.has(t))) {
+      const origEn = reverseMap.get(t) || t;
+      entry = {
+        origRaw: reverseMap.has(t) ? origEn : current,
+        origEn,
+        lastZh: null
+      };
+      attrBag[attr] = entry;
+    }
 
     if (targetLang === 'en-US') {
-      if (current !== origEn) el.setAttribute(attr, origEn);
+      if (current !== entry.origRaw) el.setAttribute(attr, entry.origRaw);
     } else {
-      const zh = translateDynamicString(origEn, el);
-      if (zh && current !== zh) el.setAttribute(attr, zh);
+      const zh = translateDynamicString(entry.origEn, el);
+      if (zh && current !== zh) {
+        entry.lastZh = zh;
+        el.setAttribute(attr, zh);
+      } else {
+        entry.lastZh = current;
+      }
     }
+  }
+}
+
+function walkCleanSubtree(node, targetLang) {
+  if (!node) return;
+  const nt = node.nodeType;
+  if (nt === 3) {
+    processTextNode(node, targetLang, true);
+    return;
+  }
+  if (nt === 11) {
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      walkCleanSubtree(c, targetLang);
+    }
+    return;
+  }
+  if (nt !== 1) return;
+  if (isIsolatedElementSelf(node)) return;
+
+  processElementAttrs(node, targetLang, true);
+  if (node.shadowRoot) {
+    walkCleanSubtree(node.shadowRoot, targetLang);
+  }
+  for (let c = node.firstChild; c; c = c.nextSibling) {
+    walkCleanSubtree(c, targetLang);
   }
 }
 
 ctx.translateSubtree = function translateSubtree(root, targetLang = ctx.state.language) {
   if (!root || ctx.isInsideExt(root)) return;
   if (root.nodeType === 3) {
-    processTextNode(root, targetLang);
+    processTextNode(root, targetLang, false);
     return;
   }
   if (root.nodeType !== 1 && root.nodeType !== 11) return;
-  if (root.nodeType === 1) {
-    if (SKIP_TAGS.has(root.tagName) || isCodeOrEditor(root)) return;
-    processElementAttrs(root, targetLang);
-    if (root.shadowRoot) {
-      ctx.translateSubtree(root.shadowRoot, targetLang);
-    }
-  }
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
-  let node;
-  while ((node = walker.nextNode())) {
-    if (node.nodeType === 3) {
-      processTextNode(node, targetLang);
-    } else if (node.nodeType === 1) {
-      processElementAttrs(node, targetLang);
-      if (node.shadowRoot) {
-        ctx.translateSubtree(node.shadowRoot, targetLang);
-      }
-    }
-  }
+  if (root.nodeType === 1 && (SKIP_TAGS.has(root.tagName) || isCodeOrEditor(root))) return;
+  if (root.nodeType === 11 && root.host && isCodeOrEditor(root.host)) return;
+  walkCleanSubtree(root, targetLang);
 };
 
 ctx.applyLanguage = function applyLanguage(lang = ctx.state.language) {
