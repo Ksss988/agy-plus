@@ -8,6 +8,10 @@ ctx.isInsideExt = function isInsideExt(node) {
 ctx.boot = function boot() {
   ctx.applyTypographyStyles();
 
+  if (typeof ctx.applySidebarConvoLimit === 'function') {
+    ctx.applySidebarConvoLimit();
+  }
+
   if (typeof ctx.applyLabs === 'function') {
     ctx.applyLabs(ctx.state.labs);
   }

@@ -77,6 +77,7 @@ function hydrateState() {
     defaultCodeFontSize: 13,
     customChatWidthEnabled: false,
     customChatWidthPx: 960,
+    sidebarProjectMaxConvos: 6,
     compactMode: false,
     codeBlockWordWrap: false,
     collapseLongCodeBlocks: false,
@@ -103,6 +104,7 @@ function hydrateState() {
   merged.fontSize = clampInt(merged.fontSize, merged.minFontSize, merged.maxFontSize, 14);
   merged.codeFontSize = clampInt(merged.codeFontSize, merged.minCodeFontSize, merged.maxCodeFontSize, 13);
   merged.customChatWidthPx = clampInt(merged.customChatWidthPx, 680, 1600, 960);
+  merged.sidebarProjectMaxConvos = clampInt(merged.sidebarProjectMaxConvos, 1, 20, 6);
   merged.customChatWidthEnabled = Boolean(merged.customChatWidthEnabled);
   merged.compactMode = Boolean(merged.compactMode);
   merged.codeBlockWordWrap = Boolean(merged.codeBlockWordWrap);
@@ -134,6 +136,7 @@ ctx.persistState = function persistState(patch = {}, notifyBridge = true) {
   ctx.state.fontSize = clampInt(ctx.state.fontSize, ctx.state.minFontSize, ctx.state.maxFontSize, 14);
   ctx.state.codeFontSize = clampInt(ctx.state.codeFontSize, ctx.state.minCodeFontSize, ctx.state.maxCodeFontSize, 13);
   ctx.state.customChatWidthPx = clampInt(ctx.state.customChatWidthPx, 680, 1600, 960);
+  ctx.state.sidebarProjectMaxConvos = clampInt(ctx.state.sidebarProjectMaxConvos, 1, 20, 6);
   ctx.state.language = ctx.state.language === 'en-US' ? 'en-US' : 'zh-CN';
 
   try {
@@ -224,9 +227,177 @@ ctx.applyTypographyStyles = function applyTypographyStyles() {
   }
 };
 
+ctx.installSidebarConvoLimitHook = function installSidebarConvoLimitHook() {
+  let fnName = window.__AGYPLUS_FLAT_ITEMS_FN_NAME__;
+  let origFn = window.__AGYPLUS_ORIG_FLAT_ITEMS_FN__;
+
+  if (!origFn || !fnName) {
+    if (
+      typeof window.FQb === 'function' &&
+      Function.prototype.toString.call(window.FQb).includes('show-more-')
+    ) {
+      fnName = 'FQb';
+      origFn = window.FQb;
+    } else {
+      for (const k of Object.getOwnPropertyNames(window)) {
+        try {
+          const v = window[k];
+          if (typeof v === 'function' && v.length === 1 && !v.__agyplusWrapped) {
+            const s = Function.prototype.toString.call(v);
+            if (s.includes('show-more-') && s.includes('See all (')) {
+              fnName = k;
+              origFn = v;
+              break;
+            }
+          }
+        } catch {}
+      }
+    }
+    if (fnName && origFn) {
+      window.__AGYPLUS_FLAT_ITEMS_FN_NAME__ = fnName;
+      window.__AGYPLUS_ORIG_FLAT_ITEMS_FN__ = origFn;
+    }
+  }
+
+  if (!fnName || typeof origFn !== 'function') return false;
+
+  const wrapped = function agyplusSidebarFlatItemsWrapper(a) {
+    const r = origFn.call(this, a);
+    const limit = clampInt(ctx.state && ctx.state.sidebarProjectMaxConvos, 1, 20, 6);
+    if (
+      limit === 6 ||
+      !a ||
+      a.variant === 'history' ||
+      a.groupBy === 'none' ||
+      !Array.isArray(a.groups) ||
+      !Array.isArray(r)
+    ) {
+      return r;
+    }
+    const groupMap = new Map();
+    for (const g of a.groups) {
+      if (g && g.id && g.id !== 'standalone' && Array.isArray(g.items) && g.items.length > 0) {
+        groupMap.set(g.id, g);
+      }
+    }
+    if (groupMap.size === 0) return r;
+
+    const out = [];
+    const handled = new Set();
+    const m = a.onlyShowFirstFewConvos || {};
+    const isIndented = a.groupBy !== 'none';
+
+    for (let i = 0; i < r.length; i++) {
+      const item = r[i];
+      const gid = item && (item.type === 'row' || item.type === 'show-more') ? item.groupId : null;
+      if (gid && groupMap.has(gid)) {
+        if (handled.has(gid)) continue;
+        handled.add(gid);
+        const z = groupMap.get(gid);
+        const isPaginated = m[z.id] ?? true;
+        const hasMore = z.items.length > limit;
+        const visible = isPaginated ? z.items.slice(0, limit) : z.items;
+        for (const G of visible) {
+          out.push({
+            type: 'row',
+            id: G.cascadeId,
+            cascadeId: G.cascadeId,
+            isIndented,
+            groupId: z.id
+          });
+        }
+        if (hasMore) {
+          out.push({
+            type: 'show-more',
+            id: 'show-more-' + z.id,
+            label: isPaginated ? 'See all (' + z.items.length + ')' : 'See less',
+            groupId: z.id,
+            isIndented
+          });
+        }
+      } else {
+        out.push(item);
+      }
+    }
+    return out;
+  };
+  wrapped.__agyplusWrapped = true;
+  window[fnName] = wrapped;
+  return true;
+};
+
+ctx.refreshSidebarConvoList = function refreshSidebarConvoList() {
+  const roots = document.querySelectorAll(
+    '[data-testid^="conversation-list-"], [role="navigation"][aria-label="Sidebar"]'
+  );
+  const visitedFibers = new Set();
+  roots.forEach((el) => {
+    const fk = Object.keys(el).find(
+      (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
+    );
+    let f = fk ? el[fk] : null;
+    while (f) {
+      if (!visitedFibers.has(f)) {
+        visitedFibers.add(f);
+        if (typeof f.type === 'function') {
+          for (const target of [f, f.alternate]) {
+            if (!target) continue;
+            let h = target.memoizedState;
+            while (h) {
+              const ms = h.memoizedState;
+              if (
+                Array.isArray(ms) &&
+                ms.length === 2 &&
+                Array.isArray(ms[1]) &&
+                Array.isArray(ms[0]) &&
+                ms[0].length > 0 &&
+                ms[0][0] &&
+                typeof ms[0][0] === 'object' &&
+                'type' in ms[0][0]
+              ) {
+                ms[1] = null;
+              }
+              h = h.next;
+            }
+          }
+          let h = f.memoizedState;
+          while (h) {
+            const ms = h.memoizedState;
+            if (
+              ms &&
+              typeof ms === 'object' &&
+              !Array.isArray(ms) &&
+              'onlyShowFirstFewConvos' in ms &&
+              h.queue &&
+              typeof h.queue.dispatch === 'function'
+            ) {
+              try {
+                h.queue.dispatch((prev) => ({
+                  ...prev,
+                  onlyShowFirstFewConvos: { ...(prev?.onlyShowFirstFewConvos || {}) }
+                }));
+              } catch {}
+            }
+            h = h.next;
+          }
+        }
+      }
+      f = f.return;
+    }
+  });
+};
+
+ctx.applySidebarConvoLimit = function applySidebarConvoLimit() {
+  ctx.installSidebarConvoLimitHook();
+  ctx.refreshSidebarConvoList();
+};
+
 ctx.updateSetting = function updateSetting(patch, notifyBridge = true) {
   ctx.persistState(patch, notifyBridge);
   ctx.applyTypographyStyles();
+  if (patch && 'sidebarProjectMaxConvos' in patch) {
+    ctx.applySidebarConvoLimit();
+  }
   if (typeof ctx.refreshModalControls === 'function') {
     ctx.refreshModalControls();
   }

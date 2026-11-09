@@ -29,6 +29,7 @@ const DEFAULT_CONFIG = {
   defaultCodeFontSize: 13,
   customChatWidthEnabled: false,
   customChatWidthPx: 960,
+  sidebarProjectMaxConvos: 6,
   compactMode: false,
   codeBlockWordWrap: false,
   collapseLongCodeBlocks: false,
@@ -85,6 +86,12 @@ function normalizeConfig(raw = {}) {
     DEFAULT_CONFIG.codeFontSize
   );
   base.customChatWidthPx = clampInt(base.customChatWidthPx, 680, 1600, 960);
+  base.sidebarProjectMaxConvos = clampInt(
+    base.sidebarProjectMaxConvos,
+    1,
+    20,
+    DEFAULT_CONFIG.sidebarProjectMaxConvos
+  );
   base.customChatWidthEnabled = Boolean(base.customChatWidthEnabled);
   base.compactMode = Boolean(base.compactMode);
   base.codeBlockWordWrap = Boolean(base.codeBlockWordWrap);
