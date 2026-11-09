@@ -3,16 +3,19 @@ const MODAL_ATTR = 'settings-modal';
 
 const UI_FONT_PRESETS = [13, 14, 15, 16, 18];
 const CODE_FONT_PRESETS = [12, 13, 14, 15, 16];
-const UI_SCALE_PRESETS = [90, 100, 110, 125];
 const CHAT_WIDTH_PRESETS = [800, 960, 1120, 1280];
 
+// Note: Do NOT add bg-transparent to GROUP_ITEM_CLS or nav items;
+// in Antigravity's CSS bundle, .bg-transparent overrides .data-[pressed]:bg-secondary and .bg-sidebar-secondary.
 const GROUP_WRAP_CLS =
   'inline-flex items-center rounded-lg border border-border bg-secondary/20 p-0.5 gap-0.5 select-none h-8';
 const GROUP_ITEM_CLS =
-  'inline-flex items-center justify-center transition-colors text-secondary-foreground outline-none cursor-pointer border-none bg-transparent shrink-0 select-none h-full hover:text-foreground data-[pressed]:bg-secondary data-[pressed]:text-foreground text-sm px-2 rounded-md gap-1.5 tabular-nums';
+  'inline-flex items-center justify-center transition-colors text-secondary-foreground outline-none cursor-pointer border-none shrink-0 select-none h-full hover:text-foreground data-[pressed]:bg-secondary data-[pressed]:text-foreground disabled:opacity-50 disabled:pointer-events-none text-sm px-2 rounded-md gap-1.5 tabular-nums';
 
-let activeTab = window.__AGYPLUS_ACTIVE_TAB__ || 'appearance';
-let bridgeOnline = true;
+let activeTab = window.__AGYPLUS_ACTIVE_TAB__ || 'general';
+if (!['general', 'appearance', 'labs'].includes(activeTab)) {
+  activeTab = 'general';
+}
 
 function isZh() {
   return ctx.state.language !== 'en-US';
@@ -85,7 +88,7 @@ function createSection(titleText) {
   sec.className = 'space-y-2';
   if (titleText) {
     const h3 = document.createElement('h3');
-    h3.className = 'm-0 text-sm font-medium text-foreground';
+    h3.className = 'm-0 text-sm font-medium';
     h3.textContent = titleText;
     sec.appendChild(h3);
   }
@@ -95,383 +98,348 @@ function createSection(titleText) {
   return { sec, card };
 }
 
-function createRow(label, desc, rightControl) {
+function createRow(label, controlEl, tooltipText) {
   const row = document.createElement('div');
-  row.className = 'py-2 px-3 w-full bg-transparent flex justify-between gap-4 items-center';
+  row.className = 'py-2.5 px-3 w-full bg-transparent flex justify-between gap-4 items-center';
 
   const left = document.createElement('div');
-  left.className = 'flex-1 flex flex-col gap-0.5 min-w-0';
+  left.className = 'flex-1 flex items-center gap-1.5 min-w-0';
 
   const titleEl = document.createElement('span');
-  titleEl.className = 'text-sm text-foreground';
+  titleEl.className = 'text-sm text-foreground truncate';
   titleEl.textContent = label;
   left.appendChild(titleEl);
 
-  if (desc) {
-    const descEl = document.createElement('span');
-    descEl.className = 'text-xs text-muted-foreground whitespace-pre-wrap';
-    descEl.textContent = desc;
-    left.appendChild(descEl);
+  if (tooltipText) {
+    const infoIcon = document.createElement('span');
+    infoIcon.className = 'cursor-pointer inline-flex items-center text-muted-foreground hover:text-foreground shrink-0';
+    infoIcon.title = tooltipText;
+    infoIcon.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
+    left.appendChild(infoIcon);
   }
 
   const right = document.createElement('div');
   right.className = 'shrink-0 flex items-center gap-2';
-  if (rightControl) right.appendChild(rightControl);
+  if (controlEl) right.appendChild(controlEl);
 
   row.appendChild(left);
   row.appendChild(right);
   return row;
 }
 
-function createNativeSwitch(checked, onToggle) {
-  const sw = document.createElement('button');
-  sw.type = 'button';
-  sw.setAttribute('role', 'switch');
-  sw.setAttribute('aria-checked', String(Boolean(checked)));
-  sw.className = `relative inline-flex items-center rounded-full transition-colors duration-200 ease-in-out shrink-0 h-6 w-11 cursor-pointer border-none outline-none ${
+function createSwitch(checked, onChange) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.setAttribute('role', 'switch');
+  btn.setAttribute('aria-checked', String(checked));
+  btn.className = `relative inline-flex items-center rounded-full transition-colors duration-200 ease-in-out shrink-0 h-6 w-11 cursor-pointer border-none outline-none ${
     checked ? 'bg-primary' : 'bg-secondary'
   }`;
 
   const thumb = document.createElement('span');
   thumb.className =
     'inline-block rounded-full bg-white transition-transform duration-200 ease-in-out shadow-sm h-4 w-4 pointer-events-none';
-  thumb.style.transform = `translateX(${checked ? '24px' : '4px'})`;
-  sw.appendChild(thumb);
+  thumb.style.transform = checked ? 'translateX(24px)' : 'translateX(4px)';
+  btn.appendChild(thumb);
 
-  sw.addEventListener('click', () => onToggle(!checked));
-  return sw;
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    onChange(!checked);
+  });
+  return btn;
 }
 
 function createToggleGroup(options, currentVal, onSelect) {
   const group = document.createElement('div');
+  group.setAttribute('role', 'group');
+  group.setAttribute('data-slot', 'toggle-group');
   group.className = GROUP_WRAP_CLS;
+
   for (const opt of options) {
+    const isActive = opt.value === currentVal;
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = GROUP_ITEM_CLS;
-    if (String(opt.value) === String(currentVal)) {
-      btn.setAttribute('data-pressed', '');
-    }
+    btn.setAttribute('aria-pressed', String(isActive));
+    if (isActive) btn.setAttribute('data-pressed', '');
     btn.textContent = opt.label;
-    btn.addEventListener('click', () => onSelect(opt.value));
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      onSelect(opt.value);
+    });
     group.appendChild(btn);
   }
   return group;
 }
 
-function createStepperGroup(presets, currentVal, minVal, maxVal, unit, onChange, step = 1) {
+function createStepperGroup({ value, min, max, step = 1, unit = 'px', presets, onChange }) {
   const wrap = document.createElement('div');
   wrap.className = 'inline-flex items-center gap-1.5 flex-wrap justify-end';
 
-  const presetOpts = presets.map((v) => ({ value: v, label: `${v}${unit}` }));
-  wrap.appendChild(createToggleGroup(presetOpts, currentVal, onChange));
+  if (Array.isArray(presets) && presets.length) {
+    wrap.appendChild(
+      createToggleGroup(
+        presets.map((p) => ({ value: p, label: `${p}` })),
+        value,
+        (v) => onChange(v)
+      )
+    );
+  }
 
   const stepGroup = document.createElement('div');
+  stepGroup.setAttribute('role', 'group');
+  stepGroup.setAttribute('data-slot', 'toggle-group');
   stepGroup.className = GROUP_WRAP_CLS;
 
-  const minus = document.createElement('button');
-  minus.type = 'button';
-  minus.className = GROUP_ITEM_CLS;
-  minus.textContent = '−';
-  minus.disabled = currentVal <= minVal;
-  minus.addEventListener('click', () => onChange(Math.max(minVal, currentVal - step)));
+  const minusBtn = document.createElement('button');
+  minusBtn.type = 'button';
+  minusBtn.className = GROUP_ITEM_CLS;
+  minusBtn.disabled = value <= min;
+  minusBtn.textContent = '−';
+  minusBtn.addEventListener('click', () => onChange(Math.max(min, value - step)));
 
-  const badge = document.createElement('span');
-  badge.className = 'inline-flex items-center justify-center text-xs font-medium text-foreground px-2 min-w-[44px] tabular-nums select-none';
-  badge.textContent = `${currentVal}${unit}`;
+  const valLabel = document.createElement('span');
+  valLabel.className = 'text-xs font-mono text-foreground px-2 select-none tabular-nums';
+  valLabel.textContent = `${value}${unit}`;
 
-  const plus = document.createElement('button');
-  plus.type = 'button';
-  plus.className = GROUP_ITEM_CLS;
-  plus.textContent = '+';
-  plus.disabled = currentVal >= maxVal;
-  plus.addEventListener('click', () => onChange(Math.min(maxVal, currentVal + step)));
+  const plusBtn = document.createElement('button');
+  plusBtn.type = 'button';
+  plusBtn.className = GROUP_ITEM_CLS;
+  plusBtn.disabled = value >= max;
+  plusBtn.textContent = '+';
+  plusBtn.addEventListener('click', () => onChange(Math.min(max, value + step)));
 
-  stepGroup.appendChild(minus);
-  stepGroup.appendChild(badge);
-  stepGroup.appendChild(plus);
+  stepGroup.appendChild(minusBtn);
+  stepGroup.appendChild(valLabel);
+  stepGroup.appendChild(plusBtn);
   wrap.appendChild(stepGroup);
+
   return wrap;
 }
 
-function createPageScaffold(title, desc) {
+function createPageShell(titleText, rightAction) {
   const outer = document.createElement('div');
   outer.className = 'p-6 flex flex-col gap-4 w-full max-w-2xl mx-auto';
 
-  const header = document.createElement('div');
-  header.className = 'flex flex-col gap-2 w-full mb-2 bg-transparent';
-  header.innerHTML = `<div class="flex justify-between items-start gap-4 w-full bg-transparent pr-8 lg:pr-0"><div class="flex-1 flex flex-col gap-1 min-w-0 bg-transparent"><h2 class="text-xl m-0 font-medium truncate flex-1 text-foreground"></h2><div class="text-sm text-muted-foreground bg-transparent"></div></div></div>`;
-  header.querySelector('h2').textContent = title;
-  header.querySelector('div.text-sm').textContent = desc;
+  const headerRow = document.createElement('div');
+  headerRow.className = 'flex items-center justify-between gap-2';
+
+  const h2 = document.createElement('h2');
+  h2.className = 'text-xl m-0 font-medium truncate flex-1 text-foreground';
+  h2.textContent = titleText;
+  headerRow.appendChild(h2);
+
+  if (rightAction) {
+    headerRow.appendChild(rightAction);
+  }
 
   const sections = document.createElement('div');
-  sections.className = 'flex flex-col gap-8 w-full';
+  sections.className = 'space-y-6';
 
-  outer.appendChild(header);
+  outer.appendChild(headerRow);
   outer.appendChild(sections);
   return { outer, sections };
 }
 
-function renderAppearanceTab(container) {
-  const s = ctx.state;
-  const { outer, sections } = createPageScaffold(
-    t('外观与排版', 'Appearance & Typography'),
-    t('定制界面语言、全局缩放比例、正文与代码字体排版。', 'Configure interface language, zoom scale, and typography.')
-  );
+function createActionButton(label, onClick) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className =
+    'agy-button agy-button-sm inline-flex items-center justify-center h-7 px-2.5 text-xs font-medium rounded-lg border border-border bg-secondary/40 text-foreground hover:bg-secondary cursor-pointer transition-colors';
+  btn.textContent = label;
+  btn.addEventListener('click', onClick);
+  return btn;
+}
 
-  const langSec = createSection(t('语言与全局缩放', 'Language & Interface Scale'));
+function renderGeneralTab(container) {
+  const { outer, sections } = createPageShell(t('常规', 'General'));
+
+  const langSec = createSection(t('语言', 'Language'));
   langSec.card.appendChild(
     createRow(
-      t('界面显示语言', 'Interface Language'),
-      t('实时切换客户端界面中英文显示（自动隔离代码块与对话正文）。', 'Switch UI language between Chinese and English in real time.'),
+      t('界面语言', 'Display Language'),
       createToggleGroup(
         [
           { value: 'zh-CN', label: '简体中文' },
           { value: 'en-US', label: 'English' }
         ],
-        s.language,
-        (val) => ctx.setLanguage(val)
+        ctx.state.language,
+        (next) => ctx.setLanguage(next, true)
       )
     )
   );
-  langSec.card.appendChild(
+
+  const inputSec = createSection(t('输入', 'Input'));
+  inputSec.card.appendChild(
     createRow(
-      t('窗口整体缩放', 'Interface Zoom'),
-      t('按比例缩放整体界面视图（75% – 150%，默认 100%）。', 'Scale overall interface viewport (75% – 150%, default 100%).'),
-      createStepperGroup(UI_SCALE_PRESETS, s.uiScale || 100, 75, 150, '%', (val) => ctx.updateSetting({ uiScale: val }), 5)
+      t('粘贴富文本自动转纯文本', 'Paste Rich Text as Plain Text'),
+      createSwitch(ctx.state.pastePlainTextFix, (next) =>
+        ctx.updateSetting({ pastePlainTextFix: next }, true)
+      )
     )
   );
+
+  const resetSec = createSection(t('重置', 'Reset'));
+  resetSec.card.appendChild(
+    createRow(
+      t('恢复默认设置', 'Reset All Settings'),
+      createActionButton(t('重置', 'Reset'), () => {
+        ctx.updateSetting(
+          {
+            fontSize: 15,
+            codeFontSize: 13,
+            customChatWidthEnabled: false,
+            customChatWidthPx: 960,
+            compactMode: false,
+            codeBlockWordWrap: false,
+            collapseLongCodeBlocks: false,
+            pastePlainTextFix: false,
+            thinScrollbars: true
+          },
+          true
+        );
+      })
+    )
+  );
+
   sections.appendChild(langSec.sec);
-
-  const fontSec = createSection(t('字号与字体排版', 'Typography & Fonts'));
-  fontSec.card.appendChild(
-    createRow(
-      t('对话与界面字号', 'UI & Chat Font Size'),
-      t('调节对话消息、Markdown 文档及表单正文字号（默认 14px）。', 'Adjust font size for conversation messages and markdown prose (default 14px).'),
-      createStepperGroup(UI_FONT_PRESETS, s.fontSize, s.minFontSize, s.maxFontSize, 'px', (val) => ctx.setFontSize(val), 1)
-    )
-  );
-  fontSec.card.appendChild(
-    createRow(
-      t('对话正文行高', 'Conversation Line Height'),
-      t('调节长篇回复与文档阅读的段落行间距。', 'Adjust line spacing for conversation messages and markdown blocks.'),
-      createToggleGroup(
-        [
-          { value: 'compact', label: t('紧凑', 'Compact') },
-          { value: 'default', label: t('标准', 'Default') },
-          { value: 'relaxed', label: t('宽松', 'Relaxed') }
-        ],
-        s.chatLineHeight || 'default',
-        (val) => ctx.updateSetting({ chatLineHeight: val })
-      )
-    )
-  );
-  fontSec.card.appendChild(
-    createRow(
-      t('代码与终端字号', 'Code & Terminal Font Size'),
-      t('独立调节代码块、Monaco 编辑器与内置终端字号（默认 13px）。', 'Adjust font size for code blocks, Monaco editor, and terminal (default 13px).'),
-      createStepperGroup(CODE_FONT_PRESETS, s.codeFontSize, s.minCodeFontSize, s.maxCodeFontSize, 'px', (val) => ctx.setCodeFontSize(val), 1)
-    )
-  );
-  fontSec.card.appendChild(
-    createRow(
-      t('代码等宽字体', 'Code Font Family'),
-      t('选择代码区块与终端优先使用的等宽编程字体。', 'Select preferred monospace font family for code blocks and terminal.'),
-      createToggleGroup(
-        [
-          { value: 'default', label: t('系统默认', 'Default') },
-          { value: 'JetBrains Mono', label: 'JetBrains' },
-          { value: 'Fira Code', label: 'Fira Code' },
-          { value: 'Cascadia Code', label: 'Cascadia' },
-          { value: 'Consolas', label: 'Consolas' }
-        ],
-        s.codeFontFamily || 'default',
-        (val) => ctx.updateSetting({ codeFontFamily: val })
-      )
-    )
-  );
-  sections.appendChild(fontSec.sec);
-
+  sections.appendChild(inputSec.sec);
+  sections.appendChild(resetSec.sec);
   container.appendChild(outer);
 }
 
-function renderConversationTab(container) {
-  const s = ctx.state;
-  const { outer, sections } = createPageScaffold(
-    t('对话与阅读', 'Conversation & Reading'),
-    t('优化大屏阅读宽度、消息间距、长代码块展示与输入框粘贴体验。', 'Optimize conversation width, spacing, code block display, and paste behavior.')
-  );
+function renderAppearanceTab(container) {
+  const { outer, sections } = createPageShell(t('外观', 'Appearance'));
 
-  const layoutSec = createSection(t('对话流布局', 'Conversation Layout'));
-  layoutSec.card.appendChild(
+  const fontSec = createSection(t('字号', 'Font Size'));
+  fontSec.card.appendChild(
     createRow(
-      t('自定义对话最大宽度', 'Custom Conversation Max Width'),
-      t('突破官方固定四档宽度限制，按像素值自由设定大屏居中阅读宽度。', 'Override default preset widths with a custom pixel max-width.'),
-      createNativeSwitch(Boolean(s.customChatWidthEnabled), (val) => ctx.updateSetting({ customChatWidthEnabled: val }))
+      t('界面字号', 'UI Font Size'),
+      createStepperGroup({
+        value: ctx.state.fontSize,
+        min: ctx.state.minFontSize,
+        max: ctx.state.maxFontSize,
+        step: 1,
+        unit: 'px',
+        presets: UI_FONT_PRESETS,
+        onChange: (next) => ctx.setFontSize(next, true)
+      })
     )
   );
-  if (s.customChatWidthEnabled) {
+  fontSec.card.appendChild(
+    createRow(
+      t('代码字号', 'Code Font Size'),
+      createStepperGroup({
+        value: ctx.state.codeFontSize,
+        min: ctx.state.minCodeFontSize,
+        max: ctx.state.maxCodeFontSize,
+        step: 1,
+        unit: 'px',
+        presets: CODE_FONT_PRESETS,
+        onChange: (next) => ctx.setCodeFontSize(next, true)
+      })
+    )
+  );
+
+  const layoutSec = createSection(t('布局与代码块', 'Layout & Code Blocks'));
+  layoutSec.card.appendChild(
+    createRow(
+      t('自定义对话宽度', 'Custom Conversation Width'),
+      createSwitch(ctx.state.customChatWidthEnabled, (next) =>
+        ctx.updateSetting({ customChatWidthEnabled: next }, true)
+      )
+    )
+  );
+
+  if (ctx.state.customChatWidthEnabled) {
     layoutSec.card.appendChild(
       createRow(
-        t('最大宽度数值 (px)', 'Max Width (px)'),
-        t('设定主对话流与输入框的最大像素宽度（680px – 1600px）。', 'Set maximum width in pixels (680px – 1600px).'),
-        createStepperGroup(
-          CHAT_WIDTH_PRESETS,
-          s.customChatWidthPx || 960,
-          680,
-          1600,
-          'px',
-          (val) => ctx.updateSetting({ customChatWidthPx: val }),
-          40
-        )
+        t('对话最大宽度', 'Max Conversation Width'),
+        createStepperGroup({
+          value: ctx.state.customChatWidthPx,
+          min: 680,
+          max: 1600,
+          step: 40,
+          unit: 'px',
+          presets: CHAT_WIDTH_PRESETS,
+          onChange: (next) => ctx.updateSetting({ customChatWidthPx: next }, true)
+        })
       )
     );
   }
+
   layoutSec.card.appendChild(
     createRow(
-      t('紧凑消息间距', 'Compact Message Spacing'),
-      t('缩减多轮对话与工具步骤之间的垂直留白，单屏展示更多上下文。', 'Reduce vertical padding between conversation turns for higher density.'),
-      createNativeSwitch(Boolean(s.compactMode), (val) => ctx.updateSetting({ compactMode: val }))
+      t('紧凑布局', 'Compact Layout'),
+      createSwitch(ctx.state.compactMode, (next) => ctx.updateSetting({ compactMode: next }, true))
     )
   );
   layoutSec.card.appendChild(
     createRow(
-      t('精简细滚动条', 'Sleek Thin Scrollbars'),
-      t('将全局滚动条优化为 5px 半透明圆角样式。', 'Use sleek 5px auto-dimming scrollbars across panels.'),
-      createNativeSwitch(s.thinScrollbars !== false, (val) => ctx.updateSetting({ thinScrollbars: val }))
+      t('代码块自动折行', 'Code Block Word Wrap'),
+      createSwitch(ctx.state.codeBlockWordWrap, (next) =>
+        ctx.updateSetting({ codeBlockWordWrap: next }, true)
+      )
     )
   );
+  layoutSec.card.appendChild(
+    createRow(
+      t('长代码块限高滚动', 'Collapse Long Code Blocks'),
+      createSwitch(ctx.state.collapseLongCodeBlocks, (next) =>
+        ctx.updateSetting({ collapseLongCodeBlocks: next }, true)
+      )
+    )
+  );
+  layoutSec.card.appendChild(
+    createRow(
+      t('极细滚动条', 'Thin Scrollbars'),
+      createSwitch(ctx.state.thinScrollbars !== false, (next) =>
+        ctx.updateSetting({ thinScrollbars: next }, true)
+      )
+    )
+  );
+
+  sections.appendChild(fontSec.sec);
   sections.appendChild(layoutSec.sec);
-
-  const codeSec = createSection(t('代码块与输入优化', 'Code Blocks & Input'));
-  codeSec.card.appendChild(
-    createRow(
-      t('代码块自动换行', 'Code Block Word Wrap'),
-      t('在对话回复的代码块中自动折行超长代码，免去频繁横向滚动。', 'Wrap long lines inside chat code blocks instead of scrolling horizontally.'),
-      createNativeSwitch(Boolean(s.codeBlockWordWrap), (val) => ctx.updateSetting({ codeBlockWordWrap: val }))
-    )
-  );
-  codeSec.card.appendChild(
-    createRow(
-      t('长代码块自动限高', 'Cap Long Code Block Height'),
-      t('将对话中超过 360px 的长代码块转为内部独立滚动，避免单段代码刷屏。', 'Constrain chat code blocks to 360px max-height with internal scrolling.'),
-      createNativeSwitch(Boolean(s.collapseLongCodeBlocks), (val) => ctx.updateSetting({ collapseLongCodeBlocks: val }))
-    )
-  );
-  codeSec.card.appendChild(
-    createRow(
-      t('富文本粘贴纯净化', 'Paste Plain-Text Fix'),
-      t('从网页、飞书或 Word 粘贴文本到输入框时自动剥离冗余格式（不影响截图粘贴）。', 'Strip rich-text HTML noise when pasting into the composer while preserving image pastes.'),
-      createNativeSwitch(Boolean(s.pastePlainTextFix), (val) => ctx.updateSetting({ pastePlainTextFix: val }))
-    )
-  );
-  sections.appendChild(codeSec.sec);
-
   container.appendChild(outer);
 }
 
 function renderLabsTab(container) {
-  const features = ctx.LAB_FEATURES || [];
-  const activeCount = typeof ctx.getActiveCustomFlagCount === 'function' ? ctx.getActiveCustomFlagCount() : 0;
-
-  const { outer, sections } = createPageScaffold(
-    t('实验特性', 'Native Labs'),
-    t(
-      `一键开启客户端内置但默认未公开的实验特性（当前已激活 ${activeCount} 项底层开关）。`,
-      `Unlock built-in gated capabilities (${activeCount} active flag overrides).`
-    )
+  const actionWrap = document.createElement('div');
+  actionWrap.className = 'flex items-center gap-1.5';
+  actionWrap.appendChild(
+    createActionButton(t('全部开启', 'Enable All'), () => {
+      const allOn = {};
+      for (const item of ctx.LAB_FEATURES) allOn[item.id] = true;
+      ctx.persistState({ labs: allOn }, true);
+      ctx.applyLabs(ctx.state.labs);
+      ctx.refreshModalControls();
+    })
+  );
+  actionWrap.appendChild(
+    createActionButton(t('恢复默认', 'Reset'), () => {
+      ctx.persistState({ labs: { ...ctx.DEFAULT_LABS } }, true);
+      ctx.applyLabs(ctx.state.labs);
+      ctx.refreshModalControls();
+    })
   );
 
-  const labSec = createSection(t('内置特性开关', 'Built-in Feature Flags'));
-  for (const item of features) {
+  const { outer, sections } = createPageShell(t('实验特性', 'Labs'), actionWrap);
+
+  const labsSec = createSection('');
+  for (const item of ctx.LAB_FEATURES) {
     const enabled = Boolean(ctx.state.labs && ctx.state.labs[item.id]);
-    labSec.card.appendChild(
+    labsSec.card.appendChild(
       createRow(
         isZh() ? item.zhTitle : item.enTitle,
-        isZh() ? item.zhTip : item.enTip,
-        createNativeSwitch(enabled, (next) => ctx.toggleLabFeature(item.id, next))
+        createSwitch(enabled, (next) => ctx.toggleLabFeature(item.id, next)),
+        isZh() ? item.zhTip : item.enTip
       )
     );
   }
-  sections.appendChild(labSec.sec);
 
+  sections.appendChild(labsSec.sec);
   container.appendChild(outer);
-}
-
-function renderAboutTab(container) {
-  const { outer, sections } = createPageScaffold(
-    t('工具与关于', 'Tools & About'),
-    t('本地回环服务状态、窗口快捷操作与版本信息。', 'Loopback bridge status, window tools, and version info.')
-  );
-
-  const statusSec = createSection(t('运行状态与操作', 'Runtime Status & Actions'));
-
-  const statusBadge = document.createElement('span');
-  statusBadge.className = `text-xs font-medium px-2 py-0.5 rounded-md ${
-    bridgeOnline ? 'bg-secondary text-foreground' : 'bg-secondary/50 text-muted-foreground'
-  }`;
-  statusBadge.textContent = bridgeOnline
-    ? t(`已连接 (127.0.0.1:${ctx.state.bridgePort})`, `Connected (127.0.0.1:${ctx.state.bridgePort})`)
-    : t('离线 (仅本地缓存)', 'Offline (LocalStorage)');
-
-  statusSec.card.appendChild(
-    createRow(
-      t('本地守护桥接服务', 'Local Bridge Daemon'),
-      t('负责持久化配置文件并在文件更新时自动热重载注入。', 'Persists settings to disk and hot-reloads runtime modules.'),
-      statusBadge
-    )
-  );
-
-  const cdpBadge = document.createElement('span');
-  cdpBadge.className = 'text-xs font-mono px-2 py-0.5 rounded-md bg-secondary text-muted-foreground';
-  cdpBadge.textContent = `127.0.0.1:${ctx.state.cdpPort} · rev ${ctx.state.revision || '0.2.0'}`;
-  statusSec.card.appendChild(
-    createRow(
-      t('调试端口与模块版本', 'CDP Port & Revision'),
-      t('非侵入式回环连接，不修改官方安装包与签名。', 'Non-invasive loopback attachment without modifying app.asar.'),
-      cdpBadge
-    )
-  );
-
-  const actionGroup = document.createElement('div');
-  actionGroup.className = GROUP_WRAP_CLS;
-  const reloadBtn = document.createElement('button');
-  reloadBtn.type = 'button';
-  reloadBtn.className = GROUP_ITEM_CLS;
-  reloadBtn.textContent = t('重载界面窗口', 'Reload Window');
-  reloadBtn.addEventListener('click', () => window.location.reload());
-  actionGroup.appendChild(reloadBtn);
-
-  statusSec.card.appendChild(
-    createRow(
-      t('重新加载客户端视图', 'Reload Client View'),
-      t('当切换需要启动期读取的实验特性开关后，可一键重载窗口使其生效。', 'Reload renderer window to apply startup-gated feature flags.'),
-      actionGroup
-    )
-  );
-
-  sections.appendChild(statusSec.sec);
-  container.appendChild(outer);
-}
-
-function checkBridgeStatus() {
-  const port = ctx.state.bridgePort;
-  if (!port) return;
-  fetch(`http://127.0.0.1:${port}/api/health`)
-    .then((r) => r.json())
-    .then((d) => {
-      const next = Boolean(d && d.ok);
-      if (next !== bridgeOnline) {
-        bridgeOnline = next;
-        if (activeTab === 'about') ctx.refreshModalControls();
-      }
-    })
-    .catch(() => {
-      if (bridgeOnline) {
-        bridgeOnline = false;
-        if (activeTab === 'about') ctx.refreshModalControls();
-      }
-    });
 }
 
 ctx.refreshModalControls = function refreshModalControls() {
@@ -484,10 +452,9 @@ ctx.refreshModalControls = function refreshModalControls() {
   if (!navCol || !bodyCol) return;
 
   const tabs = [
-    { id: 'appearance', label: t('外观与排版', 'Appearance') },
-    { id: 'conversation', label: t('对话与阅读', 'Conversation') },
-    { id: 'labs', label: t('实验特性', 'Native Labs') },
-    { id: 'about', label: t('工具与关于', 'Tools & About') }
+    { id: 'general', label: t('常规', 'General') },
+    { id: 'appearance', label: t('外观', 'Appearance') },
+    { id: 'labs', label: t('实验特性', 'Labs') }
   ];
 
   navCol.innerHTML = '';
@@ -498,7 +465,7 @@ ctx.refreshModalControls = function refreshModalControls() {
 
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `flex items-center gap-1.5 w-full px-2 py-1 rounded-lg cursor-pointer border-none bg-transparent text-left transition-all outline-none ${
+    btn.className = `flex items-center gap-1.5 w-full px-2 py-1 rounded-lg cursor-pointer border-none text-left transition-all outline-none ${
       isActive ? 'bg-sidebar-secondary' : 'hover:bg-sidebar-muted'
     }`;
 
@@ -512,7 +479,6 @@ ctx.refreshModalControls = function refreshModalControls() {
     btn.addEventListener('click', () => {
       activeTab = tab.id;
       window.__AGYPLUS_ACTIVE_TAB__ = activeTab;
-      if (activeTab === 'about') checkBridgeStatus();
       ctx.refreshModalControls();
     });
 
@@ -521,14 +487,12 @@ ctx.refreshModalControls = function refreshModalControls() {
   }
 
   bodyCol.innerHTML = '';
-  if (activeTab === 'appearance') {
+  if (activeTab === 'general') {
+    renderGeneralTab(bodyCol);
+  } else if (activeTab === 'appearance') {
     renderAppearanceTab(bodyCol);
-  } else if (activeTab === 'conversation') {
-    renderConversationTab(bodyCol);
-  } else if (activeTab === 'labs') {
-    renderLabsTab(bodyCol);
   } else {
-    renderAboutTab(bodyCol);
+    renderLabsTab(bodyCol);
   }
 };
 
@@ -538,8 +502,6 @@ ctx.openModal = function openModal() {
     ctx.refreshModalControls();
     return;
   }
-
-  checkBridgeStatus();
 
   modal = document.createElement('div');
   modal.setAttribute('data-agyplus-ext', MODAL_ATTR);
@@ -559,8 +521,8 @@ ctx.openModal = function openModal() {
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', t('关闭', 'Close'));
   closeBtn.className =
-    'absolute z-30 no-focus-ring top-4 right-4 w-7 h-7 rounded-lg inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary/60 cursor-pointer border-none bg-transparent transition-colors';
-  closeBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+    'agy-button agy-button-icon-lg inline-flex items-center font-medium transition-colors select-none outline-none cursor-pointer justify-center disabled:opacity-50 bg-transparent text-muted-foreground hover:text-foreground hover:bg-secondary focus-visible:text-foreground focus-visible:bg-secondary h-7 w-7 shrink-0 flex items-center justify-center rounded-lg absolute z-30 no-focus-ring top-4 right-4';
+  closeBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 -960 960 960" fill="currentColor"><path d="M480-437.85L277.08-234.92q-8.31,8.31-20.88,8.5t-21.27-8.5T226.23-256t8.69-21.08L437.85-480L234.92-682.92q-8.31-8.31-8.5-20.88t8.5-21.27T256-733.77t21.08,8.69L480-522.15L682.92-725.08q8.31-8.31 20.88-8.5t21.27,8.5T733.77-704t-8.69,21.08L522.15-480L725.08-277.08q8.31,8.31 8.5,20.88t-8.5,21.27T704-226.23t-21.08-8.69L480-437.85Z"></path></svg>`;
   closeBtn.addEventListener('click', () => ctx.closeModal());
 
   const splitWrap = document.createElement('div');
@@ -568,7 +530,7 @@ ctx.openModal = function openModal() {
 
   const sidebar = document.createElement('div');
   sidebar.className = 'w-[200px] h-full shrink-0 flex flex-col bg-sidebar select-none';
-  sidebar.innerHTML = `<div class="flex-1 flex flex-col gap-1 py-3 overflow-y-auto"><div class="px-4"><h1 class="m-0 text-xs font-medium text-muted-foreground select-none">AGY+</h1></div><div data-agyplus-role="nav-items" class="flex flex-col gap-1"></div></div>`;
+  sidebar.innerHTML = `<div class="flex-1 flex flex-col gap-1 py-3 overflow-y-auto"><div class="px-4"><h1 class="m-0 text-xs font-medium text-muted-foreground select-none">AGY+</h1></div><div data-agyplus-role="nav-items" class="flex flex-col gap-0.5"></div></div>`;
 
   const sash = document.createElement('div');
   sash.className = 'bg-border flex-shrink-0 relative z-30 w-[1px] h-full';

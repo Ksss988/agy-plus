@@ -75,9 +75,6 @@ function hydrateState() {
     minCodeFontSize: 11,
     maxCodeFontSize: 22,
     defaultCodeFontSize: 13,
-    uiScale: 100,
-    chatLineHeight: 'default',
-    codeFontFamily: 'default',
     customChatWidthEnabled: false,
     customChatWidthPx: 960,
     compactMode: false,
@@ -99,9 +96,12 @@ function hydrateState() {
     }
   };
 
+  delete merged.uiScale;
+  delete merged.chatLineHeight;
+  delete merged.codeFontFamily;
+
   merged.fontSize = clampInt(merged.fontSize, merged.minFontSize, merged.maxFontSize, 15);
   merged.codeFontSize = clampInt(merged.codeFontSize, merged.minCodeFontSize, merged.maxCodeFontSize, 13);
-  merged.uiScale = clampInt(merged.uiScale, 75, 150, 100);
   merged.customChatWidthPx = clampInt(merged.customChatWidthPx, 680, 1600, 960);
   merged.customChatWidthEnabled = Boolean(merged.customChatWidthEnabled);
   merged.compactMode = Boolean(merged.compactMode);
@@ -109,12 +109,6 @@ function hydrateState() {
   merged.collapseLongCodeBlocks = Boolean(merged.collapseLongCodeBlocks);
   merged.pastePlainTextFix = Boolean(merged.pastePlainTextFix);
   merged.thinScrollbars = merged.thinScrollbars !== false;
-  if (!['compact', 'default', 'relaxed'].includes(merged.chatLineHeight)) {
-    merged.chatLineHeight = 'default';
-  }
-  if (!['default', 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Consolas'].includes(merged.codeFontFamily)) {
-    merged.codeFontFamily = 'default';
-  }
   merged.language = merged.language === 'en-US' ? 'en-US' : 'zh-CN';
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
@@ -139,7 +133,6 @@ ctx.persistState = function persistState(patch = {}, notifyBridge = true) {
 
   ctx.state.fontSize = clampInt(ctx.state.fontSize, ctx.state.minFontSize, ctx.state.maxFontSize, 15);
   ctx.state.codeFontSize = clampInt(ctx.state.codeFontSize, ctx.state.minCodeFontSize, ctx.state.maxCodeFontSize, 13);
-  ctx.state.uiScale = clampInt(ctx.state.uiScale, 75, 150, 100);
   ctx.state.customChatWidthPx = clampInt(ctx.state.customChatWidthPx, 680, 1600, 960);
   ctx.state.language = ctx.state.language === 'en-US' ? 'en-US' : 'zh-CN';
 
@@ -163,33 +156,21 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
   const uiBase = Number(s.defaultFontSize) || 14;
   const scaleFactor = (uiSize / uiBase).toFixed(4);
   const codeSize = Number(s.codeFontSize) || 13;
-  const uiScaleRatio = ((Number(s.uiScale) || 100) / 100).toFixed(4);
-  const lineMap = { compact: '1.45', default: '1.62', relaxed: '1.8' };
-  const chatLh = lineMap[s.chatLineHeight] || '1.62';
-  const fontFamRule =
-    s.codeFontFamily && s.codeFontFamily !== 'default'
-      ? `font-family: "${s.codeFontFamily}", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;`
-      : '';
 
   const rules = [
     `:root {`,
     `  --agyplus-font-size: ${uiSize}px !important;`,
     `  --agyplus-font-scale: ${scaleFactor} !important;`,
     `  --agyplus-code-font-size: ${codeSize}px !important;`,
-    `  --agyplus-ui-zoom: ${uiScaleRatio} !important;`,
     `}`,
-    Number(s.uiScale) && Number(s.uiScale) !== 100
-      ? `body { zoom: ${uiScaleRatio}; }`
-      : '',
     `html[data-agyplus-font-scaled="true"] { font-size: calc(16px * ${scaleFactor}) !important; }`,
     `.prose, .markdown-body, [data-testid="planner-response-text"], [data-testid="user-input-step"], main p, main li, main td, main th, main blockquote, main textarea, main [contenteditable="true"] {`,
     `  font-size: var(--agyplus-font-size) !important;`,
-    `  line-height: ${chatLh} !important;`,
+    `  line-height: 1.62 !important;`,
     `}`,
     `pre:not([data-agyplus-ext] *), code:not([data-agyplus-ext] *), pre code:not([data-agyplus-ext] *), .code-block, .code-line, .line-content, .monaco-editor .view-lines, .xterm, .xterm-rows, .xterm-screen {`,
     `  font-size: var(--agyplus-code-font-size) !important;`,
     `  line-height: 1.5 !important;`,
-    `  ${fontFamRule}`,
     `}`
   ];
 
