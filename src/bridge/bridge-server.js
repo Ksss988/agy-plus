@@ -3,12 +3,14 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { readConfig, updateConfig } = require('../core/config-store');
-const { executeCdpBatch, listInspectablePages } = require('../core/cdp-client');
+const { executeCdpBatch, discoverInspectablePages } = require('../core/cdp-client');
 const { MODULES_DIR, readModuleBundle, buildRuntimePayload } = require('../injector/runtime-payload');
 
+const BRIDGE_PROTOCOL_VERSION = 2;
 const PAYLOAD_ENTRY = path.resolve(__dirname, '..', 'injector', 'runtime-payload.js');
 const activeTargets = new Map();
 let latestRevision = '';
+let lastConnectedPort = null;
 
 function computePayloadRevision() {
   try {
@@ -24,20 +26,10 @@ function computePayloadRevision() {
   }
 }
 
-function composeRuntimeScript(config, revision) {
+function composeRuntimeScript(config, revision, activePort) {
   return buildRuntimePayload({
-    fontSize: config.fontSize,
-    minFontSize: config.minFontSize,
-    maxFontSize: config.maxFontSize,
-    defaultFontSize: config.defaultFontSize,
-    codeFontSize: config.codeFontSize,
-    minCodeFontSize: config.minCodeFontSize,
-    maxCodeFontSize: config.maxCodeFontSize,
-    defaultCodeFontSize: config.defaultCodeFontSize,
-    language: config.language,
-    labs: config.labs,
-    bridgePort: config.bridgePort,
-    cdpPort: config.cdpPort,
+    ...config,
+    cdpPort: activePort || config.cdpPort,
     updatedAt: config.updatedAt || 0,
     revision
   });
@@ -48,16 +40,19 @@ async function syncRendererTargets(forceUpdate = false) {
   const revision = computePayloadRevision();
   latestRevision = revision;
 
-  let pages;
-  try {
-    pages = await listInspectablePages(config.cdpPort);
-  } catch {
-    return { connected: false, injectedCount: 0, revision };
+  const discovery = await discoverInspectablePages(config.cdpPort);
+  if (!discovery.connected) {
+    lastConnectedPort = null;
+    return { connected: false, activePort: null, injectedCount: 0, revision };
   }
+
+  const { activePort, pages } = discovery;
+  lastConnectedPort = activePort;
 
   let injectedCount = 0;
   for (const page of pages) {
-    const prevRecord = activeTargets.get(page.id);
+    const targetKey = `${activePort}:${page.id}`;
+    const prevRecord = activeTargets.get(targetKey);
     if (!forceUpdate && prevRecord && prevRecord.revision === revision) {
       try {
         const probe = await executeCdpBatch(page.webSocketDebuggerUrl, [
@@ -79,7 +74,7 @@ async function syncRendererTargets(forceUpdate = false) {
     }
 
     try {
-      const script = composeRuntimeScript(config, revision);
+      const script = composeRuntimeScript(config, revision, activePort);
       const commands = [{ method: 'Page.enable' }];
       if (prevRecord && prevRecord.scriptId) {
         commands.push({
@@ -102,17 +97,17 @@ async function syncRendererTargets(forceUpdate = false) {
       const addCmdIdx = prevRecord && prevRecord.scriptId ? 3 : 2;
       const scriptId = responses[addCmdIdx]?.result?.identifier || null;
 
-      activeTargets.set(page.id, { revision, scriptId });
+      activeTargets.set(targetKey, { revision, scriptId });
       injectedCount++;
       console.log(
-        `[agy-plus] Synced runtime [${revision}] -> ${page.title || page.id} (ui=${config.fontSize}px, code=${config.codeFontSize}px, lang=${config.language})`
+        `[agy-plus] Synced runtime [${revision}] -> ${page.title || page.id} (cdp=127.0.0.1:${activePort}, ui=${config.fontSize}px, lang=${config.language})`
       );
     } catch (err) {
       console.warn(`[agy-plus] Target sync skipped (${page.id}): ${err.message}`);
     }
   }
 
-  return { connected: true, injectedCount, revision };
+  return { connected: true, activePort, injectedCount, revision };
 }
 
 function attachHotReloadWatcher() {
@@ -157,11 +152,21 @@ function startBridgeServer() {
         JSON.stringify({
           ok: true,
           service: 'agy-plus',
+          protocolVersion: BRIDGE_PROTOCOL_VERSION,
+          pid: process.pid,
+          activeCdpPort: lastConnectedPort,
           revision: latestRevision || computePayloadRevision(),
           bundleHash: latestRevision || computePayloadRevision(),
           settings: readConfig()
         })
       );
+      return;
+    }
+
+    if (req.url === '/api/shutdown' && req.method === 'POST') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      setTimeout(() => process.exit(0), 50);
       return;
     }
 
@@ -225,8 +230,8 @@ function startBridgeServer() {
   });
 
   server.listen(port, '127.0.0.1', () => {
-    console.log(`[agy-plus] Local bridge listening on http://127.0.0.1:${port}`);
-    console.log(`[agy-plus] Monitoring Antigravity CDP on 127.0.0.1:${config.cdpPort}`);
+    console.log(`[agy-plus] Local bridge v${BRIDGE_PROTOCOL_VERSION} listening on http://127.0.0.1:${port}`);
+    console.log(`[agy-plus] Auto-discovering Antigravity CDP via DevToolsActivePort / fallback ${config.cdpPort}`);
     attachHotReloadWatcher();
   });
 
@@ -239,6 +244,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  BRIDGE_PROTOCOL_VERSION,
   startBridgeServer,
   syncRendererTargets,
   composeRuntimeScript
