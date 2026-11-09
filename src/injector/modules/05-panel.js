@@ -6,6 +6,7 @@ const APPEARANCE_DEFAULTS = {
   codeFontSize: 13,
   customChatWidthEnabled: false,
   customChatWidthPx: 960,
+  sidebarProjectMaxConvos: 6,
   compactMode: false,
   codeBlockWordWrap: false,
   collapseLongCodeBlocks: false,
@@ -41,6 +42,7 @@ function isAppearanceModified() {
     s.codeFontSize !== APPEARANCE_DEFAULTS.codeFontSize ||
     Boolean(s.customChatWidthEnabled) !== APPEARANCE_DEFAULTS.customChatWidthEnabled ||
     (s.customChatWidthEnabled && s.customChatWidthPx !== APPEARANCE_DEFAULTS.customChatWidthPx) ||
+    (Number(s.sidebarProjectMaxConvos) || 6) !== APPEARANCE_DEFAULTS.sidebarProjectMaxConvos ||
     Boolean(s.compactMode) !== APPEARANCE_DEFAULTS.compactMode ||
     Boolean(s.codeBlockWordWrap) !== APPEARANCE_DEFAULTS.codeBlockWordWrap ||
     Boolean(s.collapseLongCodeBlocks) !== APPEARANCE_DEFAULTS.collapseLongCodeBlocks ||
@@ -274,11 +276,11 @@ function createTickSlider({
 
   const totalSteps = Math.max(1, Math.round((max - min) / step));
   const tickDots = [];
-  const tickCount = totalSteps <= 16 ? totalSteps + 1 : marks.length || 5;
+  const tickCount = totalSteps <= 20 ? totalSteps + 1 : marks.length || 5;
 
   for (let i = 0; i < tickCount; i++) {
     const tickVal =
-      totalSteps <= 16
+      totalSteps <= 20
         ? min + i * step
         : marks[i] !== undefined
         ? marks[i]
@@ -505,6 +507,25 @@ function renderAppearanceTab(container) {
   );
 
   const layoutSec = createSection(t('布局与代码块', 'Layout & Code Blocks'));
+  layoutSec.card.appendChild(
+    createRow(
+      t('项目默认展示会话数', 'Conversations per Project'),
+      createTickSlider({
+        value: ctx.state.sidebarProjectMaxConvos ?? APPEARANCE_DEFAULTS.sidebarProjectMaxConvos,
+        defaultValue: APPEARANCE_DEFAULTS.sidebarProjectMaxConvos,
+        min: 1,
+        max: 20,
+        step: 1,
+        unit: '',
+        marks: [1, 3, 6, 10, 15, 20],
+        onInput: (next) => {
+          ctx.persistState({ sidebarProjectMaxConvos: next }, false);
+          ctx.applySidebarConvoLimit();
+        },
+        onCommit: (next) => ctx.persistState({ sidebarProjectMaxConvos: next }, true)
+      })
+    )
+  );
   layoutSec.card.appendChild(
     createRow(
       t('自定义对话宽度', 'Custom Conversation Width'),
