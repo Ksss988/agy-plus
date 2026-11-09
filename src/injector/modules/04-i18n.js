@@ -4,8 +4,6 @@ const SKIP_TAGS = new Set([
   'NOSCRIPT',
   'PRE',
   'CODE',
-  'TEXTAREA',
-  'INPUT',
   'SVG',
   'PATH'
 ]);
@@ -89,6 +87,9 @@ const i18nCache = window.__AGYPLUS_I18N_CACHE__ || {
   lastZhTextMap: new WeakMap(),
   origAttrMap: new WeakMap()
 };
+i18nCache.lastZhTextMap = new WeakMap();
+i18nCache.runId = (i18nCache.runId || 0) + 1;
+const currentRunId = i18nCache.runId;
 window.__AGYPLUS_I18N_CACHE__ = i18nCache;
 const { origTextMap, lastZhTextMap, origAttrMap } = i18nCache;
 
@@ -104,6 +105,7 @@ function norm(s) {
 
 function isFilePathOrUri(s) {
   if (!s) return false;
+  if (/^(?:Global|Workspace):\s*Installed in\s+/i.test(s)) return false;
   return (
     /^[a-zA-Z]:[\\/]/.test(s) ||
     /^[\\/~].*[\\/]/.test(s) ||
@@ -197,6 +199,12 @@ function formatUsageDuration(value) {
   return parts.length && !text.slice(end).trim() ? parts.join(' ') : null;
 }
 
+function translateSubTerm(s) {
+  if (!s) return s;
+  const n = norm(s);
+  return map.get(n) || lowerMap.get(n.toLowerCase()) || s;
+}
+
 function translateUsageText(value) {
   const limit = value.match(/^([0-9]+)(?:h|[- ]hours?)\s+limit$/i);
   if (limit) return limit[1] + ' 小时限额';
@@ -204,23 +212,124 @@ function translateUsageText(value) {
   if (remaining) return remaining[1] + ' 剩余';
   const reset = value.match(/^(?:Resets|Refreshes)\s+in\s+(.+)$/i);
   if (reset) {
-    const duration = formatUsageDuration(reset[1]);
+    if (/^less than a minute\.?$/i.test(reset[1].trim())) return '不到 1 分钟后重置';
+    const duration = formatUsageDuration(reset[1].replace(/\.$/, ''));
     if (duration) return duration + ' 后重置';
+  }
+  const quotaDesc = value.match(
+    /^You (?:have )?(used some of|used all of|reached|not used any of|haven't used any of) your (weekly|5-hour|five-hour|daily) limit(?:,\s*it will fully refresh in\s+(.+?))?\.?$/i
+  );
+  if (quotaDesc) {
+    const stateRaw = quotaDesc[1].toLowerCase();
+    const stateZh =
+      stateRaw === 'used some of'
+        ? '已使用部分'
+        : stateRaw === 'used all of'
+        ? '已用尽'
+        : stateRaw === 'reached'
+        ? '已达到'
+        : '尚未使用任何';
+    const periodRaw = quotaDesc[2].toLowerCase();
+    const periodZh =
+      periodRaw === 'weekly'
+        ? '每周限额'
+        : periodRaw === 'daily'
+        ? '每日限额'
+        : '5 小时限额';
+    if (!quotaDesc[3]) {
+      return `您${stateZh}${periodZh}。`;
+    }
+    const durRaw = quotaDesc[3].trim().replace(/\.$/, '');
+    const durZh = /^less than a minute$/i.test(durRaw)
+      ? '不到 1 分钟'
+      : formatUsageDuration(durRaw) || durRaw;
+    return `您${stateZh}${periodZh}，将在 ${durZh} 后完全刷新。`;
   }
   return null;
 }
 
 function translateDynamicString(valNorm, node) {
   if (!valNorm || isFilePathOrUri(valNorm)) return null;
+  const valLower = valNorm.toLowerCase();
+
+  if (valLower === 'yet' && node && node.parentElement && node.parentElement.closest('[data-testid="sidecar-list-empty"]')) {
+    return '';
+  }
+  if (valNorm === 'Type' && node && node.parentElement && node.parentElement.querySelector('code')) {
+    return '输入';
+  }
+  if (valLower === 'of' && node && node.parentElement && node.parentElement.closest('[data-testid="context-usage-panel"]')) {
+    return '/';
+  }
+
   const usageTrans = translateUsageText(valNorm);
   if (usageTrans) return usageTrans;
   const shortcutTrans = translateWithShortcut(valNorm);
   if (shortcutTrans) return shortcutTrans;
   if (map.has(valNorm)) return map.get(valNorm);
-  const valLower = valNorm.toLowerCase();
   if (lowerMap.has(valLower)) return lowerMap.get(valLower);
 
   let m;
+  if ((m = valNorm.match(/^Context window about (\d+(?:\.\d+)?%?) full,\s*compacted since the last response$/i))) {
+    return `上下文窗口约已用 ${m[1]}，自上次回复后已压缩`;
+  }
+  if ((m = valNorm.match(/^Context window (\d+(?:\.\d+)?%?) full$/i))) return `上下文窗口已用 ${m[1]}`;
+  if ((m = valNorm.match(/^(\d+(?:\.\d+)?%?)\s+of the context window used$/i))) return `已使用 ${m[1]} 的上下文窗口`;
+  if ((m = valNorm.match(/^Select model,\s*current:\s*(.+)$/i))) return `选择模型，当前：${m[1]}`;
+  if ((m = valNorm.match(/^Select project,\s*current:\s*(.+)$/i))) return `选择项目，当前：${m[1]}`;
+  if ((m = valNorm.match(/^Select harnesses,\s*current:\s*(.+)$/i))) return `选择执行环境，当前：${m[1]}`;
+  if ((m = valNorm.match(/^Where the agent runs,\s*current:\s*(.+)$/i))) return `智能体运行位置，当前：${m[1]}`;
+  if ((m = valNorm.match(/^(?:Agent permissions? preset selector|智能体权限预设选择器),\s*current:\s*(.+)$/i))) {
+    return `智能体权限预设选择器，当前：${translateSubTerm(m[1])}`;
+  }
+  if ((m = valNorm.match(/^Agent permissions? preset:\s*(.+?),\s*(.+)$/i))) {
+    return `智能体权限预设：${translateSubTerm(m[1])}，${translateSubTerm(m[2])}`;
+  }
+  if ((m = valNorm.match(/^Branch,\s*current:\s*(.+)$/i))) return `分支，当前：${m[1]}`;
+  if ((m = valNorm.match(/^(?:Go to turn|Turn)\s+(\d+)\s+of\s+(\d+)$/i))) return `第 ${m[1]} / ${m[2]} 轮`;
+  if ((m = valNorm.match(/^Question\s+(\d+)\s+of\s+(\d+)$/i))) return `第 ${m[1]} / ${m[2]} 个问题`;
+  if ((m = valNorm.match(/^(?:Load older messages|加载更早的消息),\s*showing\s+(\d+)\s+of\s+(\d+)$/i))) {
+    return `加载更早的消息（当前显示 ${m[1]} / ${m[2]}）`;
+  }
+  if ((m = valNorm.match(/^(?:No more older messages|没有更早的消息了?),\s*showing\s+(\d+)\s+of\s+(\d+)$/i))) {
+    return `没有更早的消息了（当前显示 ${m[1]} / ${m[2]}）`;
+  }
+  if ((m = valNorm.match(/^(\d+)\s+Side Questions?$/i))) return `${m[1]} 个旁路提问`;
+  if ((m = valNorm.match(/^View\s+(\d+)\s+side questions?$/i))) return `查看 ${m[1]} 个旁路提问`;
+  if ((m = valNorm.match(/^Sort and filter conversations\s*\((\d+)\s+active\)$/i))) return `排序与筛选会话（已启用 ${m[1]} 项）`;
+  if ((m = valNorm.match(/^Shortcut\s+(.+?)\s+for\s+(.+)$/i))) return `${translateSubTerm(m[2])} 的快捷键 ${m[1]}`;
+  if ((m = valNorm.match(/^Remove shortcut\s+(.+?)\s+for\s+(.+)$/i))) return `移除 ${translateSubTerm(m[2])} 的快捷键 ${m[1]}`;
+  if ((m = valNorm.match(/^Add shortcut for\s+(.+)$/i))) return `为 ${translateSubTerm(m[1])} 添加快捷键`;
+  if ((m = valNorm.match(/^Reset\s+(.+?)\s+to default$/i))) return `将 ${translateSubTerm(m[1])} 重置为默认值`;
+  if ((m = valNorm.match(/^Recording shortcut for\s+(.+?)\.\s*Press keys to bind,\s*Enter to save,\s*Escape to cancel\.$/i))) {
+    return `正在为 ${translateSubTerm(m[1])} 录制快捷键。请按下按键进行绑定，按 Enter 保存，按 Escape 取消。`;
+  }
+  if ((m = valNorm.match(/^Filter\s+(.+?):\s*(.+)$/i))) return `筛选 ${translateSubTerm(m[1])}：${translateSubTerm(m[2])}`;
+  if ((m = valNorm.match(/^More (?:actions )?for\s+(.+)$/i))) return `${translateSubTerm(m[1])} 的更多操作`;
+  if ((m = valNorm.match(/^Details for\s+(.+)$/i))) return `${m[1]} 的详情`;
+  if ((m = valNorm.match(/^Global:\s*Installed in\s+(.+)$/i))) return `全局：安装于 ${m[1]}`;
+  if ((m = valNorm.match(/^Workspace:\s*Installed in\s+(.+)$/i))) return `工作区：安装于 ${m[1]}`;
+  if ((m = valNorm.match(/^Plugins in\s+(.+)$/i))) return `${translateSubTerm(m[1])} 中的插件`;
+  if ((m = valNorm.match(/^See more in\s+(.+)$/i))) return `在“${translateSubTerm(m[1])}”中查看更多`;
+  if ((m = valNorm.match(/^Opens external link:\s*(.+)$/i))) return `打开外部链接：${m[1]}`;
+  if ((m = valNorm.match(/^Install\s+(.+)$/i))) return `安装 ${translateSubTerm(m[1])}`;
+  if ((m = valNorm.match(/^Add\s+(.+)$/i))) return `添加 ${translateSubTerm(m[1])}`;
+  if ((m = valNorm.match(/^Close\s+(.+)$/i))) return `关闭 ${translateSubTerm(m[1])}`;
+  if ((m = valNorm.match(/^Toggle\s+(.+)$/i))) return `切换 ${translateSubTerm(m[1])}`;
+  if ((m = valNorm.match(/^Reset\s+(\d+)\s+overrides?$/i))) return `重置 ${m[1]} 项覆盖配置`;
+  if ((m = valNorm.match(/^gates\s+(.+?)(?:\s+\+(\d+)\s+more)?$/i))) {
+    return m[2] ? `控制 ${m[1]} 等另外 ${m[2]} 项` : `控制 ${m[1]}`;
+  }
+  if ((m = valNorm.match(/^Stop\s+(\d+)\s+selected$/i))) return `停止所选的 ${m[1]} 项`;
+  if ((m = valNorm.match(/^Stop\s+(\d+)\s+(tasks?|terminals?|items?)\??$/i))) {
+    return `停止 ${m[1]} 项${/terminal/i.test(m[2]) ? '终端' : '任务'}？`;
+  }
+  if ((m = valNorm.match(/^Stop\s+(.+)$/i))) return `停止 ${translateSubTerm(m[1])}`;
+  if ((m = valNorm.match(/^(\d+)\s+selected$/i))) return `已选择 ${m[1]} 项`;
+  if ((m = valNorm.match(/^(\d+)\s+lines? added,\s*(\d+)\s+lines? removed$/i))) return `新增 ${m[1]} 行，删除 ${m[2]} 行`;
+  if ((m = valNorm.match(/^(Fold|Unfold)\s+lines\s+(\d+)-(\d+)$/i))) {
+    return `${/^fold$/i.test(m[1]) ? '折叠' : '展开'}第 ${m[2]}-${m[3]} 行`;
+  }
   if ((m = valNorm.match(/^Send message\s+(Enter|⏎|\u23ce)$/i))) return `发送消息 ${m[1]}`;
   if ((m = valNorm.match(/^Queue message\s+(Enter|⏎|\u23ce)$/i))) return `排队发送消息 ${m[1]}`;
   if ((m = valNorm.match(/^Hi\s+(.+?),\s+what can we get done today\??$/i))) {
@@ -380,7 +489,7 @@ function processTextNode(node, targetLang, skipIsolationCheck = false) {
   const lastZh = lastZhTextMap.get(node);
 
   // Fast O(1) short-circuit to prevent MutationObserver microtask loops
-  if (raw && targetLang !== 'en-US' && lastZh === raw) return;
+  if (targetLang !== 'en-US' && lastZh !== undefined && lastZh === raw) return;
   if (raw && targetLang === 'en-US' && origRec && origRec.raw === raw) return;
 
   if (!skipIsolationCheck && isCodeOrEditor(node)) return;
@@ -414,8 +523,8 @@ function processTextNode(node, targetLang, skipIsolationCheck = false) {
   }
 
   const zhCore = translateDynamicString(origRec.origEn, node);
-  if (zhCore && zhCore !== origRec.origEn) {
-    const nextVal = (origRec.lead || '') + zhCore.trim() + (origRec.trail || '');
+  if (zhCore !== null && zhCore !== origRec.origEn) {
+    const nextVal = zhCore === '' ? '' : (origRec.lead || '') + zhCore.trim() + (origRec.trail || '');
     lastZhTextMap.set(node, nextVal);
     if (node.nodeValue !== nextVal) {
       node.nodeValue = nextVal;
@@ -427,6 +536,16 @@ function processTextNode(node, targetLang, skipIsolationCheck = false) {
       node.nodeValue = fallbackVal;
     }
   }
+}
+
+function isIsolatedForAttrs(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if ( typeof el.closest === 'function' ) {
+    if (el.closest('[data-agyplus-ext], [translate="no"]:not(html), .notranslate, pre, code, .monaco-editor, .cm-editor, .xterm, [aria-label="File Viewer"]')) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function processElementAttrs(el, targetLang, skipIsolationCheck = false) {
@@ -447,11 +566,11 @@ function processElementAttrs(el, targetLang, skipIsolationCheck = false) {
     if (current === 'undefined') current = '';
     if ((!current || !current.trim()) && (!rec || !rec.origEn)) continue;
 
-    if (current && targetLang !== 'en-US' && rec && rec.lastZh === current) continue;
+    if (current && targetLang !== 'en-US' && rec && rec.runId === currentRunId && rec.lastZh === current) continue;
     if (current && targetLang === 'en-US' && rec && rec.origRaw === current) continue;
 
     if (!checkedIsolation) {
-      if (isCodeOrEditor(el)) return;
+      if (isIsolatedForAttrs(el)) return;
       checkedIsolation = true;
     }
 
@@ -480,9 +599,10 @@ function processElementAttrs(el, targetLang, skipIsolationCheck = false) {
       if (current !== entry.origRaw) el.setAttribute(attr, entry.origRaw);
     } else {
       const zh = translateDynamicString(entry.origEn, el);
-      if (zh && current !== zh) {
+      entry.runId = currentRunId;
+      if (zh) {
         entry.lastZh = zh;
-        el.setAttribute(attr, zh);
+        if (current !== zh) el.setAttribute(attr, zh);
       } else {
         const fallbackAttr = current || entry.origRaw || entry.origEn;
         entry.lastZh = fallbackAttr;
@@ -506,7 +626,16 @@ function walkCleanSubtree(node, targetLang) {
     return;
   }
   if (nt !== 1) return;
-  if (isIsolatedElementSelf(node)) return;
+  if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') {
+    processElementAttrs(node, targetLang, true);
+    return;
+  }
+  if (isIsolatedElementSelf(node)) {
+    if (node.isContentEditable || (node.getAttribute && node.getAttribute('data-lexical-editor') === 'true')) {
+      processElementAttrs(node, targetLang, true);
+    }
+    return;
+  }
 
   processElementAttrs(node, targetLang, true);
   if (node.shadowRoot) {
