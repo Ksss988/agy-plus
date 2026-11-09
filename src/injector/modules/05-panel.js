@@ -7,6 +7,7 @@ const APPEARANCE_DEFAULTS = {
   customChatWidthEnabled: false,
   customChatWidthPx: 960,
   sidebarProjectMaxConvos: 6,
+  colorfulMode: true,
   compactMode: false,
   codeBlockWordWrap: false,
   collapseLongCodeBlocks: false,
@@ -14,6 +15,10 @@ const APPEARANCE_DEFAULTS = {
 };
 
 const RESET_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>`;
+
+function getAgyPlusLogoSvg(size = 18) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 96 96" fill="none" xmlns="http://www.w3.org/2000/svg" class="shrink-0" style="filter: drop-shadow(0 1px 4px rgba(49, 134, 255, 0.35));"><path d="M78.5 86.2C83.3 89.8 90.5 87.4 83.9 80.8C64.1 61.6 68.3 8.8 43.7 8.8C19.1 8.8 23.3 61.6 3.5 80.8C-3.7 88.0 4.1 89.8 8.9 86.2C27.5 73.6 26.3 51.4 43.7 51.4C61.1 51.4 59.9 73.6 78.5 86.2Z" fill="url(#agyplus-arch-grad)"/><path d="M75 6C76.6569 6 78 7.34315 78 9V17H86C87.6569 17 89 18.3431 89 20C89 21.6569 87.6569 23 86 23H78V31C78 32.6569 76.6569 34 75 34C73.3431 34 72 32.6569 72 31V23H64C62.3431 23 61 21.6569 61 20C61 18.3431 62.3431 17 64 17H72V9C72 7.34315 73.3431 6 75 6Z" fill="url(#agyplus-plus-grad)"/></svg>`;
+}
 
 // Note: Do NOT add bg-transparent to GROUP_ITEM_CLS or nav items;
 // in Antigravity's CSS bundle, .bg-transparent overrides .data-[pressed]:bg-secondary and .bg-sidebar-secondary.
@@ -43,6 +48,7 @@ function isAppearanceModified() {
     Boolean(s.customChatWidthEnabled) !== APPEARANCE_DEFAULTS.customChatWidthEnabled ||
     (s.customChatWidthEnabled && s.customChatWidthPx !== APPEARANCE_DEFAULTS.customChatWidthPx) ||
     (Number(s.sidebarProjectMaxConvos) || 6) !== APPEARANCE_DEFAULTS.sidebarProjectMaxConvos ||
+    (s.colorfulMode !== false) !== APPEARANCE_DEFAULTS.colorfulMode ||
     Boolean(s.compactMode) !== APPEARANCE_DEFAULTS.compactMode ||
     Boolean(s.codeBlockWordWrap) !== APPEARANCE_DEFAULTS.codeBlockWordWrap ||
     Boolean(s.collapseLongCodeBlocks) !== APPEARANCE_DEFAULTS.collapseLongCodeBlocks ||
@@ -70,11 +76,14 @@ function createEntryButtonElement(referenceBtn) {
   btn.title = t('AGY+ 设置 (Alt+P)', 'AGY+ Settings (Alt+P)');
 
   const iconWrap = document.createElement('span');
-  iconWrap.className = 'shrink-0 flex items-center text-muted-foreground';
-  iconWrap.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>`;
+  iconWrap.className = 'shrink-0 flex items-center';
+  iconWrap.innerHTML = getAgyPlusLogoSvg(16);
 
   const labelWrap = document.createElement('span');
-  labelWrap.className = 'flex-grow text-start truncate min-w-0 text-sm';
+  labelWrap.className = 'flex-grow text-start truncate min-w-0 text-sm font-medium';
+  labelWrap.style.background = 'linear-gradient(90deg, #60a5fa 0%, #a78bfa 55%, #f472b6 100%)';
+  labelWrap.style.webkitBackgroundClip = 'text';
+  labelWrap.style.webkitTextFillColor = 'transparent';
   labelWrap.textContent = 'AGY+';
 
   const badge = document.createElement('span');
@@ -509,6 +518,16 @@ function renderAppearanceTab(container) {
   const layoutSec = createSection(t('布局与代码块', 'Layout & Code Blocks'));
   layoutSec.card.appendChild(
     createRow(
+      t('缤纷彩色界面', 'Colorful Interface'),
+      createSwitch(
+        ctx.state.colorfulMode !== false,
+        (next) => ctx.updateSetting({ colorfulMode: next }),
+        APPEARANCE_DEFAULTS.colorfulMode
+      )
+    )
+  );
+  layoutSec.card.appendChild(
+    createRow(
       t('项目默认展示会话数', 'Conversations per Project'),
       createTickSlider({
         value: ctx.state.sidebarProjectMaxConvos ?? APPEARANCE_DEFAULTS.sidebarProjectMaxConvos,
@@ -725,7 +744,7 @@ ctx.openModal = function openModal() {
 
   const sidebar = document.createElement('div');
   sidebar.className = 'w-[200px] h-full shrink-0 flex flex-col bg-sidebar select-none';
-  sidebar.innerHTML = `<div class="flex-1 flex flex-col gap-1 py-3 overflow-y-auto"><div class="px-4"><h1 class="m-0 text-xs font-medium text-muted-foreground select-none">AGY+</h1></div><div data-agyplus-role="nav-items" class="flex flex-col gap-0.5"></div></div>`;
+  sidebar.innerHTML = `<div class="flex-1 flex flex-col gap-1.5 py-3 overflow-y-auto"><div class="px-4 py-1 flex items-center gap-2">${getAgyPlusLogoSvg(18)}<h1 class="m-0 text-sm font-semibold select-none" style="background:linear-gradient(90deg,#38bdf8 0%,#818cf8 50%,#f472b6 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">AGY+</h1></div><div data-agyplus-role="nav-items" class="flex flex-col gap-0.5"></div></div>`;
 
   const sash = document.createElement('div');
   sash.className = 'bg-border flex-shrink-0 relative z-30 w-[1px] h-full';

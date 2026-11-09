@@ -30,6 +30,7 @@ const DEFAULT_CONFIG = {
   customChatWidthEnabled: false,
   customChatWidthPx: 960,
   sidebarProjectMaxConvos: 6,
+  colorfulMode: true,
   compactMode: false,
   codeBlockWordWrap: false,
   collapseLongCodeBlocks: false,
@@ -93,6 +94,7 @@ function normalizeConfig(raw = {}) {
     DEFAULT_CONFIG.sidebarProjectMaxConvos
   );
   base.customChatWidthEnabled = Boolean(base.customChatWidthEnabled);
+  base.colorfulMode = base.colorfulMode !== false;
   base.compactMode = Boolean(base.compactMode);
   base.codeBlockWordWrap = Boolean(base.codeBlockWordWrap);
   base.collapseLongCodeBlocks = Boolean(base.collapseLongCodeBlocks);

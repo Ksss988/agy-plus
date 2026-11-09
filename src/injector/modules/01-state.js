@@ -1,6 +1,7 @@
 const STORAGE_KEY = 'agyplus_settings_v1';
 const LEGACY_STORAGE_KEY = 'agyplus_appearance_settings';
 const STYLE_NODE_ID = 'agyplus-theme-patch';
+const SVG_DEFS_ID = 'agyplus-svg-defs';
 const LEGACY_ROW_ID = 'agyplus-font-size-setting-row';
 
 const DEFAULT_LABS = {
@@ -42,7 +43,7 @@ if (window.__AGYPLUS_PASTE__) {
 const wasModalOpen = Boolean(document.querySelector('[data-agyplus-ext="settings-modal"]'));
 ctx.wasModalOpen = wasModalOpen;
 
-for (const staleId of [LEGACY_ROW_ID, STYLE_NODE_ID]) {
+for (const staleId of [LEGACY_ROW_ID, STYLE_NODE_ID, SVG_DEFS_ID]) {
   const el = document.getElementById(staleId);
   if (el) el.remove();
 }
@@ -78,6 +79,7 @@ function hydrateState() {
     customChatWidthEnabled: false,
     customChatWidthPx: 960,
     sidebarProjectMaxConvos: 6,
+    colorfulMode: true,
     compactMode: false,
     codeBlockWordWrap: false,
     collapseLongCodeBlocks: false,
@@ -106,6 +108,7 @@ function hydrateState() {
   merged.customChatWidthPx = clampInt(merged.customChatWidthPx, 680, 1600, 960);
   merged.sidebarProjectMaxConvos = clampInt(merged.sidebarProjectMaxConvos, 1, 20, 6);
   merged.customChatWidthEnabled = Boolean(merged.customChatWidthEnabled);
+  merged.colorfulMode = merged.colorfulMode !== false;
   merged.compactMode = Boolean(merged.compactMode);
   merged.codeBlockWordWrap = Boolean(merged.codeBlockWordWrap);
   merged.collapseLongCodeBlocks = Boolean(merged.collapseLongCodeBlocks);
@@ -119,6 +122,7 @@ function hydrateState() {
 }
 
 ctx.STYLE_NODE_ID = STYLE_NODE_ID;
+ctx.SVG_DEFS_ID = SVG_DEFS_ID;
 ctx.DEFAULT_LABS = DEFAULT_LABS;
 ctx.clampInt = clampInt;
 ctx.state = hydrateState();
@@ -207,11 +211,118 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
       `::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.45); }`
     );
   }
+  if (s.colorfulMode !== false) {
+    rules.push(
+      `@keyframes agyplus-spin-rainbow {`,
+      `  0%   { color: #3186ff; }`,
+      `  25%  { color: #8b5cf6; }`,
+      `  50%  { color: #fc413d; }`,
+      `  75%  { color: #fbbc04; }`,
+      `  100% { color: #00b95c; }`,
+      `}`,
+      `html[data-agyplus-colorful="true"] body::before {`,
+      `  content: "";`,
+      `  position: fixed;`,
+      `  top: 0; left: 0; right: 0; height: 2px;`,
+      `  background: linear-gradient(90deg, #3186ff 0%, #8b5cf6 30%, #fc413d 62%, #fbbc04 82%, #00b95c 100%);`,
+      `  z-index: 9999;`,
+      `  pointer-events: none;`,
+      `  opacity: 0.92;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [data-testid="app-icon-new-conversation-button"] svg path,`,
+      `html[data-agyplus-colorful="true"] svg.home-greeting-mark path,`,
+      `html[data-agyplus-colorful="true"] svg.floating-icon path,`,
+      `html[data-agyplus-colorful="true"] svg[viewBox="0 0 180 180"] > path {`,
+      `  fill: url(#agyplus-ag-brand-grad) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [data-testid="app-icon-new-conversation-button"] svg,`,
+      `html[data-agyplus-colorful="true"] svg.home-greeting-mark {`,
+      `  filter: drop-shadow(0 1px 6px rgba(49, 134, 255, 0.35));`,
+      `  transition: transform 180ms ease, filter 180ms ease;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [data-testid="app-icon-new-conversation-button"]:hover svg {`,
+      `  transform: scale(1.08);`,
+      `  filter: drop-shadow(0 2px 10px rgba(252, 65, 61, 0.45));`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [data-testid="status-loading-spinner"] {`,
+      `  opacity: 1 !important;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [data-testid="status-loading-spinner"] > span[data-agent-state-dot]:nth-child(1) {`,
+      `  background-color: #3186ff !important;`,
+      `  box-shadow: 0 0 6px rgba(49, 134, 255, 0.8) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [data-testid="status-loading-spinner"] > span[data-agent-state-dot]:nth-child(2) {`,
+      `  background-color: #fc413d !important;`,
+      `  box-shadow: 0 0 6px rgba(252, 65, 61, 0.8) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [data-testid="status-loading-spinner"] > span[data-agent-state-dot]:nth-child(3) {`,
+      `  background-color: #00b95c !important;`,
+      `  box-shadow: 0 0 6px rgba(0, 185, 92, 0.8) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [data-testid="status-loading-spinner"] > span[data-agent-state-dot]:nth-child(4) {`,
+      `  background-color: #fbbc04 !important;`,
+      `  box-shadow: 0 0 6px rgba(251, 188, 4, 0.8) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [data-testid="status-task-running"] {`,
+      `  opacity: 1 !important;`,
+      `  filter: drop-shadow(0 0 5px rgba(56, 189, 248, 0.5));`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [data-testid="status-task-running"] > path:first-child {`,
+      `  stroke: #38bdf8 !important;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [data-testid="status-task-running"] > path:last-child {`,
+      `  stroke: #34d399 !important;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] .animate-spin {`,
+      `  animation: spin 1s linear infinite, agyplus-spin-rainbow 2.4s ease-in-out infinite alternate !important;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [role="navigation"][aria-label="Sidebar"] {`,
+      `  background-image: radial-gradient(circle at 18% 0%, rgba(49, 134, 255, 0.075) 0%, rgba(139, 92, 246, 0.035) 36%, transparent 72%) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [data-testid="conversation-row-sidebar"][data-selected="true"] {`,
+      `  background: linear-gradient(90deg, rgba(49, 134, 255, 0.18) 0%, rgba(139, 92, 246, 0.06) 100%) !important;`,
+      `  box-shadow: inset 2.5px 0 0 #3b82f6 !important;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [data-testid="new-conversation-button"] svg { color: #38bdf8 !important; }`,
+      `html[data-agyplus-colorful="true"] [data-testid="automations-button"] svg { color: #a78bfa !important; }`,
+      `html[data-agyplus-colorful="true"] [role="navigation"][aria-label="Sidebar"] button:has(svg path[d^="M480-405.39"]) svg { color: #f472b6 !important; }`,
+      `html[data-agyplus-colorful="true"] [data-testid="concierge-button"] svg { color: #34d399 !important; }`,
+      `html[data-agyplus-colorful="true"] [data-testid="settings-button"] svg { color: #60a5fa !important; }`,
+      `html[data-agyplus-colorful="true"] [data-testid="sidebar-add-project-button"] svg { color: #34d399 !important; }`,
+      `html[data-agyplus-colorful="true"] [data-testid="project-header"][aria-expanded="true"] svg { color: #fbbf24 !important; }`,
+      `html[data-agyplus-colorful="true"] [data-testid="project-header"][aria-expanded="false"] svg { color: #60a5fa !important; }`,
+      `html[data-agyplus-colorful="true"] [data-testid="conversation-pin-button"] svg,`,
+      `html[data-agyplus-colorful="true"] [data-testid="conversation-pinned-indicator"],`,
+      `html[data-agyplus-colorful="true"] [data-testid="pinned-section-header"] svg { color: #f59e0b !important; }`,
+      `html[data-agyplus-colorful="true"] [data-testid="status-unread-dot"] > div:last-child {`,
+      `  background-color: #38bdf8 !important;`,
+      `  box-shadow: 0 0 6px rgba(56, 189, 248, 0.85) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] [data-testid="user-input-step"] {`,
+      `  border-color: rgba(59, 130, 246, 0.26) !important;`,
+      `  background-image: linear-gradient(135deg, rgba(49, 134, 255, 0.085) 0%, rgba(139, 92, 246, 0.045) 100%) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="true"] ::-webkit-scrollbar-thumb {`,
+      `  background: linear-gradient(180deg, rgba(59, 130, 246, 0.38), rgba(139, 92, 246, 0.38)) !important;`,
+      `}`
+    );
+  }
 
   return rules.filter(Boolean).join('\n');
 };
 
+ctx.ensureSvgDefs = function ensureSvgDefs() {
+  if (document.getElementById(SVG_DEFS_ID)) return;
+  const host = document.body || document.documentElement;
+  if (!host) return;
+  const wrap = document.createElement('div');
+  wrap.innerHTML = `<svg id="${SVG_DEFS_ID}" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none" aria-hidden="true"><defs><linearGradient id="agyplus-ag-brand-grad" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00B95C"/><stop offset="30%" stop-color="#3186FF"/><stop offset="68%" stop-color="#FBBC04"/><stop offset="100%" stop-color="#FC413D"/></linearGradient><linearGradient id="agyplus-arch-grad" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00B95C"/><stop offset="32%" stop-color="#3186FF"/><stop offset="68%" stop-color="#8B5CF6"/><stop offset="100%" stop-color="#FC413D"/></linearGradient><linearGradient id="agyplus-plus-grad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#FFEE48"/><stop offset="50%" stop-color="#FBBC04"/><stop offset="100%" stop-color="#FC413D"/></linearGradient></defs></svg>`;
+  const svgEl = wrap.firstElementChild;
+  if (svgEl) host.appendChild(svgEl);
+};
+
 ctx.applyTypographyStyles = function applyTypographyStyles() {
+  ctx.ensureSvgDefs();
   let styleTag = document.getElementById(STYLE_NODE_ID);
   if (!styleTag) {
     styleTag = document.createElement('style');
@@ -224,6 +335,12 @@ ctx.applyTypographyStyles = function applyTypographyStyles() {
     document.documentElement.removeAttribute('data-agyplus-font-scaled');
   } else {
     document.documentElement.setAttribute('data-agyplus-font-scaled', 'true');
+  }
+
+  if (ctx.state.colorfulMode === false) {
+    document.documentElement.removeAttribute('data-agyplus-colorful');
+  } else {
+    document.documentElement.setAttribute('data-agyplus-colorful', 'true');
   }
 };
 

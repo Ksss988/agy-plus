@@ -29,7 +29,7 @@ ctx.boot = function boot() {
   }
 
   const domObserver = new MutationObserver((mutations) => {
-    if (!document.getElementById(ctx.STYLE_NODE_ID)) {
+    if (!document.getElementById(ctx.STYLE_NODE_ID) || !document.getElementById(ctx.SVG_DEFS_ID)) {
       ctx.applyTypographyStyles();
     }
 

@@ -1,0 +1,29 @@
+<svg width="256" height="256" viewBox="0 0 96 96" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="agyplus-arch-grad" x1="8" y1="88" x2="86" y2="10" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00B95C"/>
+      <stop offset="32%" stop-color="#3186FF"/>
+      <stop offset="68%" stop-color="#8B5CF6"/>
+      <stop offset="100%" stop-color="#FC413D"/>
+    </linearGradient>
+    <linearGradient id="agyplus-plus-grad" x1="58" y1="8" x2="90" y2="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFEE48"/>
+      <stop offset="50%" stop-color="#FBBC04"/>
+      <stop offset="100%" stop-color="#FC413D"/>
+    </linearGradient>
+    <filter id="agyplus-glow" x="-15%" y="-15%" width="130%" height="130%" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#3186FF" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <!-- Soaring Antigravity Arch -->
+  <path
+    filter="url(#agyplus-glow)"
+    d="M78.5 86.2C83.3 89.8 90.5 87.4 83.9 80.8C64.1 61.6 68.3 8.8 43.7 8.8C19.1 8.8 23.3 61.6 3.5 80.8C-3.7 88.0 4.1 89.8 8.9 86.2C27.5 73.6 26.3 51.4 43.7 51.4C61.1 51.4 59.9 73.6 78.5 86.2Z"
+    fill="url(#agyplus-arch-grad)"
+  />
+  <!-- Sculpted Plus (+) Emblem in Upper Right -->
+  <path
+    d="M75 6C76.6569 6 78 7.34315 78 9V17H86C87.6569 17 89 18.3431 89 20C89 21.6569 87.6569 23 86 23H78V31C78 32.6569 76.6569 34 75 34C73.3431 34 72 32.6569 72 31V23H64C62.3431 23 61 21.6569 61 20C61 18.3431 62.3431 17 64 17H72V9C72 7.34315 73.3431 6 75 6Z"
+    fill="url(#agyplus-plus-grad)"
+  />
+</svg>
