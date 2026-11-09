@@ -6,22 +6,17 @@ Lightweight CDP companion for Google Antigravity 2.0 desktop client. Runs over l
 
 ## Features
 
-- **Standalone `AGY+` Control Center (`Alt+P`)**
-  - Mounts a dedicated `AGY+` button next to the sidebar Settings entry (`[data-testid="settings-button"]`) and keeps the official Settings screens untouched.
-- **Dual Typography Scaling**
-  - Independent scaling for UI / Conversation prose (`12px – 24px`) and Code / Terminal blocks (`11px – 22px`).
-- **Live Bilingual Switch (`简体中文` / `English`)**
-  - `WeakMap`-backed DOM translation that switches between Chinese and English in real time without unpacking `app.asar`, skipping `pre`, `code`, `.xterm`, and active editor containers.
+- **1:1 Native `AGY+` Settings Modal (`Alt+P`)**
+  - Mounts a dedicated `AGY+` button next to the sidebar Settings entry (`[data-testid="settings-button"]`) and renders a standalone settings dialog matching the native Antigravity 2.0 modal (`settings-modal-backdrop`, `agy-dialog`, `bg-sidebar`, `agy-card`, and segmented toggle groups).
+- **Typography, Zoom & Reading Layout**
+  - Interface zoom (`75% – 150%`), independent UI/chat font size (`12px – 24px`), conversation line height (`Compact / Default / Relaxed`), code/terminal font size (`11px – 22px`), and monospace font family selector (`JetBrains Mono`, `Fira Code`, `Cascadia Code`, `Consolas`).
+  - Custom conversation max-width (`680px – 1600px`), compact message spacing, code block word wrap, long code block height cap (`360px`), sleek 5px scrollbars, and rich-text paste cleanup.
+- **Full Calibrated Chinese Localization (`简体中文` / `English`)**
+  - 4,290+ calibrated UI dictionary entries plus dynamic pattern matching, keyboard shortcut preservation, native context menu localization, and `WeakMap`-backed instant bilingual switching without modifying `app.asar`.
 - **Native Labs Unlocker**
-  - One-click toggles for built-in gated Antigravity 2.0 capabilities (`jetski.developer.customFlagOverrides` & provider preferences):
-    - Native Context Window & Model Quota Ring (`[data-testid="context-usage-indicator"]`) next to the send button
-    - Historical Step Forking & Git Worktree Branching
-    - Selection Quoting
-    - Conversation Chapter Navigator
-    - Split View & Bottom Terminal Panel
-    - Keybinding Customization & Developer Flags
+  - One-click toggles for built-in gated Antigravity 2.0 capabilities (`jetski.developer.customFlagOverrides` & provider preferences).
 - **Loopback HMR & Proxy Launcher**
-  - Watches `src/injector/modules/*.js` and hot-reloads changes into the running client within 120ms. Supports passing `--proxy-server` on launch.
+  - Watches `src/injector/modules/*.js` and hot-reloads changes into the running client within 120ms.
 
 ## Quick Start
 
@@ -59,11 +54,12 @@ agy-plus/
 │   └── injector/
 │       ├── runtime-payload.js   # Modular payload assembler
 │       └── modules/
-│           ├── 01-state.js      # State hydration & UI/code font scaling
-│           ├── 02-observer.js   # MutationObserver & Alt+P shortcut
+│           ├── 01-state.js      # State hydration & typography/layout CSS
+│           ├── 02-observer.js   # MutationObserver, paste fix & Alt+P shortcut
 │           ├── 03-labs.js       # Native hidden flags & preference sync
-│           ├── 04-i18n.js       # Reversible WeakMap zh/en switcher
-│           └── 05-panel.js      # Standalone sidebar button & AGY+ modal
+│           ├── 03b-i18n-dict.js # Calibrated 4,290+ zh-CN dictionary
+│           ├── 04-i18n.js       # Pattern engine & reversible WeakMap switcher
+│           └── 05-panel.js      # 1:1 native-style AGY+ settings modal
 └── config/
     └── settings.json            # Local user preferences (git-ignored)
 ```

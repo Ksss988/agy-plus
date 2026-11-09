@@ -38,12 +38,14 @@ ctx.boot = function boot() {
     }
   });
 
-  domObserver.observe(document.documentElement, {
+  const obsOpts = {
     childList: true,
     subtree: true,
+    characterData: true,
     attributes: true,
-    attributeFilter: ['placeholder', 'title', 'aria-label']
-  });
+    attributeFilter: ['placeholder', 'title', 'aria-label', 'aria-labelledby', 'role']
+  };
+  domObserver.observe(document.documentElement, obsOpts);
 
   const onKeyDown = (e) => {
     if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyP') {
@@ -59,7 +61,32 @@ ctx.boot = function boot() {
     }
   };
 
+  const onPaste = (e) => {
+    if (!ctx.state.pastePlainTextFix) return;
+    const target = e.target;
+    if (!target || ctx.isInsideExt(target)) return;
+    const el = target.nodeType === 1 ? target : target.parentElement;
+    if (!el || typeof el.closest !== 'function') return;
+    const inComposer = el.closest('[data-lexical-editor], [contenteditable="true"], textarea');
+    if (!inComposer || el.closest('.monaco-editor, .xterm, .terminal')) return;
+
+    const cd = e.clipboardData;
+    if (!cd || (cd.files && cd.files.length > 0)) return;
+    const types = Array.from(cd.types || []);
+    if (types.includes('Files')) return;
+    if (types.includes('text/html') && types.includes('text/plain')) {
+      const plain = cd.getData('text/plain');
+      if (plain) {
+        e.preventDefault();
+        e.stopPropagation();
+        document.execCommand('insertText', false, plain);
+      }
+    }
+  };
+
   window.addEventListener('keydown', onKeyDown, true);
+  document.addEventListener('paste', onPaste, true);
   window.__AGYPLUS_OBSERVER__ = domObserver;
   window.__AGYPLUS_KEYDOWN__ = onKeyDown;
+  window.__AGYPLUS_PASTE__ = onPaste;
 };
