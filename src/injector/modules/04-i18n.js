@@ -366,22 +366,29 @@ function isIsolatedElementSelf(el) {
 
 function processTextNode(node, targetLang, skipIsolationCheck = false) {
   if (!node || node.nodeType !== 3) return;
-  const raw = node.nodeValue;
-  if (!raw || !raw.trim()) return;
+  let origRec = origTextMap.get(node);
+  if (typeof origRec === 'string') {
+    origRec = { raw: origRec, origEn: origRec, lead: '', trail: '' };
+    origTextMap.set(node, origRec);
+  }
+
+  const raw = node.nodeValue || '';
+  if (!raw.trim()) {
+    if (!origRec || !origRec.origEn) return;
+  }
 
   const lastZh = lastZhTextMap.get(node);
-  let origRec = origTextMap.get(node);
 
   // Fast O(1) short-circuit to prevent MutationObserver microtask loops
-  if (targetLang !== 'en-US' && lastZh === raw) return;
-  if (targetLang === 'en-US' && origRec && origRec.raw === raw) return;
+  if (raw && targetLang !== 'en-US' && lastZh === raw) return;
+  if (raw && targetLang === 'en-US' && origRec && origRec.raw === raw) return;
 
   if (!skipIsolationCheck && isCodeOrEditor(node)) return;
 
   const valNorm = norm(raw);
-  if (isFilePathOrUri(valNorm)) return;
+  if (valNorm && isFilePathOrUri(valNorm)) return;
 
-  if (!origRec || (raw !== lastZh && raw !== origRec.raw && !reverseMap.has(valNorm))) {
+  if (valNorm && (!origRec || (raw !== lastZh && raw !== origRec.raw && !reverseMap.has(valNorm)))) {
     const leadMatch = raw.match(/^\s*/);
     const trailMatch = raw.match(/\s*$/);
     const lead = leadMatch ? leadMatch[0] : '';
@@ -396,22 +403,29 @@ function processTextNode(node, targetLang, skipIsolationCheck = false) {
     origTextMap.set(node, origRec);
   }
 
+  if (!origRec || !origRec.origEn) return;
+
   if (targetLang === 'en-US') {
-    if (node.nodeValue !== origRec.raw) {
-      node.nodeValue = origRec.raw;
+    const restored = origRec.raw || origRec.origEn;
+    if (node.nodeValue !== restored) {
+      node.nodeValue = restored;
     }
     return;
   }
 
   const zhCore = translateDynamicString(origRec.origEn, node);
   if (zhCore && zhCore !== origRec.origEn) {
-    const nextVal = origRec.lead + zhCore.trim() + origRec.trail;
+    const nextVal = (origRec.lead || '') + zhCore.trim() + (origRec.trail || '');
     lastZhTextMap.set(node, nextVal);
     if (node.nodeValue !== nextVal) {
       node.nodeValue = nextVal;
     }
   } else {
-    lastZhTextMap.set(node, raw);
+    const fallbackVal = raw || origRec.raw || origRec.origEn;
+    lastZhTextMap.set(node, fallbackVal);
+    if (node.nodeValue !== fallbackVal) {
+      node.nodeValue = fallbackVal;
+    }
   }
 }
 
@@ -423,28 +437,34 @@ function processElementAttrs(el, targetLang, skipIsolationCheck = false) {
   let checkedIsolation = skipIsolationCheck;
 
   for (const attr of ['placeholder', 'title', 'aria-label']) {
-    const current = el.getAttribute(attr);
-    if (!current || !current.trim()) continue;
+    let rec = attrBag && attrBag[attr];
+    if (typeof rec === 'string') {
+      rec = { origRaw: rec, origEn: rec, lastZh: null };
+      attrBag[attr] = rec;
+    }
 
-    const rec = attrBag && attrBag[attr];
-    if (targetLang !== 'en-US' && rec && rec.lastZh === current) continue;
-    if (targetLang === 'en-US' && rec && rec.origRaw === current) continue;
+    let current = el.getAttribute(attr);
+    if (current === 'undefined') current = '';
+    if ((!current || !current.trim()) && (!rec || !rec.origEn)) continue;
+
+    if (current && targetLang !== 'en-US' && rec && rec.lastZh === current) continue;
+    if (current && targetLang === 'en-US' && rec && rec.origRaw === current) continue;
 
     if (!checkedIsolation) {
       if (isCodeOrEditor(el)) return;
       checkedIsolation = true;
     }
 
-    const t = norm(current);
-    if (isFilePathOrUri(t)) continue;
+    const t = norm(current || '');
+    if (t && isFilePathOrUri(t)) continue;
 
     if (!attrBag) {
       attrBag = {};
       origAttrMap.set(el, attrBag);
     }
 
-    let entry = attrBag[attr];
-    if (!entry || (current !== entry.lastZh && current !== entry.origRaw && !reverseMap.has(t))) {
+    let entry = rec;
+    if (t && (!entry || (current !== entry.lastZh && current !== entry.origRaw && !reverseMap.has(t)))) {
       const origEn = reverseMap.get(t) || t;
       entry = {
         origRaw: reverseMap.has(t) ? origEn : current,
@@ -454,6 +474,8 @@ function processElementAttrs(el, targetLang, skipIsolationCheck = false) {
       attrBag[attr] = entry;
     }
 
+    if (!entry || !entry.origEn) continue;
+
     if (targetLang === 'en-US') {
       if (current !== entry.origRaw) el.setAttribute(attr, entry.origRaw);
     } else {
@@ -462,7 +484,9 @@ function processElementAttrs(el, targetLang, skipIsolationCheck = false) {
         entry.lastZh = zh;
         el.setAttribute(attr, zh);
       } else {
-        entry.lastZh = current;
+        const fallbackAttr = current || entry.origRaw || entry.origEn;
+        entry.lastZh = fallbackAttr;
+        if (current !== fallbackAttr) el.setAttribute(attr, fallbackAttr);
       }
     }
   }
