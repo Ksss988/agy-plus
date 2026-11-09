@@ -56,6 +56,32 @@ ctx.boot = function boot() {
       }
       return;
     }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && window.electronNative) {
+      if (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') {
+        if (typeof window.electronNative.zoomIn === 'function') {
+          e.preventDefault();
+          e.stopPropagation();
+          window.electronNative.zoomIn();
+          return;
+        }
+      }
+      if (!e.shiftKey && (e.key === '-' || e.code === 'Minus' || e.code === 'NumpadSubtract')) {
+        if (typeof window.electronNative.zoomOut === 'function') {
+          e.preventDefault();
+          e.stopPropagation();
+          window.electronNative.zoomOut();
+          return;
+        }
+      }
+      if (!e.shiftKey && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
+        if (typeof window.electronNative.resetZoom === 'function') {
+          e.preventDefault();
+          e.stopPropagation();
+          window.electronNative.resetZoom();
+          return;
+        }
+      }
+    }
     if (e.key === 'Escape' && typeof ctx.closeModal === 'function') {
       ctx.closeModal();
     }
