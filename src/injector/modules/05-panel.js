@@ -234,7 +234,8 @@ ctx.openAccountPopover = function openAccountPopover(anchorEl) {
   const known = getKnownAccounts();
   if (known.length > 0) {
     const listWrap = document.createElement('div');
-    listWrap.className = 'p-1.5 border-b border-border flex flex-col gap-0.5 max-h-[148px] overflow-y-auto';
+    listWrap.className = 'p-1.5 border-b border-border flex flex-col gap-0.5 overflow-y-auto';
+    listWrap.style.maxHeight = '148px';
     const curKey = (user && (user.email || user.name)) || '';
 
     for (const acc of known) {
@@ -1162,27 +1163,40 @@ ctx.openModal = function openModal() {
   dialog.setAttribute('aria-label', 'AGY+ Settings');
   dialog.className =
     'agy-dialog bg-background text-foreground w-full h-full overflow-hidden flex flex-col relative settings-modal-container outline-none max-w-5xl max-h-[80vh] rounded-2xl shadow-2xl border border-border animate-modalScaleIn opacity-100';
+  dialog.style.maxWidth = '1024px';
+  dialog.style.maxHeight = '80vh';
 
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', t('关闭', 'Close'));
   closeBtn.className =
     'agy-button agy-button-icon-lg inline-flex items-center font-medium transition-colors select-none outline-none cursor-pointer justify-center disabled:opacity-50 bg-transparent text-muted-foreground hover:text-foreground hover:bg-secondary focus-visible:text-foreground focus-visible:bg-secondary h-7 w-7 shrink-0 flex items-center justify-center rounded-lg absolute z-30 no-focus-ring top-4 right-4';
-  closeBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 -960 960 960" fill="currentColor"><path d="M480-437.85L277.08-234.92q-8.31,8.31-20.88,8.5t-21.27-8.5T226.23-256t8.69-21.08L437.85-480L234.92-682.92q-8.31-8.31-8.5-20.88t8.5-21.27T256-733.77t21.08,8.69L480-522.15L682.92-725.08q8.31-8.31 20.88-8.5t21.27,8.5T733.77-704t-8.69,21.08L522.15-480L725.08-277.08q8.31,8.31 8.5,20.88t-8.5,21.27T704-226.23t-21.08-8.69L480-437.85Z"></path></svg>`;
+  closeBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 -960 960 960" fill="currentColor"><path d="M480-437.85L277.08-234.92q-8.31,8.31-20.88,8.5t-21.27-8.5T226.23-256t8.69-21.08L437.85-480L234.92-682.92q-8.31-8.31-8.5-20.88t8.5-21.27T256-733.77t21.08,8.69L480-522.15L682.92-725.08q8.31,8.31 20.88-8.5t21.27,8.5T733.77-704t-8.69,21.08L522.15-480L725.08-277.08q8.31,8.31 8.5,20.88t-8.5,21.27T704-226.23t-21.08-8.69L480-437.85Z"></path></svg>`;
   closeBtn.addEventListener('click', () => ctx.closeModal());
 
   const splitWrap = document.createElement('div');
   splitWrap.className = 'flex-1 overflow-hidden min-h-0 flex w-full h-full relative';
 
+  // Match native Settings Modal split pane (UT sizingStrategy: { size: 200, for: "first" })
   const sidebar = document.createElement('div');
-  sidebar.className = 'w-[200px] h-full shrink-0 flex flex-col bg-sidebar select-none';
+  sidebar.setAttribute('data-agyplus-role', 'modal-sidebar');
+  sidebar.className = 'h-full shrink-0 flex flex-col bg-sidebar select-none overflow-hidden';
+  sidebar.style.width = '200px';
+  sidebar.style.minWidth = '200px';
+  sidebar.style.maxWidth = '200px';
+  sidebar.style.flex = '0 0 200px';
   sidebar.innerHTML = `<div class="flex-1 flex flex-col gap-1.5 py-3 overflow-y-auto"><div class="px-4 py-1 flex items-center gap-2">${getAgyPlusLogoSvg(18)}<h1 class="m-0 text-sm font-semibold select-none" style="background:linear-gradient(90deg,#38bdf8 0%,#818cf8 50%,#f472b6 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">AGY+</h1></div><div data-agyplus-role="nav-items" class="flex flex-col gap-0.5"></div></div>`;
 
   const sash = document.createElement('div');
-  sash.className = 'bg-border flex-shrink-0 relative z-30 w-[1px] h-full';
+  sash.className = 'bg-border flex-shrink-0 relative z-30 h-full';
+  sash.style.width = '1px';
+  sash.style.flex = '0 0 1px';
 
   const rightPane = document.createElement('div');
-  rightPane.className = 'relative w-full h-full min-h-0 flex-grow flex flex-col';
+  rightPane.setAttribute('data-agyplus-role', 'modal-right-pane');
+  rightPane.className = 'relative h-full min-h-0 min-w-0 flex-1 flex flex-col';
+  rightPane.style.minWidth = '0';
+  rightPane.style.flex = '1 1 0%';
 
   const scrollWrap = document.createElement('div');
   scrollWrap.setAttribute('data-agyplus-role', 'body');
@@ -1211,6 +1225,17 @@ ctx.openModal = function openModal() {
     .animate-modalFadeIn { animation: modalFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
     .animate-modalScaleIn { animation: modalScaleIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
     [data-agyplus-ext="settings-modal"] { padding: 32px !important; font-size: 14px !important; }
+    [data-agyplus-ext="settings-modal"] [data-agyplus-role="modal-sidebar"] {
+      width: 200px !important;
+      min-width: 200px !important;
+      max-width: 200px !important;
+      flex: 0 0 200px !important;
+      overflow: hidden !important;
+    }
+    [data-agyplus-ext="settings-modal"] [data-agyplus-role="modal-right-pane"] {
+      flex: 1 1 0% !important;
+      min-width: 0 !important;
+    }
     [data-agyplus-ext="settings-modal"] .max-w-5xl { max-width: 1024px !important; }
     [data-agyplus-ext="settings-modal"] .max-w-2xl { max-width: 672px !important; }
     [data-agyplus-ext="settings-modal"] .rounded-2xl { border-radius: 16px !important; }
