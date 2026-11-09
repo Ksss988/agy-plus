@@ -1,3 +1,6 @@
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const http = require('http');
 const net = require('net');
 const crypto = require('crypto');
@@ -150,11 +153,39 @@ function executeCdpBatch(wsEndpoint, commandList, timeoutMs = 4000) {
   });
 }
 
-async function listInspectablePages(cdpPort) {
-  const endpoint = `http://127.0.0.1:${cdpPort}/json`;
-  const targets = await fetchJson(endpoint, 1500);
-  if (!Array.isArray(targets)) return [];
+function getDevToolsActivePortFiles() {
+  const home = os.homedir();
+  const candidates = [];
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    candidates.push(path.join(appData, 'Antigravity', 'DevToolsActivePort'));
+  } else if (process.platform === 'darwin') {
+    candidates.push(
+      path.join(home, 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort')
+    );
+  } else {
+    const xdg = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+    candidates.push(path.join(xdg, 'Antigravity', 'DevToolsActivePort'));
+  }
+  return candidates;
+}
 
+function readDevToolsActivePort() {
+  for (const file of getDevToolsActivePortFiles()) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const firstLine = fs.readFileSync(file, 'utf8').trim().split(/\r?\n/)[0];
+      const port = Number(firstLine);
+      if (Number.isInteger(port) && port > 0 && port <= 65535) {
+        return port;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function filterInspectablePages(targets) {
+  if (!Array.isArray(targets)) return [];
   return targets.filter((target) => {
     if (!target || !target.webSocketDebuggerUrl || target.type !== 'page') {
       return false;
@@ -167,8 +198,42 @@ async function listInspectablePages(cdpPort) {
   });
 }
 
+async function discoverInspectablePages(preferredPort = 9229) {
+  const dynamicPort = readDevToolsActivePort();
+  const portCandidates = [...new Set([dynamicPort, Number(preferredPort) || 9229].filter(Boolean))];
+
+  for (const port of portCandidates) {
+    try {
+      const targets = await fetchJson(`http://127.0.0.1:${port}/json`, 900);
+      if (Array.isArray(targets)) {
+        return {
+          connected: true,
+          activePort: port,
+          pages: filterInspectablePages(targets)
+        };
+      }
+    } catch {}
+  }
+
+  return {
+    connected: false,
+    activePort: null,
+    pages: []
+  };
+}
+
+async function listInspectablePages(cdpPort) {
+  const res = await discoverInspectablePages(cdpPort);
+  if (!res.connected) {
+    throw new Error(`No active CDP endpoint found (checked DevToolsActivePort and ${cdpPort})`);
+  }
+  return res.pages;
+}
+
 module.exports = {
   fetchJson,
   executeCdpBatch,
+  readDevToolsActivePort,
+  discoverInspectablePages,
   listInspectablePages
 };
