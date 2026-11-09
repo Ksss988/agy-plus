@@ -27,9 +27,6 @@ const DEFAULT_CONFIG = {
   minCodeFontSize: 11,
   maxCodeFontSize: 22,
   defaultCodeFontSize: 13,
-  uiScale: 100,
-  chatLineHeight: 'default',
-  codeFontFamily: 'default',
   customChatWidthEnabled: false,
   customChatWidthPx: 960,
   compactMode: false,
@@ -87,7 +84,6 @@ function normalizeConfig(raw = {}) {
     base.maxCodeFontSize,
     DEFAULT_CONFIG.codeFontSize
   );
-  base.uiScale = clampInt(base.uiScale, 75, 150, 100);
   base.customChatWidthPx = clampInt(base.customChatWidthPx, 680, 1600, 960);
   base.customChatWidthEnabled = Boolean(base.customChatWidthEnabled);
   base.compactMode = Boolean(base.compactMode);
@@ -95,12 +91,6 @@ function normalizeConfig(raw = {}) {
   base.collapseLongCodeBlocks = Boolean(base.collapseLongCodeBlocks);
   base.pastePlainTextFix = Boolean(base.pastePlainTextFix);
   base.thinScrollbars = base.thinScrollbars !== false;
-  if (!['compact', 'default', 'relaxed'].includes(base.chatLineHeight)) {
-    base.chatLineHeight = 'default';
-  }
-  if (!['default', 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Consolas'].includes(base.codeFontFamily)) {
-    base.codeFontFamily = 'default';
-  }
   base.language = normalizeLanguage(base.language);
   base.labs = normalizeLabs(raw.labs);
   base.updatedAt = Number(raw.updatedAt) || 0;

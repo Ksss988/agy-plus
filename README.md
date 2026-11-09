@@ -7,13 +7,14 @@ Lightweight CDP companion for Google Antigravity 2.0 desktop client. Runs over l
 ## Features
 
 - **1:1 Native `AGY+` Settings Modal (`Alt+P`)**
-  - Mounts a dedicated `AGY+` button next to the sidebar Settings entry (`[data-testid="settings-button"]`) and renders a standalone settings dialog matching the native Antigravity 2.0 modal (`settings-modal-backdrop`, `agy-dialog`, `bg-sidebar`, `agy-card`, and segmented toggle groups).
-- **Typography, Zoom & Reading Layout**
-  - Interface zoom (`75% – 150%`), independent UI/chat font size (`12px – 24px`), conversation line height (`Compact / Default / Relaxed`), code/terminal font size (`11px – 22px`), and monospace font family selector (`JetBrains Mono`, `Fira Code`, `Cascadia Code`, `Consolas`).
-  - Custom conversation max-width (`680px – 1600px`), compact message spacing, code block word wrap, long code block height cap (`360px`), sleek 5px scrollbars, and rich-text paste cleanup.
-- **Full Calibrated Chinese Localization (`简体中文` / `English`)**
-  - 4,290+ calibrated UI dictionary entries plus dynamic pattern matching, keyboard shortcut preservation, native context menu localization, and `WeakMap`-backed instant bilingual switching without modifying `app.asar`.
-- **Native Labs Unlocker**
+  - Mounts a dedicated `AGY+` button next to the sidebar Settings entry (`[data-testid="settings-button"]`) and renders a standalone settings dialog matching the native Antigravity 2.0 modal (`常规` / `外观` / `实验特性`).
+- **Typography & Reading Layout (`外观`)**
+  - Independent UI/chat font size (`12px – 24px`) and code/terminal font size (`11px – 22px`).
+  - Custom conversation max-width (`680px – 1600px`), compact layout spacing, code block word wrap, long code block height cap (`360px`), and sleek 5px scrollbars.
+- **General & Localization (`常规`)**
+  - 4,290+ calibrated UI dictionary entries plus dynamic pattern matching, keyboard shortcut preservation, native context menu localization, and `WeakMap`-backed instant bilingual switching (`简体中文` / `English`) without modifying `app.asar`.
+  - Rich-text paste cleanup and one-click reset.
+- **Native Labs Unlocker (`实验特性`)**
   - One-click toggles for built-in gated Antigravity 2.0 capabilities (`jetski.developer.customFlagOverrides` & provider preferences).
 - **Loopback HMR & Proxy Launcher**
   - Watches `src/injector/modules/*.js` and hot-reloads changes into the running client within 120ms.
