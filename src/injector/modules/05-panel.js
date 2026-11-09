@@ -181,21 +181,7 @@ function createResetIconBtn(tooltip, isVisible, onClick, roleAttr) {
   return btn;
 }
 
-function createSwitch(checked, onChange, defaultValue) {
-  const hasDefault = typeof defaultValue === 'boolean';
-  const wrap = document.createElement('div');
-  wrap.className = 'inline-flex items-center gap-2';
-
-  if (hasDefault) {
-    wrap.appendChild(
-      createResetIconBtn(
-        t('还原默认', 'Reset to default'),
-        checked !== defaultValue,
-        () => onChange(defaultValue)
-      )
-    );
-  }
-
+function createSwitch(checked, onChange) {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.setAttribute('role', 'switch');
@@ -215,8 +201,7 @@ function createSwitch(checked, onChange, defaultValue) {
     onChange(!checked);
   });
 
-  wrap.appendChild(btn);
-  return hasDefault ? wrap : btn;
+  return btn;
 }
 
 function createToggleGroup(options, currentVal, onSelect) {
@@ -455,9 +440,7 @@ function renderGeneralTab(container) {
   inputSec.card.appendChild(
     createRow(
       t('粘贴富文本自动转纯文本', 'Paste Rich Text as Plain Text'),
-      createSwitch(
-        ctx.state.pastePlainTextFix,
-        (next) => ctx.updateSetting({ pastePlainTextFix: next }, true),
+      createSwitch(ctx.state.pastePlainTextFix, (next) => ctx.updateSetting({ pastePlainTextFix: next }),
         false
       )
     )
@@ -525,9 +508,7 @@ function renderAppearanceTab(container) {
   layoutSec.card.appendChild(
     createRow(
       t('自定义对话宽度', 'Custom Conversation Width'),
-      createSwitch(
-        ctx.state.customChatWidthEnabled,
-        (next) => ctx.updateSetting({ customChatWidthEnabled: next }, true),
+      createSwitch(ctx.state.customChatWidthEnabled, (next) => ctx.updateSetting({ customChatWidthEnabled: next }),
         APPEARANCE_DEFAULTS.customChatWidthEnabled
       )
     )
@@ -558,9 +539,7 @@ function renderAppearanceTab(container) {
   layoutSec.card.appendChild(
     createRow(
       t('紧凑布局', 'Compact Layout'),
-      createSwitch(
-        ctx.state.compactMode,
-        (next) => ctx.updateSetting({ compactMode: next }, true),
+      createSwitch(ctx.state.compactMode, (next) => ctx.updateSetting({ compactMode: next }),
         APPEARANCE_DEFAULTS.compactMode
       )
     )
@@ -568,9 +547,7 @@ function renderAppearanceTab(container) {
   layoutSec.card.appendChild(
     createRow(
       t('代码块自动折行', 'Code Block Word Wrap'),
-      createSwitch(
-        ctx.state.codeBlockWordWrap,
-        (next) => ctx.updateSetting({ codeBlockWordWrap: next }, true),
+      createSwitch(ctx.state.codeBlockWordWrap, (next) => ctx.updateSetting({ codeBlockWordWrap: next }),
         APPEARANCE_DEFAULTS.codeBlockWordWrap
       )
     )
@@ -578,9 +555,7 @@ function renderAppearanceTab(container) {
   layoutSec.card.appendChild(
     createRow(
       t('长代码块限高滚动', 'Collapse Long Code Blocks'),
-      createSwitch(
-        ctx.state.collapseLongCodeBlocks,
-        (next) => ctx.updateSetting({ collapseLongCodeBlocks: next }, true),
+      createSwitch(ctx.state.collapseLongCodeBlocks, (next) => ctx.updateSetting({ collapseLongCodeBlocks: next }),
         APPEARANCE_DEFAULTS.collapseLongCodeBlocks
       )
     )
@@ -588,9 +563,7 @@ function renderAppearanceTab(container) {
   layoutSec.card.appendChild(
     createRow(
       t('极细滚动条', 'Thin Scrollbars'),
-      createSwitch(
-        ctx.state.thinScrollbars !== false,
-        (next) => ctx.updateSetting({ thinScrollbars: next }, true),
+      createSwitch(ctx.state.thinScrollbars !== false, (next) => ctx.updateSetting({ thinScrollbars: next }),
         APPEARANCE_DEFAULTS.thinScrollbars
       )
     )
