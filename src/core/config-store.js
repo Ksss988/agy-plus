@@ -19,7 +19,7 @@ const DEFAULT_LABS = {
 };
 
 const DEFAULT_CONFIG = {
-  fontSize: 15,
+  fontSize: 14,
   minFontSize: 12,
   maxFontSize: 24,
   defaultFontSize: 14,

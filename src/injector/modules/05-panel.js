@@ -1,6 +1,19 @@
 const ENTRY_BTN_ATTR = 'entry-btn';
 const MODAL_ATTR = 'settings-modal';
 
+const APPEARANCE_DEFAULTS = {
+  fontSize: 14,
+  codeFontSize: 13,
+  customChatWidthEnabled: false,
+  customChatWidthPx: 960,
+  compactMode: false,
+  codeBlockWordWrap: false,
+  collapseLongCodeBlocks: false,
+  thinScrollbars: true
+};
+
+const RESET_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>`;
+
 // Note: Do NOT add bg-transparent to GROUP_ITEM_CLS or nav items;
 // in Antigravity's CSS bundle, .bg-transparent overrides .data-[pressed]:bg-secondary and .bg-sidebar-secondary.
 const GROUP_WRAP_CLS =
@@ -8,9 +21,9 @@ const GROUP_WRAP_CLS =
 const GROUP_ITEM_CLS =
   'inline-flex items-center justify-center transition-colors text-secondary-foreground outline-none cursor-pointer border-none shrink-0 select-none h-full hover:text-foreground data-[pressed]:bg-secondary data-[pressed]:text-foreground disabled:opacity-50 disabled:pointer-events-none text-sm px-2 rounded-md gap-1.5 tabular-nums';
 
-let activeTab = window.__AGYPLUS_ACTIVE_TAB__ || 'general';
+let activeTab = window.__AGYPLUS_ACTIVE_TAB__ || 'appearance';
 if (!['general', 'appearance', 'labs'].includes(activeTab)) {
-  activeTab = 'general';
+  activeTab = 'appearance';
 }
 
 function isZh() {
@@ -19,6 +32,29 @@ function isZh() {
 
 function t(zh, en) {
   return isZh() ? zh : en;
+}
+
+function isAppearanceModified() {
+  const s = ctx.state;
+  return (
+    s.fontSize !== APPEARANCE_DEFAULTS.fontSize ||
+    s.codeFontSize !== APPEARANCE_DEFAULTS.codeFontSize ||
+    Boolean(s.customChatWidthEnabled) !== APPEARANCE_DEFAULTS.customChatWidthEnabled ||
+    (s.customChatWidthEnabled && s.customChatWidthPx !== APPEARANCE_DEFAULTS.customChatWidthPx) ||
+    Boolean(s.compactMode) !== APPEARANCE_DEFAULTS.compactMode ||
+    Boolean(s.codeBlockWordWrap) !== APPEARANCE_DEFAULTS.codeBlockWordWrap ||
+    Boolean(s.collapseLongCodeBlocks) !== APPEARANCE_DEFAULTS.collapseLongCodeBlocks ||
+    (s.thinScrollbars !== false) !== APPEARANCE_DEFAULTS.thinScrollbars
+  );
+}
+
+function syncAppearanceHeaderResetBtn() {
+  const btn = document.querySelector('[data-agyplus-role="appearance-reset-all"]');
+  if (!btn) return;
+  const dirty = isAppearanceModified();
+  btn.style.visibility = dirty ? 'visible' : 'hidden';
+  btn.style.opacity = dirty ? '1' : '0';
+  btn.style.pointerEvents = dirty ? 'auto' : 'none';
 }
 
 function createEntryButtonElement(referenceBtn) {
@@ -123,7 +159,43 @@ function createRow(label, controlEl, tooltipText) {
   return row;
 }
 
-function createSwitch(checked, onChange) {
+function createResetIconBtn(tooltip, isVisible, onClick, roleAttr) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  if (roleAttr) btn.setAttribute('data-agyplus-role', roleAttr);
+  btn.title = tooltip;
+  btn.setAttribute('aria-label', tooltip);
+  btn.className =
+    'inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer border-none bg-transparent transition-all outline-none shrink-0';
+  btn.style.width = '24px';
+  btn.style.height = '24px';
+  btn.style.visibility = isVisible ? 'visible' : 'hidden';
+  btn.style.opacity = isVisible ? '1' : '0';
+  btn.style.pointerEvents = isVisible ? 'auto' : 'none';
+  btn.innerHTML = RESET_ICON_SVG;
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onClick();
+  });
+  return btn;
+}
+
+function createSwitch(checked, onChange, defaultValue) {
+  const hasDefault = typeof defaultValue === 'boolean';
+  const wrap = document.createElement('div');
+  wrap.className = 'inline-flex items-center gap-2';
+
+  if (hasDefault) {
+    wrap.appendChild(
+      createResetIconBtn(
+        t('还原默认', 'Reset to default'),
+        checked !== defaultValue,
+        () => onChange(defaultValue)
+      )
+    );
+  }
+
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.setAttribute('role', 'switch');
@@ -142,7 +214,9 @@ function createSwitch(checked, onChange) {
     e.preventDefault();
     onChange(!checked);
   });
-  return btn;
+
+  wrap.appendChild(btn);
+  return hasDefault ? wrap : btn;
 }
 
 function createToggleGroup(options, currentVal, onSelect) {
@@ -168,9 +242,36 @@ function createToggleGroup(options, currentVal, onSelect) {
   return group;
 }
 
-function createTickSlider({ value, min, max, step = 1, unit = 'px', marks = [], onInput, onCommit }) {
+function createTickSlider({
+  value,
+  defaultValue,
+  min,
+  max,
+  step = 1,
+  unit = 'px',
+  marks = [],
+  onInput,
+  onCommit
+}) {
   const wrap = document.createElement('div');
-  wrap.className = 'flex items-center gap-3 select-none';
+  wrap.className = 'flex items-center gap-2.5 select-none';
+
+  const hasDefault = typeof defaultValue === 'number';
+  let resetBtn = null;
+  if (hasDefault) {
+    resetBtn = createResetIconBtn(
+      t(`还原默认 (${defaultValue}${unit})`, `Reset to default (${defaultValue}${unit})`),
+      value !== defaultValue,
+      () => {
+        input.value = String(defaultValue);
+        syncVisuals(defaultValue);
+        if (onInput) onInput(defaultValue);
+        if (onCommit) onCommit(defaultValue);
+        syncAppearanceHeaderResetBtn();
+      }
+    );
+    wrap.appendChild(resetBtn);
+  }
 
   const trackCol = document.createElement('div');
   trackCol.className = 'flex flex-col gap-1';
@@ -217,7 +318,7 @@ function createTickSlider({ value, min, max, step = 1, unit = 'px', marks = [], 
 
   const valBadge = document.createElement('span');
   valBadge.className = 'text-xs font-mono font-medium text-foreground text-right tabular-nums shrink-0';
-  valBadge.style.width = '44px';
+  valBadge.style.width = '42px';
 
   const labelRow = document.createElement('div');
   labelRow.className = 'relative text-[10px] font-mono text-muted-foreground';
@@ -232,7 +333,8 @@ function createTickSlider({ value, min, max, step = 1, unit = 'px', marks = [], 
     const mBtn = document.createElement('button');
     mBtn.type = 'button';
     mBtn.dataset.val = String(mVal);
-    mBtn.className = 'absolute top-0 border-none p-0 cursor-pointer transition-colors hover:text-foreground tabular-nums';
+    mBtn.className =
+      'absolute top-0 border-none p-0 cursor-pointer transition-colors hover:text-foreground tabular-nums';
     mBtn.style.left = `${pct}%`;
     mBtn.style.transform = 'translateX(-50%)';
     mBtn.style.background = 'transparent';
@@ -244,6 +346,7 @@ function createTickSlider({ value, min, max, step = 1, unit = 'px', marks = [], 
       syncVisuals(mVal);
       if (onInput) onInput(mVal);
       if (onCommit) onCommit(mVal);
+      syncAppearanceHeaderResetBtn();
     });
     labelRow.appendChild(mBtn);
     markBtns.push(mBtn);
@@ -253,6 +356,12 @@ function createTickSlider({ value, min, max, step = 1, unit = 'px', marks = [], 
     const pct = Math.max(0, Math.min(100, ((cur - min) / (max - min)) * 100));
     input.style.background = `linear-gradient(to right, var(--primary) ${pct}%, var(--secondary) ${pct}%)`;
     valBadge.textContent = `${cur}${unit}`;
+    if (resetBtn) {
+      const isDiff = cur !== defaultValue;
+      resetBtn.style.visibility = isDiff ? 'visible' : 'hidden';
+      resetBtn.style.opacity = isDiff ? '1' : '0';
+      resetBtn.style.pointerEvents = isDiff ? 'auto' : 'none';
+    }
     for (const d of tickDots) {
       const tv = Number(d.dataset.val);
       d.style.backgroundColor = tv <= cur ? 'rgba(255, 255, 255, 0.85)' : 'rgba(148, 163, 184, 0.45)';
@@ -270,12 +379,14 @@ function createTickSlider({ value, min, max, step = 1, unit = 'px', marks = [], 
     const next = Number(input.value);
     syncVisuals(next);
     if (onInput) onInput(next);
+    syncAppearanceHeaderResetBtn();
   });
 
   input.addEventListener('change', () => {
     const next = Number(input.value);
     syncVisuals(next);
     if (onCommit) onCommit(next);
+    syncAppearanceHeaderResetBtn();
   });
 
   sliderBox.appendChild(tickRow);
@@ -344,43 +455,30 @@ function renderGeneralTab(container) {
   inputSec.card.appendChild(
     createRow(
       t('粘贴富文本自动转纯文本', 'Paste Rich Text as Plain Text'),
-      createSwitch(ctx.state.pastePlainTextFix, (next) =>
-        ctx.updateSetting({ pastePlainTextFix: next }, true)
+      createSwitch(
+        ctx.state.pastePlainTextFix,
+        (next) => ctx.updateSetting({ pastePlainTextFix: next }, true),
+        false
       )
-    )
-  );
-
-  const resetSec = createSection(t('重置', 'Reset'));
-  resetSec.card.appendChild(
-    createRow(
-      t('恢复默认设置', 'Reset All Settings'),
-      createActionButton(t('重置', 'Reset'), () => {
-        ctx.updateSetting(
-          {
-            fontSize: 15,
-            codeFontSize: 13,
-            customChatWidthEnabled: false,
-            customChatWidthPx: 960,
-            compactMode: false,
-            codeBlockWordWrap: false,
-            collapseLongCodeBlocks: false,
-            pastePlainTextFix: false,
-            thinScrollbars: true
-          },
-          true
-        );
-      })
     )
   );
 
   sections.appendChild(langSec.sec);
   sections.appendChild(inputSec.sec);
-  sections.appendChild(resetSec.sec);
   container.appendChild(outer);
 }
 
 function renderAppearanceTab(container) {
-  const { outer, sections } = createPageShell(t('外观', 'Appearance'));
+  const headerResetBtn = createResetIconBtn(
+    t('还原默认外观设置', 'Reset appearance to defaults'),
+    isAppearanceModified(),
+    () => {
+      ctx.updateSetting({ ...APPEARANCE_DEFAULTS }, true);
+    },
+    'appearance-reset-all'
+  );
+
+  const { outer, sections } = createPageShell(t('外观', 'Appearance'), headerResetBtn);
 
   const fontSec = createSection(t('字号', 'Font Size'));
   fontSec.card.appendChild(
@@ -388,6 +486,7 @@ function renderAppearanceTab(container) {
       t('界面字号', 'UI Font Size'),
       createTickSlider({
         value: ctx.state.fontSize,
+        defaultValue: APPEARANCE_DEFAULTS.fontSize,
         min: ctx.state.minFontSize,
         max: ctx.state.maxFontSize,
         step: 1,
@@ -407,6 +506,7 @@ function renderAppearanceTab(container) {
       t('代码字号', 'Code Font Size'),
       createTickSlider({
         value: ctx.state.codeFontSize,
+        defaultValue: APPEARANCE_DEFAULTS.codeFontSize,
         min: ctx.state.minCodeFontSize,
         max: ctx.state.maxCodeFontSize,
         step: 1,
@@ -425,8 +525,10 @@ function renderAppearanceTab(container) {
   layoutSec.card.appendChild(
     createRow(
       t('自定义对话宽度', 'Custom Conversation Width'),
-      createSwitch(ctx.state.customChatWidthEnabled, (next) =>
-        ctx.updateSetting({ customChatWidthEnabled: next }, true)
+      createSwitch(
+        ctx.state.customChatWidthEnabled,
+        (next) => ctx.updateSetting({ customChatWidthEnabled: next }, true),
+        APPEARANCE_DEFAULTS.customChatWidthEnabled
       )
     )
   );
@@ -437,6 +539,7 @@ function renderAppearanceTab(container) {
         t('对话最大宽度', 'Max Conversation Width'),
         createTickSlider({
           value: ctx.state.customChatWidthPx,
+          defaultValue: APPEARANCE_DEFAULTS.customChatWidthPx,
           min: 680,
           max: 1600,
           step: 40,
@@ -455,30 +558,40 @@ function renderAppearanceTab(container) {
   layoutSec.card.appendChild(
     createRow(
       t('紧凑布局', 'Compact Layout'),
-      createSwitch(ctx.state.compactMode, (next) => ctx.updateSetting({ compactMode: next }, true))
+      createSwitch(
+        ctx.state.compactMode,
+        (next) => ctx.updateSetting({ compactMode: next }, true),
+        APPEARANCE_DEFAULTS.compactMode
+      )
     )
   );
   layoutSec.card.appendChild(
     createRow(
       t('代码块自动折行', 'Code Block Word Wrap'),
-      createSwitch(ctx.state.codeBlockWordWrap, (next) =>
-        ctx.updateSetting({ codeBlockWordWrap: next }, true)
+      createSwitch(
+        ctx.state.codeBlockWordWrap,
+        (next) => ctx.updateSetting({ codeBlockWordWrap: next }, true),
+        APPEARANCE_DEFAULTS.codeBlockWordWrap
       )
     )
   );
   layoutSec.card.appendChild(
     createRow(
       t('长代码块限高滚动', 'Collapse Long Code Blocks'),
-      createSwitch(ctx.state.collapseLongCodeBlocks, (next) =>
-        ctx.updateSetting({ collapseLongCodeBlocks: next }, true)
+      createSwitch(
+        ctx.state.collapseLongCodeBlocks,
+        (next) => ctx.updateSetting({ collapseLongCodeBlocks: next }, true),
+        APPEARANCE_DEFAULTS.collapseLongCodeBlocks
       )
     )
   );
   layoutSec.card.appendChild(
     createRow(
       t('极细滚动条', 'Thin Scrollbars'),
-      createSwitch(ctx.state.thinScrollbars !== false, (next) =>
-        ctx.updateSetting({ thinScrollbars: next }, true)
+      createSwitch(
+        ctx.state.thinScrollbars !== false,
+        (next) => ctx.updateSetting({ thinScrollbars: next }, true),
+        APPEARANCE_DEFAULTS.thinScrollbars
       )
     )
   );
@@ -516,7 +629,11 @@ function renderLabsTab(container) {
     labsSec.card.appendChild(
       createRow(
         isZh() ? item.zhTitle : item.enTitle,
-        createSwitch(enabled, (next) => ctx.toggleLabFeature(item.id, next)),
+        createSwitch(
+          enabled,
+          (next) => ctx.toggleLabFeature(item.id, next),
+          Boolean(ctx.DEFAULT_LABS[item.id])
+        ),
         isZh() ? item.zhTip : item.enTip
       )
     );
@@ -635,6 +752,7 @@ ctx.openModal = function openModal() {
   dialog.appendChild(splitWrap);
   modal.appendChild(dialog);
 
+  // Isolate AGY+ modal from root rem scaling so dragging UI font size never shifts the slider under the cursor
   const animStyle = document.createElement('style');
   animStyle.textContent = `
     @keyframes modalFadeIn {
@@ -647,6 +765,44 @@ ctx.openModal = function openModal() {
     }
     .animate-modalFadeIn { animation: modalFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
     .animate-modalScaleIn { animation: modalScaleIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+    [data-agyplus-ext="settings-modal"] { padding: 32px !important; font-size: 14px !important; }
+    [data-agyplus-ext="settings-modal"] .max-w-5xl { max-width: 1024px !important; }
+    [data-agyplus-ext="settings-modal"] .max-w-2xl { max-width: 672px !important; }
+    [data-agyplus-ext="settings-modal"] .rounded-2xl { border-radius: 16px !important; }
+    [data-agyplus-ext="settings-modal"] .rounded-xl { border-radius: 12px !important; }
+    [data-agyplus-ext="settings-modal"] .rounded-lg { border-radius: 8px !important; }
+    [data-agyplus-ext="settings-modal"] .rounded-md { border-radius: 6px !important; }
+    [data-agyplus-ext="settings-modal"] .p-6 { padding: 24px !important; }
+    [data-agyplus-ext="settings-modal"] .py-3 { padding-top: 12px !important; padding-bottom: 12px !important; }
+    [data-agyplus-ext="settings-modal"] .px-4 { padding-left: 16px !important; padding-right: 16px !important; }
+    [data-agyplus-ext="settings-modal"] .px-3 { padding-left: 12px !important; padding-right: 12px !important; }
+    [data-agyplus-ext="settings-modal"] .px-2 { padding-left: 8px !important; padding-right: 8px !important; }
+    [data-agyplus-ext="settings-modal"] .py-2\\.5 { padding-top: 10px !important; padding-bottom: 10px !important; }
+    [data-agyplus-ext="settings-modal"] .py-1 { padding-top: 4px !important; padding-bottom: 4px !important; }
+    [data-agyplus-ext="settings-modal"] .p-0\\.5 { padding: 2px !important; }
+    [data-agyplus-ext="settings-modal"] .mx-2 { margin-left: 8px !important; margin-right: 8px !important; }
+    [data-agyplus-ext="settings-modal"] .gap-4 { gap: 16px !important; }
+    [data-agyplus-ext="settings-modal"] .gap-2\\.5 { gap: 10px !important; }
+    [data-agyplus-ext="settings-modal"] .gap-2 { gap: 8px !important; }
+    [data-agyplus-ext="settings-modal"] .gap-1\\.5 { gap: 6px !important; }
+    [data-agyplus-ext="settings-modal"] .gap-1 { gap: 4px !important; }
+    [data-agyplus-ext="settings-modal"] .gap-0\\.5 { gap: 2px !important; }
+    [data-agyplus-ext="settings-modal"] .space-y-6 > :not([hidden]) ~ :not([hidden]) { margin-top: 24px !important; }
+    [data-agyplus-ext="settings-modal"] .space-y-2 > :not([hidden]) ~ :not([hidden]) { margin-top: 8px !important; }
+    [data-agyplus-ext="settings-modal"] .h-8 { height: 32px !important; }
+    [data-agyplus-ext="settings-modal"] .h-7 { height: 28px !important; }
+    [data-agyplus-ext="settings-modal"] .w-7 { width: 28px !important; }
+    [data-agyplus-ext="settings-modal"] .h-6 { height: 24px !important; }
+    [data-agyplus-ext="settings-modal"] .w-11 { width: 44px !important; }
+    [data-agyplus-ext="settings-modal"] .h-5 { height: 20px !important; }
+    [data-agyplus-ext="settings-modal"] .h-4 { height: 16px !important; }
+    [data-agyplus-ext="settings-modal"] .w-4 { width: 16px !important; }
+    [data-agyplus-ext="settings-modal"] .top-4 { top: 16px !important; }
+    [data-agyplus-ext="settings-modal"] .right-4 { right: 16px !important; }
+    [data-agyplus-ext="settings-modal"] .text-xl { font-size: 20px !important; line-height: 28px !important; }
+    [data-agyplus-ext="settings-modal"] .text-sm { font-size: 14px !important; line-height: 20px !important; }
+    [data-agyplus-ext="settings-modal"] .text-xs { font-size: 12px !important; line-height: 16px !important; }
+    [data-agyplus-ext="settings-modal"] .text-\\[10px\\] { font-size: 10px !important; line-height: 14px !important; }
     .agyplus-range-slider {
       -webkit-appearance: none;
       appearance: none;
