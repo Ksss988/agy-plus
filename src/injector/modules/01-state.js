@@ -40,6 +40,11 @@ if (window.__AGYPLUS_PASTE__) {
   delete window.__AGYPLUS_PASTE__;
 }
 
+if (window.__AGYPLUS_MODAL_RESIZE__) {
+  window.removeEventListener('resize', window.__AGYPLUS_MODAL_RESIZE__);
+  delete window.__AGYPLUS_MODAL_RESIZE__;
+}
+
 const wasModalOpen = Boolean(document.querySelector('[data-agyplus-ext="settings-modal"]'));
 ctx.wasModalOpen = wasModalOpen;
 
@@ -406,12 +411,24 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
       `  background-image: linear-gradient(135deg, rgba(49, 134, 255, 0.15) 0%, rgba(139, 92, 246, 0.11) 55%, rgba(244, 114, 182, 0.07) 100%) !important;`,
       `  box-shadow: 0 4px 16px -4px rgba(49, 134, 255, 0.14) !important;`,
       `}`,
+      `html[data-agyplus-colorful="vibrant"] .settings-modal-container,`,
       `html[data-agyplus-colorful="vibrant"] [data-agyplus-ext="settings-modal"] [role="dialog"] {`,
-      `  background-image: radial-gradient(ellipse at 100% 0%, rgba(49, 134, 255, 0.12) 0%, rgba(139, 92, 246, 0.08) 38%, transparent 70%) !important;`,
-      `  border-color: rgba(99, 102, 241, 0.3) !important;`,
+      `  background-image: radial-gradient(ellipse at 18% 0%, rgba(49, 134, 255, 0.15) 0%, transparent 56%), radial-gradient(ellipse at 92% 14%, rgba(168, 85, 247, 0.13) 0%, transparent 54%), radial-gradient(ellipse at 50% 100%, rgba(0, 185, 92, 0.09) 0%, transparent 58%) !important;`,
+      `  border-color: rgba(99, 102, 241, 0.34) !important;`,
       `}`,
+      `html[data-agyplus-colorful="vibrant"] .settings-modal-container > div > .bg-background {`,
+      `  background-image: radial-gradient(ellipse at 18% 0%, rgba(49, 134, 255, 0.15) 0%, transparent 56%), radial-gradient(ellipse at 92% 14%, rgba(168, 85, 247, 0.13) 0%, transparent 54%), radial-gradient(ellipse at 50% 100%, rgba(0, 185, 92, 0.09) 0%, transparent 58%) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="vibrant"] .settings-modal-container [data-testid="settings-sidebar"],`,
+      `html[data-agyplus-colorful="vibrant"] .settings-modal-container .bg-sidebar,`,
       `html[data-agyplus-colorful="vibrant"] [data-agyplus-ext="settings-modal"] .bg-sidebar {`,
-      `  background-image: linear-gradient(175deg, rgba(49, 134, 255, 0.13) 0%, rgba(139, 92, 246, 0.09) 60%, rgba(244, 114, 182, 0.06) 100%) !important;`,
+      `  background-image: linear-gradient(168deg, rgba(49, 134, 255, 0.16) 0%, rgba(139, 92, 246, 0.12) 44%, rgba(252, 65, 61, 0.07) 78%, rgba(0, 185, 92, 0.09) 100%) !important;`,
+      `  border-right: 1px solid rgba(99, 102, 241, 0.24) !important;`,
+      `}`,
+      `html[data-agyplus-colorful="vibrant"] .settings-modal-container [data-testid^="settings-nav-item-"].bg-sidebar-secondary,`,
+      `html[data-agyplus-colorful="vibrant"] [data-agyplus-ext="settings-modal"] [data-agyplus-role="nav-items"] button.bg-sidebar-secondary {`,
+      `  background: linear-gradient(90deg, rgba(49, 134, 255, 0.24) 0%, rgba(139, 92, 246, 0.14) 100%) !important;`,
+      `  box-shadow: inset 2.5px 0 0 #3186ff !important;`,
       `}`,
       `html[data-agyplus-colorful="vibrant"] .agy-card {`,
       `  background-image: linear-gradient(135deg, rgba(49, 134, 255, 0.06) 0%, rgba(139, 92, 246, 0.04) 100%) !important;`,

@@ -826,10 +826,13 @@ function createTickSlider({
 
 function createPageShell(titleText, rightAction) {
   const outer = document.createElement('div');
-  outer.className = 'p-6 flex flex-col gap-4 w-full max-w-2xl mx-auto';
+  outer.className = 'p-5 flex flex-col gap-3.5 w-full';
 
   const headerRow = document.createElement('div');
-  headerRow.className = 'flex items-center justify-between gap-2';
+  headerRow.setAttribute('data-agyplus-role', 'page-header');
+  headerRow.className = 'flex items-center justify-between gap-2 select-none';
+  headerRow.style.paddingRight = '36px';
+  headerRow.style.cursor = 'grab';
 
   const h2 = document.createElement('h2');
   h2.className = 'text-xl m-0 font-medium truncate flex-1 text-foreground';
@@ -1143,48 +1146,83 @@ ctx.refreshModalControls = function refreshModalControls() {
   }
 };
 
+const COMPACT_MODAL_W = 712;
+const COMPACT_MODAL_H = 468;
+const COMPACT_SIDEBAR_W = 200;
+
+function syncFloatingDialogPosition(dialog) {
+  if (!dialog) return;
+  const vw = Math.max(380, window.innerWidth || 1024);
+  const vh = Math.max(320, window.innerHeight || 768);
+  const w = Math.min(COMPACT_MODAL_W, vw - 24);
+  const h = Math.min(COMPACT_MODAL_H, vh - 24);
+  dialog.style.width = `${w}px`;
+  dialog.style.height = `${h}px`;
+
+  const pos = window.__AGYPLUS_MODAL_POS__ || { dx: 0, dy: 0 };
+  const baseLeft = Math.round((vw - w) / 2);
+  const baseTop = Math.round((vh - h) / 2);
+  const clampedLeft = Math.max(8, Math.min(vw - w - 8, baseLeft + (Number(pos.dx) || 0)));
+  const clampedTop = Math.max(8, Math.min(vh - h - 8, baseTop + (Number(pos.dy) || 0)));
+  pos.dx = clampedLeft - baseLeft;
+  pos.dy = clampedTop - baseTop;
+  window.__AGYPLUS_MODAL_POS__ = pos;
+
+  dialog.style.left = `${clampedLeft}px`;
+  dialog.style.top = `${clampedTop}px`;
+}
+
 ctx.openModal = function openModal() {
   let modal = document.querySelector(`[data-agyplus-ext="${MODAL_ATTR}"]`);
   if (modal) {
     ctx.refreshModalControls();
+    syncFloatingDialogPosition(modal.querySelector('[role="dialog"]'));
     return;
   }
 
+  // Non-dimming pass-through container so users can freely observe and scroll the main UI behind AGY+
   modal = document.createElement('div');
   modal.setAttribute('data-agyplus-ext', MODAL_ATTR);
   modal.setAttribute('translate', 'no');
-  modal.className =
-    'fixed inset-0 z-[5000] flex items-center justify-center settings-modal-backdrop p-8 animate-modalFadeIn bg-black/30';
+  modal.className = 'fixed inset-0 pointer-events-none';
   modal.style.webkitAppRegion = 'no-drag';
-  modal.style.zIndex = '5000';
+  modal.style.zIndex = '5050';
+  modal.style.background = 'transparent';
 
   const dialog = document.createElement('div');
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-label', 'AGY+ Settings');
   dialog.className =
-    'agy-dialog bg-background text-foreground w-full h-full overflow-hidden flex flex-col relative settings-modal-container outline-none max-w-5xl max-h-[80vh] rounded-2xl shadow-2xl border border-border animate-modalScaleIn opacity-100';
-  dialog.style.maxWidth = '1024px';
-  dialog.style.maxHeight = '80vh';
+    'agy-dialog bg-background text-foreground overflow-hidden flex flex-col fixed outline-none rounded-2xl border border-border animate-modalScaleIn opacity-100 pointer-events-auto';
+  dialog.style.boxShadow =
+    '0 22px 54px -10px rgba(0, 0, 0, 0.58), 0 8px 20px -6px rgba(0, 0, 0, 0.34), 0 0 0 1px rgba(148, 163, 184, 0.14)';
+
+  const dragBar = document.createElement('div');
+  dragBar.setAttribute('data-agyplus-role', 'drag-bar');
+  dragBar.style.cssText =
+    'position:absolute;top:0;left:0;right:44px;height:14px;z-index:25;cursor:grab;display:flex;align-items:center;justify-content:center;';
+  dragBar.innerHTML = '<span data-agyplus-role="drag-pill"></span>';
 
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', t('关闭', 'Close'));
   closeBtn.className =
-    'agy-button agy-button-icon-lg inline-flex items-center font-medium transition-colors select-none outline-none cursor-pointer justify-center disabled:opacity-50 bg-transparent text-muted-foreground hover:text-foreground hover:bg-secondary focus-visible:text-foreground focus-visible:bg-secondary h-7 w-7 shrink-0 flex items-center justify-center rounded-lg absolute z-30 no-focus-ring top-4 right-4';
-  closeBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 -960 960 960" fill="currentColor"><path d="M480-437.85L277.08-234.92q-8.31,8.31-20.88,8.5t-21.27-8.5T226.23-256t8.69-21.08L437.85-480L234.92-682.92q-8.31-8.31-8.5-20.88t8.5-21.27T256-733.77t21.08,8.69L480-522.15L682.92-725.08q8.31,8.31 20.88-8.5t21.27,8.5T733.77-704t-8.69,21.08L522.15-480L725.08-277.08q8.31,8.31 8.5,20.88t-8.5,21.27T704-226.23t-21.08-8.69L480-437.85Z"></path></svg>`;
+    'agy-button agy-button-icon-lg inline-flex items-center font-medium transition-colors select-none outline-none cursor-pointer justify-center disabled:opacity-50 bg-transparent text-muted-foreground hover:text-foreground hover:bg-secondary focus-visible:text-foreground focus-visible:bg-secondary h-7 w-7 shrink-0 flex items-center justify-center rounded-lg absolute z-30 no-focus-ring top-3.5 right-3.5';
+  closeBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 -960 960 960" fill="currentColor"><path d="M480-437.85L277.08-234.92q-8.31,8.31-20.88,8.5t-21.27-8.5T226.23-256t8.69-21.08L437.85-480L234.92-682.92q-8.31-8.31-8.5-20.88t8.5-21.27T256-733.77t21.08,8.69L480-522.15L682.92-725.08q8.31,8.31 20.88-8.5t21.27,8.5T733.77-704t-8.69,21.08L522.15-480L725.08-277.08q8.31,8.31 8.5,20.88t-8.5,21.27T704-226.23t-21.08-8.69L480-437.85Z"></path></svg>`;
   closeBtn.addEventListener('click', () => ctx.closeModal());
 
   const splitWrap = document.createElement('div');
   splitWrap.className = 'flex-1 overflow-hidden min-h-0 flex w-full h-full relative';
 
-  // Match native Settings Modal split pane (UT sizingStrategy: { size: 200, for: "first" })
+  // Fixed-width navigation sidebar (never shifts with label length)
   const sidebar = document.createElement('div');
   sidebar.setAttribute('data-agyplus-role', 'modal-sidebar');
   sidebar.className = 'h-full shrink-0 flex flex-col bg-sidebar select-none overflow-hidden';
-  sidebar.style.width = '200px';
-  sidebar.style.minWidth = '200px';
-  sidebar.style.maxWidth = '200px';
-  sidebar.style.flex = '0 0 200px';
+  sidebar.style.width = `${COMPACT_SIDEBAR_W}px`;
+  sidebar.style.minWidth = `${COMPACT_SIDEBAR_W}px`;
+  sidebar.style.maxWidth = `${COMPACT_SIDEBAR_W}px`;
+  sidebar.style.flex = `0 0 ${COMPACT_SIDEBAR_W}px`;
+  sidebar.style.cursor = 'grab';
   sidebar.innerHTML = `<div class="flex-1 flex flex-col gap-1.5 py-3 overflow-y-auto"><div class="px-4 py-1 flex items-center gap-2">${getAgyPlusLogoSvg(18)}<h1 class="m-0 text-sm font-semibold select-none" style="background:linear-gradient(90deg,#38bdf8 0%,#818cf8 50%,#f472b6 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">AGY+</h1></div><div data-agyplus-role="nav-items" class="flex flex-col gap-0.5"></div></div>`;
 
   const sash = document.createElement('div');
@@ -1207,58 +1245,134 @@ ctx.openModal = function openModal() {
   splitWrap.appendChild(sash);
   splitWrap.appendChild(rightPane);
 
+  dialog.appendChild(dragBar);
   dialog.appendChild(closeBtn);
   dialog.appendChild(splitWrap);
   modal.appendChild(dialog);
 
+  // Dragging support via top drag bar, sidebar background/header, or right page title header
+  let dragSession = null;
+  const canStartDrag = (target) => {
+    if (!target || typeof target.closest !== 'function') return false;
+    if (
+      target.closest(
+        'button, input, a, select, textarea, [role="button"], [role="switch"], [role="group"]'
+      )
+    ) {
+      return false;
+    }
+    return Boolean(
+      target.closest(
+        '[data-agyplus-role="drag-bar"], [data-agyplus-role="modal-sidebar"], [data-agyplus-role="page-header"]'
+      )
+    );
+  };
+
+  dialog.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !canStartDrag(e.target)) return;
+    e.preventDefault();
+    const pos = window.__AGYPLUS_MODAL_POS__ || { dx: 0, dy: 0 };
+    dragSession = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origDx: Number(pos.dx) || 0,
+      origDy: Number(pos.dy) || 0
+    };
+    dialog.setAttribute('data-dragging', 'true');
+    try {
+      dialog.setPointerCapture(e.pointerId);
+    } catch {}
+  });
+
+  dialog.addEventListener('pointermove', (e) => {
+    if (!dragSession || e.pointerId !== dragSession.pointerId) return;
+    window.__AGYPLUS_MODAL_POS__ = {
+      dx: dragSession.origDx + (e.clientX - dragSession.startX),
+      dy: dragSession.origDy + (e.clientY - dragSession.startY)
+    };
+    syncFloatingDialogPosition(dialog);
+  });
+
+  const endDrag = (e) => {
+    if (!dragSession || (e && e.pointerId !== undefined && e.pointerId !== dragSession.pointerId)) {
+      return;
+    }
+    const pid = dragSession.pointerId;
+    dragSession = null;
+    dialog.removeAttribute('data-dragging');
+    try {
+      dialog.releasePointerCapture(pid);
+    } catch {}
+  };
+  dialog.addEventListener('pointerup', endDrag);
+  dialog.addEventListener('pointercancel', endDrag);
+
+  dialog.addEventListener('dblclick', (e) => {
+    if (!canStartDrag(e.target)) return;
+    window.__AGYPLUS_MODAL_POS__ = { dx: 0, dy: 0 };
+    syncFloatingDialogPosition(dialog);
+  });
+
   // Isolate AGY+ modal from root rem scaling so dragging UI font size never shifts the slider under the cursor
   const animStyle = document.createElement('style');
   animStyle.textContent = `
-    @keyframes modalFadeIn {
-      from { opacity: 0; background-color: transparent; }
-      to { opacity: 1; background-color: var(--bg-overlay-subtle, rgba(0, 0, 0, 0.3)); }
-    }
     @keyframes modalScaleIn {
-      from { opacity: 0; transform: scale(0.95); }
+      from { opacity: 0; transform: scale(0.96); }
       to { opacity: 1; transform: scale(1); }
     }
-    .animate-modalFadeIn { animation: modalFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-    .animate-modalScaleIn { animation: modalScaleIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-    [data-agyplus-ext="settings-modal"] { padding: 32px !important; font-size: 14px !important; }
+    .animate-modalScaleIn { animation: modalScaleIn 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+    [data-agyplus-ext="settings-modal"] { font-size: 14px !important; }
+    [data-agyplus-ext="settings-modal"] [role="dialog"][data-dragging="true"],
+    [data-agyplus-ext="settings-modal"] [role="dialog"][data-dragging="true"] * {
+      cursor: grabbing !important;
+      user-select: none !important;
+    }
+    [data-agyplus-ext="settings-modal"] [data-agyplus-role="drag-pill"] {
+      width: 32px;
+      height: 3.5px;
+      border-radius: 9999px;
+      background: currentColor;
+      opacity: 0.2;
+      transition: opacity 140ms ease, width 140ms ease;
+    }
+    [data-agyplus-ext="settings-modal"] [data-agyplus-role="drag-bar"]:hover [data-agyplus-role="drag-pill"] {
+      opacity: 0.48;
+      width: 40px;
+    }
     [data-agyplus-ext="settings-modal"] [data-agyplus-role="modal-sidebar"] {
-      width: 200px !important;
-      min-width: 200px !important;
-      max-width: 200px !important;
-      flex: 0 0 200px !important;
+      width: ${COMPACT_SIDEBAR_W}px !important;
+      min-width: ${COMPACT_SIDEBAR_W}px !important;
+      max-width: ${COMPACT_SIDEBAR_W}px !important;
+      flex: 0 0 ${COMPACT_SIDEBAR_W}px !important;
       overflow: hidden !important;
     }
     [data-agyplus-ext="settings-modal"] [data-agyplus-role="modal-right-pane"] {
       flex: 1 1 0% !important;
       min-width: 0 !important;
     }
-    [data-agyplus-ext="settings-modal"] .max-w-5xl { max-width: 1024px !important; }
-    [data-agyplus-ext="settings-modal"] .max-w-2xl { max-width: 672px !important; }
     [data-agyplus-ext="settings-modal"] .rounded-2xl { border-radius: 16px !important; }
     [data-agyplus-ext="settings-modal"] .rounded-xl { border-radius: 12px !important; }
     [data-agyplus-ext="settings-modal"] .rounded-lg { border-radius: 8px !important; }
     [data-agyplus-ext="settings-modal"] .rounded-md { border-radius: 6px !important; }
-    [data-agyplus-ext="settings-modal"] .p-6 { padding: 24px !important; }
+    [data-agyplus-ext="settings-modal"] .p-5 { padding: 20px !important; }
     [data-agyplus-ext="settings-modal"] .py-3 { padding-top: 12px !important; padding-bottom: 12px !important; }
     [data-agyplus-ext="settings-modal"] .px-4 { padding-left: 16px !important; padding-right: 16px !important; }
     [data-agyplus-ext="settings-modal"] .px-3 { padding-left: 12px !important; padding-right: 12px !important; }
     [data-agyplus-ext="settings-modal"] .px-2 { padding-left: 8px !important; padding-right: 8px !important; }
-    [data-agyplus-ext="settings-modal"] .py-2\\.5 { padding-top: 10px !important; padding-bottom: 10px !important; }
+    [data-agyplus-ext="settings-modal"] .py-2\\.5 { padding-top: 9px !important; padding-bottom: 9px !important; }
     [data-agyplus-ext="settings-modal"] .py-1 { padding-top: 4px !important; padding-bottom: 4px !important; }
     [data-agyplus-ext="settings-modal"] .p-0\\.5 { padding: 2px !important; }
     [data-agyplus-ext="settings-modal"] .mx-2 { margin-left: 8px !important; margin-right: 8px !important; }
     [data-agyplus-ext="settings-modal"] .gap-4 { gap: 16px !important; }
+    [data-agyplus-ext="settings-modal"] .gap-3\\.5 { gap: 14px !important; }
     [data-agyplus-ext="settings-modal"] .gap-2\\.5 { gap: 10px !important; }
     [data-agyplus-ext="settings-modal"] .gap-2 { gap: 8px !important; }
     [data-agyplus-ext="settings-modal"] .gap-1\\.5 { gap: 6px !important; }
     [data-agyplus-ext="settings-modal"] .gap-1 { gap: 4px !important; }
     [data-agyplus-ext="settings-modal"] .gap-0\\.5 { gap: 2px !important; }
-    [data-agyplus-ext="settings-modal"] .space-y-6 > :not([hidden]) ~ :not([hidden]) { margin-top: 24px !important; }
-    [data-agyplus-ext="settings-modal"] .space-y-2 > :not([hidden]) ~ :not([hidden]) { margin-top: 8px !important; }
+    [data-agyplus-ext="settings-modal"] .space-y-6 > :not([hidden]) ~ :not([hidden]) { margin-top: 18px !important; }
+    [data-agyplus-ext="settings-modal"] .space-y-2 > :not([hidden]) ~ :not([hidden]) { margin-top: 7px !important; }
     [data-agyplus-ext="settings-modal"] .h-8 { height: 32px !important; }
     [data-agyplus-ext="settings-modal"] .h-7 { height: 28px !important; }
     [data-agyplus-ext="settings-modal"] .w-7 { width: 28px !important; }
@@ -1267,9 +1381,9 @@ ctx.openModal = function openModal() {
     [data-agyplus-ext="settings-modal"] .h-5 { height: 20px !important; }
     [data-agyplus-ext="settings-modal"] .h-4 { height: 16px !important; }
     [data-agyplus-ext="settings-modal"] .w-4 { width: 16px !important; }
-    [data-agyplus-ext="settings-modal"] .top-4 { top: 16px !important; }
-    [data-agyplus-ext="settings-modal"] .right-4 { right: 16px !important; }
-    [data-agyplus-ext="settings-modal"] .text-xl { font-size: 20px !important; line-height: 28px !important; }
+    [data-agyplus-ext="settings-modal"] .top-3\\.5 { top: 14px !important; }
+    [data-agyplus-ext="settings-modal"] .right-3\\.5 { right: 14px !important; }
+    [data-agyplus-ext="settings-modal"] .text-xl { font-size: 18px !important; line-height: 26px !important; }
     [data-agyplus-ext="settings-modal"] .text-sm { font-size: 14px !important; line-height: 20px !important; }
     [data-agyplus-ext="settings-modal"] .text-xs { font-size: 12px !important; line-height: 16px !important; }
     [data-agyplus-ext="settings-modal"] .text-\\[10px\\] { font-size: 10px !important; line-height: 14px !important; }
@@ -1298,17 +1412,25 @@ ctx.openModal = function openModal() {
   `;
   modal.appendChild(animStyle);
 
-  modal.addEventListener('click', (e) => {
-    if (e.target === modal) ctx.closeModal();
-  });
-
   document.body.appendChild(modal);
+  syncFloatingDialogPosition(dialog);
+
+  if (window.__AGYPLUS_MODAL_RESIZE__) {
+    window.removeEventListener('resize', window.__AGYPLUS_MODAL_RESIZE__);
+  }
+  window.__AGYPLUS_MODAL_RESIZE__ = () => syncFloatingDialogPosition(dialog);
+  window.addEventListener('resize', window.__AGYPLUS_MODAL_RESIZE__);
+
   ctx.refreshModalControls();
 };
 
 ctx.closeModal = function closeModal() {
   if (typeof ctx.closeAccountPopover === 'function') {
     ctx.closeAccountPopover();
+  }
+  if (window.__AGYPLUS_MODAL_RESIZE__) {
+    window.removeEventListener('resize', window.__AGYPLUS_MODAL_RESIZE__);
+    delete window.__AGYPLUS_MODAL_RESIZE__;
   }
   const modal = document.querySelector(`[data-agyplus-ext="${MODAL_ATTR}"]`);
   if (modal) modal.remove();
