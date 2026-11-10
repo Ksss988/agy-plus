@@ -1200,6 +1200,34 @@ function renderEfficiencyTab(container) {
     )
   );
 
+  autoSec.card.appendChild(
+    createRow(
+      t('安全权限自动放行', 'Safe Permission Auto-Approve'),
+      createSwitch(
+        Boolean(ctx.state.autoAcceptSafe),
+        (next) => ctx.updateSetting({ autoAcceptSafe: next })
+      ),
+      t(
+        '自动确认安全的命令与工具授权请求；内置高危红线护栏（rm -rf、reset --hard、push -f、DROP TABLE、UAC 提权等将始终拦截并高亮提醒）',
+        'Auto-approve safe tool & command requests while strictly blocking high-risk destructive commands with a guardrail banner'
+      )
+    )
+  );
+
+  autoSec.card.appendChild(
+    createRow(
+      t('异常中断自动重试', 'Auto-Retry on Transient Error'),
+      createSwitch(
+        Boolean(ctx.state.autoRetryInterrupted),
+        (next) => ctx.updateSetting({ autoRetryInterrupted: next })
+      ),
+      t(
+        '当对话因临时网络波动或容量限流中断时，自动倒计时触发重试（单轮最多自动重试 3 次，认证过期除外）',
+        'Automatically retry when an agent turn stops due to a transient error (up to 3 retries per turn)'
+      )
+    )
+  );
+
   const toolsSec = createSection(t('会话与配额辅助', 'Conversation & Quota'));
   toolsSec.card.appendChild(
     createRow(
@@ -1225,6 +1253,34 @@ function renderEfficiencyTab(container) {
       t(
         '在会话视图右上角悬浮提供一键滚至顶部、滚至底部、复制全文 Markdown 与下载 .md 文件按钮',
         'Floating quick actions at top-right of conversation: scroll top/bottom, copy Markdown, and export .md'
+      )
+    )
+  );
+
+  toolsSec.card.appendChild(
+    createRow(
+      t('上下文与 Token 遥测胶囊', 'Context & Token Telemetry Pill'),
+      createSwitch(
+        ctx.state.telemetryPillEnabled !== false,
+        (next) => ctx.updateSetting({ telemetryPillEnabled: next })
+      ),
+      t(
+        '在输入框底栏展示当前会话上下文 Token 占用与对话轮次，点击可查看缓存命中率、生成速率 (tok/s) 并一键插入 /compact 压缩上下文',
+        'Show live context window usage and turn count in composer; click for cache hit rate, tok/s speed, and one-click /compact'
+      )
+    )
+  );
+
+  toolsSec.card.appendChild(
+    createRow(
+      t('输入框快捷指令模板库', 'Quick Prompt Snippets'),
+      createSwitch(
+        ctx.state.promptSnippetsEnabled !== false,
+        (next) => ctx.updateSetting({ promptSnippetsEnabled: next })
+      ),
+      t(
+        '在提示词优化按钮旁提供 ⚡ 快捷模板按钮（快捷键 Alt+S），内置 6 项高频工程模板并支持一键收藏自定义草稿',
+        'Provide a ⚡ quick snippets button (shortcut Alt+S) next to prompt optimizer with built-in templates and custom draft saving'
       )
     )
   );

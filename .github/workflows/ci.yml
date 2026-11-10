@@ -8,10 +8,19 @@ on:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm test
+      - name: Verify syntax and assembled runtime payload
+        run: npm test
+      - name: Verify cross-platform user config fallback
+        env:
+          AGYPLUS_USER_CONFIG: '1'
+        run: node -e "const cs = require('./src/core/config-store'); const cfg = cs.readConfig(); if (!cfg || !cfg.labs) process.exit(1); console.log('Config OK on', process.platform, cs.SETTINGS_PATH);"

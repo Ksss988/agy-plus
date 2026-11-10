@@ -36,6 +36,10 @@ ctx.boot = function boot() {
     ctx.startEfficiencyLoop();
   }
 
+  if (typeof ctx.startTelemetryAndAutopilotLoop === 'function') {
+    ctx.startTelemetryAndAutopilotLoop();
+  }
+
   if (ctx.wasModalOpen && typeof ctx.openModal === 'function') {
     ctx.openModal();
   }
@@ -61,6 +65,14 @@ ctx.boot = function boot() {
 
     if (typeof ctx.syncAllComposerQuotaPills === 'function') {
       ctx.syncAllComposerQuotaPills();
+    }
+
+    if (typeof ctx.syncComposerTelemetryPill === 'function') {
+      ctx.syncComposerTelemetryPill();
+    }
+
+    if (typeof ctx.syncPromptSnippetsButtons === 'function') {
+      ctx.syncPromptSnippetsButtons();
     }
 
     if (typeof ctx.handleDomMutations === 'function') {
@@ -103,6 +115,19 @@ ctx.boot = function boot() {
         return;
       }
     }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyS') {
+      if (ctx.state.promptSnippetsEnabled !== false && typeof ctx.openSnippetsPopover === 'function') {
+        const btn = document.querySelector('[data-agyplus-ext="prompt-snippets-btn"]');
+        const card = btn ? btn.closest('.surface-composer-card') : document.querySelector('.surface-composer-card');
+        if (card) {
+          e.preventDefault();
+          e.stopPropagation();
+          ctx.openSnippetsPopover(btn, card);
+          return;
+        }
+        return;
+      }
+    }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && window.electronNative) {
       if (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') {
         if (typeof window.electronNative.zoomIn === 'function') {
@@ -132,6 +157,8 @@ ctx.boot = function boot() {
     if (e.key === 'Escape') {
       if (typeof ctx.closeQuotaPopover === 'function') ctx.closeQuotaPopover();
       if (typeof ctx.closeConvoOutlinePopover === 'function') ctx.closeConvoOutlinePopover();
+      if (typeof ctx.closeTelemetryPopover === 'function') ctx.closeTelemetryPopover();
+      if (typeof ctx.closeSnippetsPopover === 'function') ctx.closeSnippetsPopover();
       if (typeof ctx.closeModal === 'function') ctx.closeModal();
     }
   };

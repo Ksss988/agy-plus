@@ -62,6 +62,11 @@ if (window.__AGYPLUS_QUOTA_TIMER__) {
   delete window.__AGYPLUS_QUOTA_TIMER__;
 }
 
+if (window.__AGYPLUS_TELEMETRY_TIMER__) {
+  clearInterval(window.__AGYPLUS_TELEMETRY_TIMER__);
+  delete window.__AGYPLUS_TELEMETRY_TIMER__;
+}
+
 if (Array.isArray(window.__AGYPLUS_OPT_CLEANUPS__)) {
   for (const fn of window.__AGYPLUS_OPT_CLEANUPS__) {
     try {
@@ -137,6 +142,10 @@ function hydrateState() {
     draftQueueEnabled: true,
     taskCompleteNotify: true,
     convoQuickToolsEnabled: true,
+    telemetryPillEnabled: true,
+    promptSnippetsEnabled: true,
+    autoAcceptSafe: false,
+    autoRetryInterrupted: false,
     thinScrollbars: true,
     language: 'zh-CN',
     bridgePort: 47835,
@@ -185,6 +194,10 @@ function hydrateState() {
   merged.draftQueueEnabled = merged.draftQueueEnabled !== false;
   merged.taskCompleteNotify = merged.taskCompleteNotify !== false;
   merged.convoQuickToolsEnabled = merged.convoQuickToolsEnabled !== false;
+  merged.telemetryPillEnabled = merged.telemetryPillEnabled !== false;
+  merged.promptSnippetsEnabled = merged.promptSnippetsEnabled !== false;
+  merged.autoAcceptSafe = Boolean(merged.autoAcceptSafe);
+  merged.autoRetryInterrupted = Boolean(merged.autoRetryInterrupted);
   merged.thinScrollbars = merged.thinScrollbars !== false;
   merged.language = merged.language === 'en-US' ? 'en-US' : 'zh-CN';
   try {
@@ -224,6 +237,10 @@ ctx.persistState = function persistState(patch = {}, notifyBridge = true) {
   ctx.state.draftQueueEnabled = ctx.state.draftQueueEnabled !== false;
   ctx.state.taskCompleteNotify = ctx.state.taskCompleteNotify !== false;
   ctx.state.convoQuickToolsEnabled = ctx.state.convoQuickToolsEnabled !== false;
+  ctx.state.telemetryPillEnabled = ctx.state.telemetryPillEnabled !== false;
+  ctx.state.promptSnippetsEnabled = ctx.state.promptSnippetsEnabled !== false;
+  ctx.state.autoAcceptSafe = Boolean(ctx.state.autoAcceptSafe);
+  ctx.state.autoRetryInterrupted = Boolean(ctx.state.autoRetryInterrupted);
   ctx.state.promptOptimizerProvider =
     ctx.state.promptOptimizerProvider === 'custom' ? 'custom' : 'native';
   ctx.state.language = ctx.state.language === 'en-US' ? 'en-US' : 'zh-CN';
@@ -815,6 +832,15 @@ ctx.updateSetting = function updateSetting(patch, notifyBridge = true) {
   }
   if (typeof ctx.syncConvoQuickTools === 'function') {
     ctx.syncConvoQuickTools();
+  }
+  if (typeof ctx.syncComposerTelemetryPill === 'function') {
+    ctx.syncComposerTelemetryPill();
+  }
+  if (typeof ctx.syncPromptSnippetsButtons === 'function') {
+    ctx.syncPromptSnippetsButtons();
+  }
+  if (typeof ctx.syncSafeAutoApproveAndRetry === 'function') {
+    ctx.syncSafeAutoApproveAndRetry();
   }
   if (typeof ctx.refreshModalControls === 'function') {
     ctx.refreshModalControls();

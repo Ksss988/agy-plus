@@ -83,6 +83,8 @@ const DEFAULT_CONFIG = {
   draftQueueEnabled: true,
   taskCompleteNotify: true,
   convoQuickToolsEnabled: true,
+  telemetryPillEnabled: true,
+  promptSnippetsEnabled: true,
   thinScrollbars: true,
   language: 'zh-CN',
   labs: { ...DEFAULT_LABS },
@@ -174,6 +176,10 @@ function normalizeConfig(raw = {}) {
   base.draftQueueEnabled = base.draftQueueEnabled !== false;
   base.taskCompleteNotify = base.taskCompleteNotify !== false;
   base.convoQuickToolsEnabled = base.convoQuickToolsEnabled !== false;
+  base.telemetryPillEnabled = base.telemetryPillEnabled !== false;
+  base.promptSnippetsEnabled = base.promptSnippetsEnabled !== false;
+  base.autoAcceptSafe = Boolean(base.autoAcceptSafe);
+  base.autoRetryInterrupted = Boolean(base.autoRetryInterrupted);
   base.thinScrollbars = base.thinScrollbars !== false;
   base.language = normalizeLanguage(base.language);
   base.labs = normalizeLabs(raw.labs);

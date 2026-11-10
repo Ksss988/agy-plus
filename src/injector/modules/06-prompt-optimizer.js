@@ -1057,3 +1057,56 @@ ctx.triggerActivePromptOptimizer = function triggerActivePromptOptimizer() {
   ctx.runPromptOptimizationForCard(card);
   return true;
 };
+
+ctx.extractActiveComposerText = function extractActiveComposerText(cardEl) {
+  const card = cardEl || document.querySelector('.surface-composer-card');
+  if (!card) return '';
+  const ed = card.querySelector('[data-lexical-editor="true"]');
+  if (!ed) return '';
+  return extractStructuredComposerDraft(ed, card).promptDraftText;
+};
+
+ctx.insertPromptIntoActiveComposer = function insertPromptIntoActiveComposer(
+  textToInsert,
+  options = {}
+) {
+  const card = options.cardEl || document.querySelector('.surface-composer-card');
+  if (!card) return false;
+  const ed = card.querySelector('[data-lexical-editor="true"]');
+  if (!ed) return false;
+  const existing = extractStructuredComposerDraft(ed, card);
+  let nextText = String(textToInsert || '').trim();
+  const commandChips = [...existing.commandChips];
+  let rawLeadingSlash = existing.rawLeadingSlash;
+
+  if (options.slashCommand) {
+    const cmdName = String(options.slashCommand).replace(/^\//, '');
+    const chipJson = resolveRawSlashToChipJson(card, cmdName);
+    if (chipJson) {
+      if (!commandChips.some((c) => c.label.toLowerCase() === `/${cmdName.toLowerCase()}`)) {
+        commandChips.unshift({
+          kind: 'command',
+          label: `/${cmdName}`,
+          json: chipJson
+        });
+      }
+    } else {
+      rawLeadingSlash = `/${cmdName}`;
+    }
+  }
+
+  if (options.append && existing.promptDraftText) {
+    nextText = nextText ? `${existing.promptDraftText}\n${nextText}` : existing.promptDraftText;
+  } else if (!nextText && existing.promptDraftText) {
+    nextText = existing.promptDraftText;
+  }
+
+  writeStructuredComposerContent(ed, {
+    text: nextText,
+    commandChips,
+    contextChips: existing.contextChips,
+    rawLeadingSlash
+  });
+
+  return true;
+};
