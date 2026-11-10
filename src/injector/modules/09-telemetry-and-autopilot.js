@@ -392,7 +392,7 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
 };
 
 ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
-  if (ctx.state.telemetryPillEnabled === false || (ctx.state.labs && ctx.state.labs.contextUsage === false)) {
+  if (ctx.state.telemetryPillEnabled === false) {
     document
       .querySelectorAll(`[data-agyplus-ext="${TELEMETRY_PILL_ATTR}"]`)
       .forEach((el) => el.remove());

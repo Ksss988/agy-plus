@@ -5,7 +5,6 @@ const SVG_DEFS_ID = 'agyplus-svg-defs';
 const LEGACY_ROW_ID = 'agyplus-font-size-setting-row';
 
 const DEFAULT_LABS = {
-  contextUsage: true,
   conversationForking: true,
   selectionQuoting: true,
   chapterNavigator: true,
@@ -195,12 +194,8 @@ function hydrateState() {
   merged.taskCompleteNotify = merged.taskCompleteNotify !== false;
   merged.convoQuickToolsEnabled = merged.convoQuickToolsEnabled !== false;
   merged.telemetryPillEnabled = merged.telemetryPillEnabled !== false;
-  if (!merged.contextRingUnifiedV1) {
-    merged.contextRingUnifiedV1 = true;
-    merged.labs.contextUsage = merged.telemetryPillEnabled;
-  } else if (merged.labs && typeof merged.labs.contextUsage === 'boolean') {
-    merged.telemetryPillEnabled = merged.labs.contextUsage;
-  }
+  if (merged.labs) delete merged.labs.contextUsage;
+  delete merged.contextRingUnifiedV1;
   merged.promptSnippetsEnabled = merged.promptSnippetsEnabled !== false;
   merged.autoAcceptSafe = Boolean(merged.autoAcceptSafe);
   merged.autoRetryInterrupted = Boolean(merged.autoRetryInterrupted);
@@ -223,12 +218,6 @@ window.__AGYPLUS_REVISION__ = ctx.state.revision || '0.2.0';
 ctx.persistState = function persistState(patch = {}, notifyBridge = true) {
   if (patch.labs && typeof patch.labs === 'object') {
     ctx.state.labs = { ...ctx.state.labs, ...patch.labs };
-    if ('contextUsage' in patch.labs) {
-      ctx.state.telemetryPillEnabled = Boolean(patch.labs.contextUsage);
-    }
-  }
-  if ('telemetryPillEnabled' in patch) {
-    ctx.state.labs = { ...(ctx.state.labs || {}), contextUsage: Boolean(patch.telemetryPillEnabled) };
   }
   const rest = { ...patch };
   delete rest.labs;
@@ -864,9 +853,6 @@ ctx.updateSetting = function updateSetting(patch, notifyBridge = true) {
   }
   if (typeof ctx.syncConvoQuickTools === 'function') {
     ctx.syncConvoQuickTools();
-  }
-  if (patch && ('telemetryPillEnabled' in patch || 'labs' in patch) && typeof ctx.applyLabs === 'function') {
-    ctx.applyLabs(ctx.state.labs);
   }
   if (typeof ctx.syncComposerTelemetryPill === 'function') {
     ctx.syncComposerTelemetryPill();

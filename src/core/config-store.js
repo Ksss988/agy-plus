@@ -44,7 +44,6 @@ function resolveStoragePaths() {
 const { configDir: CONFIG_DIR, settingsPath: SETTINGS_PATH } = resolveStoragePaths();
 
 const DEFAULT_LABS = {
-  contextUsage: true,
   conversationForking: true,
   selectionQuoting: true,
   chapterNavigator: true,

@@ -2,15 +2,6 @@ const FLAG_STORAGE_KEY = 'jetski.developer.customFlagOverrides';
 
 const LAB_FEATURES = [
   {
-    id: 'contextUsage',
-    flags: ['enable-context-usage-indicator'],
-    prefKey: 'contextUsageIndicatorEnabled',
-    zhTitle: 'Context 与配额圆环',
-    enTitle: 'Context & Quota Ring',
-    zhTip: '在输入框底栏显示 Context 占用百分比圆环与 Token 遥测浮层 (enable-context-usage-indicator)',
-    enTip: 'Show context window usage ring and token telemetry popover in composer footer (enable-context-usage-indicator)'
-  },
-  {
     id: 'conversationForking',
     flags: [
       'enable-conversation-forking',
