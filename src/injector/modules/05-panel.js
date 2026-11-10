@@ -1334,7 +1334,7 @@ ctx.refreshModalControls = function refreshModalControls() {
 };
 
 const COMPACT_MODAL_W = 712;
-const COMPACT_MODAL_H = 468;
+const COMPACT_MODAL_H = 702;
 const COMPACT_SIDEBAR_W = 200;
 
 function syncFloatingDialogPosition(dialog) {
@@ -1635,3 +1635,8 @@ ctx.toggleModal = function toggleModal() {
 window.__AGYPLUS_OPEN_MODAL__ = ctx.openModal;
 window.__AGYPLUS_CLOSE_MODAL__ = ctx.closeModal;
 window.__AGYPLUS_TOGGLE_MODAL__ = ctx.toggleModal;
+
+const existingDialog = document.querySelector(`[data-agyplus-ext="${MODAL_ATTR}"] [role="dialog"]`);
+if (existingDialog) {
+  syncFloatingDialogPosition(existingDialog);
+}
