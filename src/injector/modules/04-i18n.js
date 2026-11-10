@@ -674,6 +674,8 @@ ctx.setLanguage = function setLanguage(nextLang, notifyBridge = true) {
   if (typeof ctx.refreshEntryButton === 'function') ctx.refreshEntryButton();
   if (typeof ctx.refreshPromptOptimizerLabels === 'function') ctx.refreshPromptOptimizerLabels();
   if (typeof ctx.syncAllComposerQuotaPills === 'function') ctx.syncAllComposerQuotaPills();
+  if (typeof ctx.syncDraftQueueUi === 'function') ctx.syncDraftQueueUi();
+  if (typeof ctx.syncConvoQuickTools === 'function') ctx.syncConvoQuickTools();
   if (typeof ctx.refreshModalControls === 'function') ctx.refreshModalControls();
 };
 

@@ -32,6 +32,10 @@ ctx.boot = function boot() {
     ctx.startQuotaMonitorLoop();
   }
 
+  if (typeof ctx.startEfficiencyLoop === 'function') {
+    ctx.startEfficiencyLoop();
+  }
+
   if (ctx.wasModalOpen && typeof ctx.openModal === 'function') {
     ctx.openModal();
   }
@@ -81,6 +85,15 @@ ctx.boot = function boot() {
         ctx.toggleModal();
       }
       return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyQ') {
+      if (ctx.state.draftQueueEnabled !== false && typeof ctx.enqueueCurrentComposerDraft === 'function') {
+        if (ctx.enqueueCurrentComposerDraft()) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+      }
     }
     if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyO') {
       if (ctx.state.promptOptimizerEnabled !== false && typeof ctx.triggerActivePromptOptimizer === 'function') {

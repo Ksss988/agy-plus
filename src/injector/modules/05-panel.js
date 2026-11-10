@@ -34,7 +34,7 @@ const GROUP_ITEM_CLS =
   'inline-flex items-center justify-center transition-colors text-secondary-foreground outline-none cursor-pointer border-none shrink-0 select-none h-full hover:text-foreground data-[pressed]:bg-secondary data-[pressed]:text-foreground disabled:opacity-50 disabled:pointer-events-none text-xs px-2 rounded-md gap-1.5 tabular-nums';
 
 let activeTab = window.__AGYPLUS_ACTIVE_TAB__ || 'appearance';
-if (!['general', 'appearance', 'labs'].includes(activeTab)) {
+if (!['general', 'appearance', 'efficiency', 'labs'].includes(activeTab)) {
   activeTab = 'appearance';
 }
 
@@ -986,20 +986,6 @@ function renderGeneralTab(container) {
 
   inputSec.card.appendChild(
     createRow(
-      t('显示实时模型配额胶囊', 'Show Live Model Quota Pill'),
-      createSwitch(
-        ctx.state.quotaMonitorEnabled !== false,
-        (next) => ctx.updateSetting({ quotaMonitorEnabled: next })
-      ),
-      t(
-        '在输入框模型选择器旁显示当前配额池剩余百分比，点击可查看 5 小时与周度双池进度及重置倒计时',
-        'Display remaining quota percentage next to the model selector; click to view 5h & weekly pools and reset countdowns'
-      )
-    )
-  );
-
-  inputSec.card.appendChild(
-    createRow(
       t('粘贴富文本自动转纯文本', 'Paste Rich Text as Plain Text'),
       createSwitch(ctx.state.pastePlainTextFix, (next) => ctx.updateSetting({ pastePlainTextFix: next }),
         false
@@ -1168,6 +1154,86 @@ function renderAppearanceTab(container) {
   container.appendChild(outer);
 }
 
+function renderEfficiencyTab(container) {
+  const { outer, sections } = createPageShell(t('效率', 'Efficiency'));
+
+  const autoSec = createSection(t('自动化与提醒', 'Automation & Alerts'));
+
+  const chimeControlWrap = document.createElement('div');
+  chimeControlWrap.className = 'flex items-center gap-2';
+  chimeControlWrap.appendChild(
+    createActionButton(t('试听', 'Test'), () => {
+      if (typeof ctx.playCompletionChime === 'function') {
+        ctx.playCompletionChime();
+      }
+    })
+  );
+  chimeControlWrap.appendChild(
+    createSwitch(
+      ctx.state.taskCompleteNotify !== false,
+      (next) => ctx.updateSetting({ taskCompleteNotify: next })
+    )
+  );
+
+  autoSec.card.appendChild(
+    createRow(
+      t('长任务完成提示音与通知', 'Task Completion Chime & Alert'),
+      chimeControlWrap,
+      t(
+        '当持续运行超过 6 秒的 Agent 任务执行完毕时播放柔和提示音，若窗口处于后台则同步发送系统桌面通知',
+        'Play a soft harmonic chime when a task (>6s) finishes, plus a desktop notification when window is unfocused'
+      )
+    )
+  );
+
+  autoSec.card.appendChild(
+    createRow(
+      t('输入框待发指令队列', 'Composer Draft Queue'),
+      createSwitch(
+        ctx.state.draftQueueEnabled !== false,
+        (next) => ctx.updateSetting({ draftQueueEnabled: next })
+      ),
+      t(
+        'Agent 运行期间输入新草稿会出现「+ 暂存」按钮（快捷键 Alt+Q），支持多条排队并在当前回合结束后自动依次发送',
+        'Queue follow-up prompts while Agent is busy (shortcut Alt+Q) and auto-send sequentially when idle'
+      )
+    )
+  );
+
+  const toolsSec = createSection(t('会话与配额辅助', 'Conversation & Quota'));
+  toolsSec.card.appendChild(
+    createRow(
+      t('实时模型配额监控胶囊', 'Live Model Quota Pill'),
+      createSwitch(
+        ctx.state.quotaMonitorEnabled !== false,
+        (next) => ctx.updateSetting({ quotaMonitorEnabled: next })
+      ),
+      t(
+        '在输入框模型选择器旁实时显示配额百分比，点击查看 Gemini 与 Claude/GPT 双池 5h/周度进度与重置倒计时',
+        'Show remaining quota pill next to model selector; click for 5h & weekly pool bars and reset countdowns'
+      )
+    )
+  );
+
+  toolsSec.card.appendChild(
+    createRow(
+      t('对话右上角快捷工具条', 'Conversation Quick Toolbar'),
+      createSwitch(
+        ctx.state.convoQuickToolsEnabled !== false,
+        (next) => ctx.updateSetting({ convoQuickToolsEnabled: next })
+      ),
+      t(
+        '在会话视图右上角悬浮提供一键滚至顶部、滚至底部、复制全文 Markdown 与下载 .md 文件按钮',
+        'Floating quick actions at top-right of conversation: scroll top/bottom, copy Markdown, and export .md'
+      )
+    )
+  );
+
+  sections.appendChild(autoSec.sec);
+  sections.appendChild(toolsSec.sec);
+  container.appendChild(outer);
+}
+
 function renderLabsTab(container) {
   const actionWrap = document.createElement('div');
   actionWrap.className = 'flex items-center gap-1.5';
@@ -1222,6 +1288,7 @@ ctx.refreshModalControls = function refreshModalControls() {
   const tabs = [
     { id: 'general', label: t('常规', 'General') },
     { id: 'appearance', label: t('外观', 'Appearance') },
+    { id: 'efficiency', label: t('效率', 'Efficiency') },
     { id: 'labs', label: t('实验特性', 'Labs') }
   ];
 
@@ -1259,6 +1326,8 @@ ctx.refreshModalControls = function refreshModalControls() {
     renderGeneralTab(bodyCol);
   } else if (activeTab === 'appearance') {
     renderAppearanceTab(bodyCol);
+  } else if (activeTab === 'efficiency') {
+    renderEfficiencyTab(bodyCol);
   } else {
     renderLabsTab(bodyCol);
   }

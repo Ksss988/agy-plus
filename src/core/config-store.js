@@ -42,6 +42,9 @@ const DEFAULT_CONFIG = {
   promptOptimizerApiKey: '',
   promptOptimizerModel: 'gpt-4o-mini',
   quotaMonitorEnabled: true,
+  draftQueueEnabled: true,
+  taskCompleteNotify: true,
+  convoQuickToolsEnabled: true,
   thinScrollbars: true,
   language: 'zh-CN',
   labs: { ...DEFAULT_LABS },
@@ -130,6 +133,9 @@ function normalizeConfig(raw = {}) {
   base.promptOptimizerModel =
     String(base.promptOptimizerModel ?? '').trim() || DEFAULT_CONFIG.promptOptimizerModel;
   base.quotaMonitorEnabled = base.quotaMonitorEnabled !== false;
+  base.draftQueueEnabled = base.draftQueueEnabled !== false;
+  base.taskCompleteNotify = base.taskCompleteNotify !== false;
+  base.convoQuickToolsEnabled = base.convoQuickToolsEnabled !== false;
   base.thinScrollbars = base.thinScrollbars !== false;
   base.language = normalizeLanguage(base.language);
   base.labs = normalizeLabs(raw.labs);

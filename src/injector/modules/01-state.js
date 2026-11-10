@@ -52,6 +52,11 @@ if (window.__AGYPLUS_OPT_ABORT__) {
   delete window.__AGYPLUS_OPT_ABORT__;
 }
 
+if (window.__AGYPLUS_EFFICIENCY_TIMER__) {
+  clearInterval(window.__AGYPLUS_EFFICIENCY_TIMER__);
+  delete window.__AGYPLUS_EFFICIENCY_TIMER__;
+}
+
 if (window.__AGYPLUS_QUOTA_TIMER__) {
   clearInterval(window.__AGYPLUS_QUOTA_TIMER__);
   delete window.__AGYPLUS_QUOTA_TIMER__;
@@ -129,6 +134,9 @@ function hydrateState() {
     promptOptimizerApiKey: '',
     promptOptimizerModel: 'gpt-4o-mini',
     quotaMonitorEnabled: true,
+    draftQueueEnabled: true,
+    taskCompleteNotify: true,
+    convoQuickToolsEnabled: true,
     thinScrollbars: true,
     language: 'zh-CN',
     bridgePort: 47835,
@@ -174,6 +182,9 @@ function hydrateState() {
   merged.promptOptimizerApiKey = String(merged.promptOptimizerApiKey ?? '').trim();
   merged.promptOptimizerModel = String(merged.promptOptimizerModel ?? '').trim() || 'gpt-4o-mini';
   merged.quotaMonitorEnabled = merged.quotaMonitorEnabled !== false;
+  merged.draftQueueEnabled = merged.draftQueueEnabled !== false;
+  merged.taskCompleteNotify = merged.taskCompleteNotify !== false;
+  merged.convoQuickToolsEnabled = merged.convoQuickToolsEnabled !== false;
   merged.thinScrollbars = merged.thinScrollbars !== false;
   merged.language = merged.language === 'en-US' ? 'en-US' : 'zh-CN';
   try {
@@ -210,6 +221,9 @@ ctx.persistState = function persistState(patch = {}, notifyBridge = true) {
   ctx.state.colorfulMode = ctx.state.colorMode !== 'off';
   ctx.state.promptOptimizerEnabled = ctx.state.promptOptimizerEnabled !== false;
   ctx.state.quotaMonitorEnabled = ctx.state.quotaMonitorEnabled !== false;
+  ctx.state.draftQueueEnabled = ctx.state.draftQueueEnabled !== false;
+  ctx.state.taskCompleteNotify = ctx.state.taskCompleteNotify !== false;
+  ctx.state.convoQuickToolsEnabled = ctx.state.convoQuickToolsEnabled !== false;
   ctx.state.promptOptimizerProvider =
     ctx.state.promptOptimizerProvider === 'custom' ? 'custom' : 'native';
   ctx.state.language = ctx.state.language === 'en-US' ? 'en-US' : 'zh-CN';
@@ -795,6 +809,12 @@ ctx.updateSetting = function updateSetting(patch, notifyBridge = true) {
   }
   if (typeof ctx.syncAllComposerQuotaPills === 'function') {
     ctx.syncAllComposerQuotaPills();
+  }
+  if (typeof ctx.syncDraftQueueUi === 'function') {
+    ctx.syncDraftQueueUi();
+  }
+  if (typeof ctx.syncConvoQuickTools === 'function') {
+    ctx.syncConvoQuickTools();
   }
   if (typeof ctx.refreshModalControls === 'function') {
     ctx.refreshModalControls();
