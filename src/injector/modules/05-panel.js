@@ -1259,7 +1259,7 @@ function renderEfficiencyTab(container) {
 
   toolsSec.card.appendChild(
     createRow(
-      t('上下文与 Token 遥测胶囊', 'Context & Token Telemetry Pill'),
+      t('Context 圆环与 Token 遥测', 'Context Ring & Token Telemetry'),
       createSwitch(
         ctx.state.telemetryPillEnabled !== false,
         (next) => ctx.updateSetting({ telemetryPillEnabled: next })

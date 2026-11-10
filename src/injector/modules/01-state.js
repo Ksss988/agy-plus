@@ -195,6 +195,12 @@ function hydrateState() {
   merged.taskCompleteNotify = merged.taskCompleteNotify !== false;
   merged.convoQuickToolsEnabled = merged.convoQuickToolsEnabled !== false;
   merged.telemetryPillEnabled = merged.telemetryPillEnabled !== false;
+  if (!merged.contextRingUnifiedV1) {
+    merged.contextRingUnifiedV1 = true;
+    merged.labs.contextUsage = merged.telemetryPillEnabled;
+  } else if (merged.labs && typeof merged.labs.contextUsage === 'boolean') {
+    merged.telemetryPillEnabled = merged.labs.contextUsage;
+  }
   merged.promptSnippetsEnabled = merged.promptSnippetsEnabled !== false;
   merged.autoAcceptSafe = Boolean(merged.autoAcceptSafe);
   merged.autoRetryInterrupted = Boolean(merged.autoRetryInterrupted);
@@ -217,6 +223,12 @@ window.__AGYPLUS_REVISION__ = ctx.state.revision || '0.2.0';
 ctx.persistState = function persistState(patch = {}, notifyBridge = true) {
   if (patch.labs && typeof patch.labs === 'object') {
     ctx.state.labs = { ...ctx.state.labs, ...patch.labs };
+    if ('contextUsage' in patch.labs) {
+      ctx.state.telemetryPillEnabled = Boolean(patch.labs.contextUsage);
+    }
+  }
+  if ('telemetryPillEnabled' in patch) {
+    ctx.state.labs = { ...(ctx.state.labs || {}), contextUsage: Boolean(patch.telemetryPillEnabled) };
   }
   const rest = { ...patch };
   delete rest.labs;
@@ -291,20 +303,18 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
   );
 
   rules.push(
-    `@container input-footer (max-width: 680px) {`,
-    `  [data-agyplus-ext="composer-telemetry-pill"] [data-agyplus-part="ctx-prefix"] { display: none !important; }`,
-    `  [data-agyplus-ext="composer-quota-pill"], [data-agyplus-ext="composer-telemetry-pill"] { padding-left: 5px !important; padding-right: 5px !important; }`,
-    `}`,
-    `@container input-footer (max-width: 580px) {`,
+    `@container input-footer (max-width: 640px) {`,
     `  [data-agyplus-ext="composer-telemetry-pill"] [data-agyplus-part="turn-sep"],`,
     `  [data-agyplus-ext="composer-telemetry-pill"] [data-agyplus-part="turn-val"] { display: none !important; }`,
     `}`,
-    `@container input-footer (max-width: 470px) {`,
+    `@container input-footer (max-width: 580px) {`,
     `  [data-agyplus-ext="composer-telemetry-pill"] { display: none !important; }`,
     `}`,
-    `@container input-footer (max-width: 380px) {`,
-    `  [data-agyplus-ext="composer-quota-pill"] [data-agyplus-part="quota-val"],`,
-    `  [data-agyplus-ext="prompt-snippets-btn"] { display: none !important; }`,
+    `@container input-footer (max-width: 520px) {`,
+    `  [data-agyplus-ext="composer-quota-pill"] { display: none !important; }`,
+    `}`,
+    `@container input-footer (max-width: 460px) {`,
+    `  [data-testid="permissions-selector-trigger"] { display: none !important; }`,
     `}`
   );
 
@@ -854,6 +864,9 @@ ctx.updateSetting = function updateSetting(patch, notifyBridge = true) {
   }
   if (typeof ctx.syncConvoQuickTools === 'function') {
     ctx.syncConvoQuickTools();
+  }
+  if (patch && ('telemetryPillEnabled' in patch || 'labs' in patch) && typeof ctx.applyLabs === 'function') {
+    ctx.applyLabs(ctx.state.labs);
   }
   if (typeof ctx.syncComposerTelemetryPill === 'function') {
     ctx.syncComposerTelemetryPill();

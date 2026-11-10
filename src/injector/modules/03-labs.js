@@ -7,8 +7,8 @@ const LAB_FEATURES = [
     prefKey: 'contextUsageIndicatorEnabled',
     zhTitle: 'Context 与配额圆环',
     enTitle: 'Context & Quota Ring',
-    zhTip: '在发送按钮旁显示原生 Context 占用百分比圆环与模型配额浮层 (enable-context-usage-indicator)',
-    enTip: 'Show native context window usage ring and model quota popover next to send button (enable-context-usage-indicator)'
+    zhTip: '在输入框底栏显示 Context 占用百分比圆环与 Token 遥测浮层 (enable-context-usage-indicator)',
+    enTip: 'Show context window usage ring and token telemetry popover in composer footer (enable-context-usage-indicator)'
   },
   {
     id: 'conversationForking',
@@ -94,28 +94,31 @@ const LAB_FEATURES = [
 ];
 
 function findSettingsProviderState() {
-  const candidates = [
-    document.querySelector('[data-testid="settings-button"]'),
-    document.querySelector('[aria-label="Message input"]'),
-    document.body && document.body.firstElementChild
-  ].filter(Boolean);
-
-  for (const el of candidates) {
-    const fiberKey = Object.keys(el).find(
-      (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
+  const rootEl = document.querySelector('#root, #app') || (document.body && document.body.firstElementChild);
+  if (rootEl) {
+    const rk = Object.keys(rootEl).find(
+      (k) => k.startsWith('__reactContainer') || k.startsWith('__reactFiber') || k.startsWith('__reactInternalInstance')
     );
-    let cur = fiberKey ? el[fiberKey] : null;
-    while (cur) {
-      const val = cur.memoizedProps && cur.memoizedProps.value;
-      if (val && typeof val.getState === 'function') {
-        try {
-          const st = val.getState();
-          if (st && typeof st.setPrefValue === 'function') {
-            return st;
-          }
-        } catch {}
+    if (rk && rootEl[rk]) {
+      const queue = [rootEl[rk]];
+      const visited = new Set();
+      let steps = 0;
+      while (queue.length > 0 && steps++ < 450) {
+        const node = queue.shift();
+        if (!node || visited.has(node)) continue;
+        visited.add(node);
+        const val = node.memoizedProps && node.memoizedProps.value;
+        if (val && typeof val.getState === 'function') {
+          try {
+            const st = val.getState();
+            if (st && typeof st.setPrefValue === 'function') {
+              return st;
+            }
+          } catch {}
+        }
+        if (node.child) queue.push(node.child);
+        if (node.sibling) queue.push(node.sibling);
       }
-      cur = cur.return;
     }
   }
   return null;
@@ -177,7 +180,6 @@ ctx.applyLabs = function applyLabs(labsConfig = ctx.state.labs) {
   const nextJson = JSON.stringify(overrides);
   try {
     localStorage.setItem(FLAG_STORAGE_KEY, nextJson);
-    // Antigravity's useLocalStorage hook listens for StorageEvent on window
     window.dispatchEvent(
       new StorageEvent('storage', {
         key: FLAG_STORAGE_KEY,
@@ -195,6 +197,9 @@ ctx.toggleLabFeature = function toggleLabFeature(featureId, nextVal) {
   const target = typeof nextVal === 'boolean' ? nextVal : !current;
   ctx.persistState({ labs: { [featureId]: target } }, true);
   ctx.applyLabs(ctx.state.labs);
+  if (typeof ctx.syncComposerTelemetryPill === 'function') {
+    ctx.syncComposerTelemetryPill();
+  }
   if (typeof ctx.refreshModalControls === 'function') {
     ctx.refreshModalControls();
   }

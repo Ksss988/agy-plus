@@ -128,6 +128,15 @@ function getContextPressureColor(ctxTokens) {
   return '#38bdf8'; // Sky
 }
 
+function buildContextRingSvg(ctxTokens, color, size = 13, strokeW = 2.1) {
+  const r = (size - strokeW) / 2;
+  const c = size / 2;
+  const circ = 2 * Math.PI * r;
+  const ratio = Math.min(1, Math.max(ctxTokens > 0 ? 0.08 : 0, (Number(ctxTokens) || 0) / 1000000));
+  const offset = circ * (1 - ratio);
+  return `<svg data-agyplus-part="ctx-ring" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" style="flex-shrink:0;transform:rotate(-90deg);overflow:visible;display:inline-block;" aria-hidden="true"><circle cx="${c}" cy="${c}" r="${r.toFixed(2)}" fill="none" stroke="currentColor" stroke-opacity="0.24" stroke-width="${strokeW}"></circle><circle cx="${c}" cy="${c}" r="${r.toFixed(2)}" fill="none" stroke="${color}" stroke-width="${strokeW}" stroke-linecap="round" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" style="transition:stroke-dashoffset 240ms ease,stroke 240ms ease;"></circle></svg>`;
+}
+
 let cachedTelemetry = null;
 
 ctx.extractConversationTelemetry = function extractConversationTelemetry() {
@@ -301,7 +310,8 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
   ctxBox.style.cssText = 'display:flex;flex-direction:column;gap:5px;';
   const ctxTop = document.createElement('div');
   ctxTop.style.cssText = 'display:flex;align-items:baseline;justify-content:space-between;';
-  ctxTop.innerHTML = `<div style="display:flex;align-items:baseline;gap:5px;"><span style="font-variant-numeric:tabular-nums;font-size:15px;font-weight:700;color:${color};">${data.contextTokens.toLocaleString()}</span><span style="font-size:11px;color:var(--muted-foreground);">/ 1M Tokens</span></div>`;
+  const rawPct = Math.min(100, Math.round((data.contextTokens / windowCap) * 1000) / 10);
+  ctxTop.innerHTML = `<div style="display:flex;align-items:center;gap:6px;">${buildContextRingSvg(data.contextTokens, color, 18, 2.4)}<span style="font-variant-numeric:tabular-nums;font-size:15px;font-weight:700;color:${color};">${data.contextTokens.toLocaleString()}</span><span style="font-size:11px;color:var(--muted-foreground);">/ 1M (${rawPct}%)</span></div>`;
 
   const compactBtn = document.createElement('button');
   compactBtn.type = 'button';
@@ -382,7 +392,7 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
 };
 
 ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
-  if (ctx.state.telemetryPillEnabled === false) {
+  if (ctx.state.telemetryPillEnabled === false || (ctx.state.labs && ctx.state.labs.contextUsage === false)) {
     document
       .querySelectorAll(`[data-agyplus-ext="${TELEMETRY_PILL_ATTR}"]`)
       .forEach((el) => el.remove());
@@ -402,6 +412,10 @@ ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
   for (const card of cards) {
     const footer = card.querySelector('.agy-composer-footer');
     if (!footer || !footer.firstElementChild) continue;
+    if (footer.querySelector('[data-testid*="context-usage"], [data-testid*="context-indicator"]')) {
+      footer.querySelectorAll(`[data-agyplus-ext="${TELEMETRY_PILL_ATTR}"]`).forEach((el) => el.remove());
+      continue;
+    }
     const leftGroup = footer.firstElementChild;
 
     let pill = leftGroup.querySelector(`[data-agyplus-ext="${TELEMETRY_PILL_ATTR}"]`);
@@ -433,7 +447,7 @@ ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
 
     if (pill.getAttribute('data-sig') !== nextSig) {
       pill.setAttribute('data-sig', nextSig);
-      pill.innerHTML = `<span data-agyplus-part="ctx-prefix" class="opacity-65">CTX&nbsp;</span><span data-agyplus-part="ctx-val" style="color:${color};">${ctxStr}</span><span data-agyplus-part="turn-sep" class="opacity-45">·</span><span data-agyplus-part="turn-val" class="opacity-80">${turnLabel}</span>`;
+      pill.innerHTML = `${buildContextRingSvg(data.contextTokens, color, 13, 2.1)}<span data-agyplus-part="ctx-val" style="color:${color};margin-left:2px;">${ctxStr}</span><span data-agyplus-part="turn-sep" class="opacity-45">·</span><span data-agyplus-part="turn-val" class="opacity-80">${turnLabel}</span>`;
     }
 
     const speedPart = data.tokPerSec > 0 ? ` · ${data.tokPerSec} tok/s` : '';
