@@ -242,18 +242,8 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
     `  font-size: var(--agyplus-code-font-size) !important;`,
     `  line-height: 1.5 !important;`,
     `}`,
-    `[data-agyplus-role="prompt-optimize-btn"] {`,
-    `  border: 1.5px solid transparent !important;`,
-    `  background: linear-gradient(var(--card, #18181b), var(--card, #18181b)) padding-box, conic-gradient(from 45deg, #4285f4 0deg, #ea4335 90deg, #fbbc04 180deg, #34a853 270deg, #4285f4 360deg) border-box !important;`,
-    `  transition: transform 150ms ease, box-shadow 150ms ease, opacity 150ms ease !important;`,
-    `}`,
-    `[data-agyplus-role="prompt-optimize-btn"]:not(:disabled):hover {`,
-    `  transform: scale(1.06);`,
-    `  background: linear-gradient(var(--secondary, #27272a), var(--secondary, #27272a)) padding-box, conic-gradient(from 45deg, #4285f4 0deg, #ea4335 90deg, #fbbc04 180deg, #34a853 270deg, #4285f4 360deg) border-box !important;`,
-    `  box-shadow: 0 2px 9px -1px rgba(66, 133, 244, 0.36), 0 2px 9px -1px rgba(251, 188, 4, 0.22), 0 2px 9px -1px rgba(52, 168, 83, 0.28) !important;`,
-    `}`,
     `.surface-composer-card[data-agyplus-optimizing="true"] {`,
-    `  box-shadow: 0 0 0 1px rgba(66, 133, 244, 0.52), 0 6px 20px -4px rgba(52, 168, 83, 0.24) !important;`,
+    `  box-shadow: 0 0 0 1px rgba(66, 133, 244, 0.45), 0 6px 20px -4px rgba(52, 168, 83, 0.22) !important;`,
     `}`
   ];
 
@@ -528,7 +518,7 @@ ctx.ensureSvgDefs = function ensureSvgDefs() {
     .join('');
 
   const wrap = document.createElement('div');
-  wrap.innerHTML = `<svg id="${SVG_DEFS_ID}" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none" aria-hidden="true"><defs>${filters}<clipPath id="agyplus-qaa-clip"><rect width="96" height="96" fill="white"/></clipPath><mask id="agyplus-qaa-mask" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="4" width="95" height="88"><path d="${OFFICIAL_QAA_ARCH_D}" fill="black"/></mask><linearGradient id="agyplus-plus-grad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#FFEE48"/><stop offset="50%" stop-color="#FBBC04"/><stop offset="100%" stop-color="#FC413D"/></linearGradient></defs></svg>`;
+  wrap.innerHTML = `<svg id="${SVG_DEFS_ID}" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none" aria-hidden="true"><defs>${filters}<clipPath id="agyplus-qaa-clip"><rect width="96" height="96" fill="white"/></clipPath><mask id="agyplus-qaa-mask" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="4" width="95" height="88"><path d="${OFFICIAL_QAA_ARCH_D}" fill="black"/></mask><linearGradient id="agyplus-plus-grad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#FFEE48"/><stop offset="50%" stop-color="#FBBC04"/><stop offset="100%" stop-color="#FC413D"/></linearGradient><linearGradient id="agyplus-g4-stroke" gradientUnits="userSpaceOnUse" x1="2" y1="3" x2="21" y2="21"><stop offset="0%" stop-color="#4285F4"/><stop offset="35%" stop-color="#EA4335"/><stop offset="70%" stop-color="#FBBC04"/><stop offset="100%" stop-color="#34A853"/></linearGradient></defs></svg>`;
   const svgEl = wrap.firstElementChild;
   if (svgEl) host.appendChild(svgEl);
 };
