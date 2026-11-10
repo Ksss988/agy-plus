@@ -7,7 +7,7 @@ const { readConfig, updateConfig } = require('../core/config-store');
 const { executeCdpBatch, discoverInspectablePages } = require('../core/cdp-client');
 const { MODULES_DIR, readModuleBundle, buildRuntimePayload } = require('../injector/runtime-payload');
 
-const BRIDGE_PROTOCOL_VERSION = 3;
+const BRIDGE_PROTOCOL_VERSION = 4;
 const PAYLOAD_ENTRY = path.resolve(__dirname, '..', 'injector', 'runtime-payload.js');
 const activeTargets = new Map();
 let latestRevision = '';
@@ -166,6 +166,18 @@ function resolveChatCompletionsUrl(rawBaseUrl) {
   }
 }
 
+function stripMarkdownFormatting(text) {
+  return String(text || '')
+    .replace(/^\s*```[^\n]*$/gm, '')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/^(\s*)[-*+]\s+/gm, '$1')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function cleanOptimizedPromptOutput(rawText) {
   let out = String(rawText || '').trim();
   out = out.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
@@ -174,20 +186,19 @@ function cleanOptimizedPromptOutput(rawText) {
   if (fenceMatch && !fenceMatch[1].includes('```')) {
     out = fenceMatch[1].trim();
   }
-  return out;
+  return stripMarkdownFormatting(out);
 }
 
 const OPTIMIZER_SYSTEM_PROMPT = [
   'You are an expert Prompt Refinement Engine built into an AI software engineering IDE.',
-  'Your ONLY job is to rewrite the user draft inside <DRAFT_TO_OPTIMIZE> into a clear, precise, high-signal prompt ready to send to an autonomous AI coding agent.',
+  'Your ONLY job is to rewrite the user draft inside <DRAFT_TO_OPTIMIZE> into a clear, natural, plain-text prompt ready to send to an autonomous AI coding agent.',
   '',
   'Strict rules:',
-  '1. NEVER answer, solve, or execute the task. Output ONLY the rewritten prompt text itself — no preambles, no explanations, no surrounding quotes or outer code fences.',
-  '2. Keep the EXACT same language as the user draft (Chinese draft -> Chinese output; English draft -> English output).',
-  '3. Preserve ALL file paths, @mentions, symbol names, slash commands, URLs, CLI commands, error messages, and code snippets verbatim.',
-  '4. Match structure and length proportionally to task complexity:',
-  '   - For coding, debugging, UI, or refactoring drafts: make the objective explicit, clarify expected behavior and edge-case/compatibility constraints without inventing unrequested features.',
-  '   - For general, analytical, or Q&A drafts: sharpen scope, key dimensions, and desired output clarity concisely.'
+  '1. NEVER answer, solve, or execute the task. Output ONLY the rewritten prompt text itself — no preambles, no explanations, and no surrounding quotes.',
+  '2. Output in PURE PLAIN TEXT ONLY. Strictly FORBID any Markdown formatting syntax: NO headings (#, ##, ###), NO bold or italic asterisks (** or *), NO markdown bullet markers (- or *), NO blockquotes (>), and NO backticks or code fences. Use natural plain paragraphs or simple numbered lines (1. 2. 3.) when listing multiple points.',
+  '3. Keep the EXACT same language as the user draft (Chinese draft -> Chinese output; English draft -> English output).',
+  '4. Preserve ALL file paths, @mentions, symbol names, slash commands, URLs, CLI commands, and error messages verbatim.',
+  '5. Match length proportionally to complexity: clarify the objective, expected behavior, and compatibility/verification constraints concisely without inventing unrequested features.'
 ].join('\n');
 
 function requestCustomPromptOptimization({ text, contextHint, baseUrl, apiKey, model }) {

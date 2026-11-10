@@ -9,15 +9,14 @@ const RESTORE_UNDO_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="
 
 const NATIVE_OPTIMIZER_PROMPT_HEADER = [
   'You are an expert Prompt Refinement Engine integrated into an AI software engineering IDE.',
-  'Your ONLY task is to rewrite the user draft inside <DRAFT_TO_OPTIMIZE> into a clear, precise, well-structured prompt ready to send to an autonomous AI coding agent.',
+  'Your ONLY task is to rewrite the user draft inside <DRAFT_TO_OPTIMIZE> into a clear, natural, plain-text prompt ready to send to an autonomous AI coding agent.',
   '',
   'Strict rules:',
-  '1. Your tools are disabled. NEVER answer, solve, or execute the user request. Output ONLY the rewritten prompt text itself — no preambles (such as "Here is the refined prompt:" or "优化后的提示词："), no explanations, and no outer markdown code fences.',
-  '2. Keep the EXACT same language as the user draft (Chinese draft -> Chinese output; English draft -> English output).',
-  '3. Preserve ALL file paths, @mentions, symbol names, slash commands, URLs, CLI flags, error logs, and inline code snippets verbatim.',
-  '4. Keep length proportional to complexity:',
-  '   - For coding, bugfix, UI, or refactoring drafts: clarify the objective, expected behavior, and compatibility/verification expectations concisely without inventing unrequested features.',
-  '   - For general, analytical, or Q&A drafts: sharpen scope, key dimensions, and desired output clarity.'
+  '1. Your tools are disabled. NEVER answer, solve, or execute the user request. Output ONLY the rewritten prompt text itself — no preambles (such as "Here is the refined prompt:" or "优化后的提示词："), no explanations, and no surrounding quotes.',
+  '2. Output in PURE PLAIN TEXT ONLY. Strictly FORBID any Markdown formatting syntax: NO headings (#, ##, ###), NO bold or italic asterisks (** or *), NO markdown bullet symbols (- or *), NO blockquotes (>), and NO backticks or code fences. Write natural plain paragraphs, or use simple numbered lines (1. 2. 3.) when listing points.',
+  '3. Keep the EXACT same language as the user draft (Chinese draft -> Chinese output; English draft -> English output).',
+  '4. Preserve ALL file paths, @mentions, symbol names, slash commands, URLs, CLI flags, and error messages verbatim.',
+  '5. Keep length proportional to complexity: clarify the objective, expected behavior, and compatibility/verification constraints concisely without inventing unrequested features.'
 ].join('\n');
 
 const editorSnapshots = new WeakMap();
@@ -30,6 +29,18 @@ function optT(zh, en) {
   return ctx.state.language === 'en-US' ? en : zh;
 }
 
+function stripMarkdownFormatting(text) {
+  return String(text || '')
+    .replace(/^\s*```[^\n]*$/gm, '')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/^(\s*)[-*+]\s+/gm, '$1')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function cleanOptimizedText(rawText) {
   let out = String(rawText || '').trim();
   out = out.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
@@ -38,7 +49,7 @@ function cleanOptimizedText(rawText) {
   if (fenceMatch && !fenceMatch[1].includes('```')) {
     out = fenceMatch[1].trim();
   }
-  return out;
+  return stripMarkdownFormatting(out);
 }
 
 function discoverAgentService() {
@@ -167,19 +178,49 @@ function writeTextToLexicalComposer(ed, newText) {
     .trim();
   if (!normalized) return;
 
-  ed.focus();
-  const sel = window.getSelection();
-  if (sel) {
-    const range = document.createRange();
-    range.selectNodeContents(ed);
-    sel.removeAllRanges();
-    sel.addRange(range);
-  } else {
-    document.execCommand('selectAll', false, null);
-  }
-  document.execCommand('delete', false, null);
+  const lines = normalized
+    .split(/\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return;
 
-  const lines = normalized.split('\n');
+  const lex = ed.__lexicalEditor;
+  const ParaKlass = lex?._nodes?.get('paragraph')?.klass;
+  const TextKlass = lex?._nodes?.get('text')?.klass;
+
+  // Primary atomic Lexical state replacement: works reliably even when editor blurred or window unfocused
+  if (lex && typeof lex.update === 'function' && ParaKlass && TextKlass) {
+    let replaced = false;
+    lex.update(() => {
+      const activeMap = lex._pendingEditorState?._nodeMap || lex._editorState?._nodeMap;
+      const root = activeMap ? activeMap.get('root') : null;
+      if (!root || typeof root.clear !== 'function') return;
+      const writableRoot = typeof root.getWritable === 'function' ? root.getWritable() : root;
+      writableRoot.clear();
+      let lastPara = null;
+      for (const line of lines) {
+        const p = new ParaKlass();
+        if (line) {
+          p.append(new TextKlass(line));
+        }
+        writableRoot.append(p);
+        lastPara = p;
+      }
+      if (lastPara && typeof lastPara.selectEnd === 'function') {
+        lastPara.selectEnd();
+      }
+      replaced = true;
+    });
+    if (replaced) {
+      ed.focus();
+      return;
+    }
+  }
+
+  // Fallback DOM replacement
+  ed.focus();
+  document.execCommand('selectAll', false, null);
+  document.execCommand('delete', false, null);
   for (let i = 0; i < lines.length; i++) {
     if (i > 0) {
       ed.dispatchEvent(
@@ -612,6 +653,7 @@ function mountBarOnComposerCard(cardEl) {
       'inline-flex items-center gap-1 rounded-full px-2 h-7 text-xs text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none';
     restoreBtn.style.display = 'none';
     restoreBtn.innerHTML = `${RESTORE_UNDO_SVG}<span>${optT('还原', 'Undo')}</span>`;
+    restoreBtn.addEventListener('mousedown', (e) => e.preventDefault());
     restoreBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -634,6 +676,7 @@ function mountBarOnComposerCard(cardEl) {
     optBtn.className =
       'flex items-center justify-center rounded-full w-7 h-7 p-1.5 text-secondary-foreground hover:text-foreground hover:bg-secondary transition-all border-none bg-transparent outline-none select-none';
     optBtn.innerHTML = SPARKLE_WAND_SVG;
+    optBtn.addEventListener('mousedown', (e) => e.preventDefault());
     optBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
