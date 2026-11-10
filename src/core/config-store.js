@@ -1,9 +1,47 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
-const CONFIG_DIR = path.join(PROJECT_ROOT, 'config');
-const SETTINGS_PATH = path.join(CONFIG_DIR, 'settings.json');
+const PORTABLE_CONFIG_DIR = path.join(PROJECT_ROOT, 'config');
+
+function resolveUserOsConfigDir() {
+  const home = os.homedir();
+  if (process.platform === 'darwin') {
+    return path.join(home, 'Library', 'Application Support', 'agy-plus');
+  }
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    return path.join(appData, 'agy-plus');
+  }
+  const xdg = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+  return path.join(xdg, 'agy-plus');
+}
+
+function resolveStoragePaths() {
+  if (process.env.AGYPLUS_USER_CONFIG !== '1') {
+    try {
+      if (!fs.existsSync(PORTABLE_CONFIG_DIR)) {
+        fs.mkdirSync(PORTABLE_CONFIG_DIR, { recursive: true });
+      }
+      fs.accessSync(PORTABLE_CONFIG_DIR, fs.constants.W_OK);
+      return {
+        configDir: PORTABLE_CONFIG_DIR,
+        settingsPath: path.join(PORTABLE_CONFIG_DIR, 'settings.json')
+      };
+    } catch {}
+  }
+  const fallbackDir = resolveUserOsConfigDir();
+  if (!fs.existsSync(fallbackDir)) {
+    fs.mkdirSync(fallbackDir, { recursive: true });
+  }
+  return {
+    configDir: fallbackDir,
+    settingsPath: path.join(fallbackDir, 'settings.json')
+  };
+}
+
+const { configDir: CONFIG_DIR, settingsPath: SETTINGS_PATH } = resolveStoragePaths();
 
 const DEFAULT_LABS = {
   contextUsage: true,

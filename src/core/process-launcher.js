@@ -1,4 +1,5 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
@@ -26,9 +27,26 @@ function resolveAntigravityBinary(configuredPath) {
       }
     }
   } else if (process.platform === 'darwin') {
-    const macCandidate = '/Applications/Antigravity.app/Contents/MacOS/Antigravity';
-    if (fs.existsSync(macCandidate)) {
-      return macCandidate;
+    const macCandidates = [
+      '/Applications/Antigravity.app/Contents/MacOS/Antigravity',
+      path.join(os.homedir(), 'Applications', 'Antigravity.app', 'Contents', 'MacOS', 'Antigravity')
+    ];
+    for (const candidate of macCandidates) {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  } else {
+    const linuxCandidates = [
+      '/usr/bin/antigravity',
+      '/usr/local/bin/antigravity',
+      '/opt/Antigravity/antigravity',
+      path.join(os.homedir(), '.local', 'bin', 'antigravity')
+    ];
+    for (const candidate of linuxCandidates) {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
     }
   }
 

@@ -131,6 +131,7 @@ ctx.boot = function boot() {
     }
     if (e.key === 'Escape') {
       if (typeof ctx.closeQuotaPopover === 'function') ctx.closeQuotaPopover();
+      if (typeof ctx.closeConvoOutlinePopover === 'function') ctx.closeConvoOutlinePopover();
       if (typeof ctx.closeModal === 'function') ctx.closeModal();
     }
   };

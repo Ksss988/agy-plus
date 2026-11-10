@@ -2,6 +2,10 @@ const DRAFT_QUEUE_BAR_ATTR = 'draft-queue-bar';
 const DRAFT_QUEUE_BTN_ATTR = 'draft-queue-add-btn';
 const CONVO_TOOLS_ATTR = 'convo-quick-tools';
 const CONVO_TOAST_ATTR = 'convo-tools-toast';
+const CONVO_OUTLINE_POPOVER_ATTR = 'convo-outline-popover';
+const IS_MAC_PLATFORM = /mac|iphone|ipad|ipod/i.test(
+  (typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || ''
+);
 
 const draftQueuesByConvo = new Map();
 let autoSendPaused = false;
@@ -333,8 +337,8 @@ function syncQueueButtonOnCard(cardEl) {
   if (qBtn.textContent !== nextLabel) qBtn.textContent = nextLabel;
 
   const nextTitle = effT(
-    '暂存当前指令到待发队列，待当前回合完成后自动发送 (Alt+Q)',
-    'Save draft to pending queue and auto-send when current turn finishes (Alt+Q)'
+    `暂存当前指令到待发队列，待当前回合完成后自动发送 (${IS_MAC_PLATFORM ? '⌥Q' : 'Alt+Q'})`,
+    `Save draft to pending queue and auto-send when current turn finishes (${IS_MAC_PLATFORM ? '⌥Q' : 'Alt+Q'})`
   );
   if (qBtn.title !== nextTitle) qBtn.title = nextTitle;
 }
@@ -434,6 +438,131 @@ async function exportCurrentConversationMarkdown() {
     .join('\n\n---\n\n');
 }
 
+function extractConversationOutlineItems(view) {
+  // 1. Try reading full trajectorySlice steps & navigateTo from conversation-view React Fiber
+  if (view) {
+    const fk = Object.keys(view).find((k) => k.startsWith('__reactFiber$'));
+    if (fk && view[fk]) {
+      const visited = new Set();
+      const queue = [view[fk]];
+      let steps = 0;
+      while (queue.length > 0 && steps++ < 450) {
+        const n = queue.shift();
+        if (!n || visited.has(n)) continue;
+        visited.add(n);
+        const p = n.memoizedProps;
+        if (p && p.trajectorySlice && Array.isArray(p.trajectorySlice.stepsInSlice)) {
+          const navFn = typeof p.navigateTo === 'function' ? p.navigateTo : null;
+          const items = [];
+          const sliceSteps = p.trajectorySlice.stepsInSlice;
+          sliceSteps.forEach((st, idx) => {
+            if (st?.step?.case === 'userInput') {
+              const chunks = st.step.value?.items || [];
+              const txt = chunks
+                .map((c) => (c?.chunk?.case === 'text' ? c.chunk.value : ''))
+                .join(' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+              if (txt) {
+                items.push({
+                  turnNum: items.length + 1,
+                  stepIndex: idx,
+                  text: txt,
+                  navigate: navFn ? () => navFn(idx) : null
+                });
+              }
+            }
+          });
+          if (items.length > 0) return items;
+        }
+        if (n.child) queue.push(n.child);
+        if (n.sibling) queue.push(n.sibling);
+      }
+    }
+  }
+
+  // 2. Fallback to mounted DOM user/planner step elements
+  const domNodes = view
+    ? [
+        ...view.querySelectorAll(
+          '[data-testid="user-input-step"], [data-testid="planner-response-text"]'
+        )
+      ]
+    : [];
+  return domNodes
+    .map((el, i) => ({
+      turnNum: i + 1,
+      stepIndex: i,
+      text: String(el.innerText || '')
+        .replace(/\s+/g, ' ')
+        .trim(),
+      navigate: () => el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }))
+    .filter((it) => it.text.length > 0);
+}
+
+ctx.closeConvoOutlinePopover = function closeConvoOutlinePopover() {
+  document
+    .querySelectorAll(`[data-agyplus-ext="${CONVO_OUTLINE_POPOVER_ATTR}"]`)
+    .forEach((el) => el.remove());
+};
+
+ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
+  ctx.closeConvoOutlinePopover();
+  const items = extractConversationOutlineItems(view);
+
+  const overlay = document.createElement('div');
+  overlay.setAttribute('data-agyplus-ext', CONVO_OUTLINE_POPOVER_ATTR);
+  overlay.setAttribute('translate', 'no');
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:5120;-webkit-app-region:no-drag;';
+
+  const card = document.createElement('div');
+  card.className = 'bg-background text-foreground rounded-xl border border-border shadow-2xl select-none';
+  card.style.cssText =
+    'position:fixed;width:280px;max-height:340px;padding:8px;display:flex;flex-direction:column;gap:4px;font-size:12px;z-index:5121;overflow-y:auto;box-shadow:0 20px 48px -10px rgba(0,0,0,0.58);';
+
+  const rect = anchorEl ? anchorEl.getBoundingClientRect() : { top: 44, right: window.innerWidth - 24 };
+  card.style.top = `${Math.max(12, rect.bottom + 6)}px`;
+  card.style.right = `${Math.max(12, window.innerWidth - rect.right)}px`;
+
+  const header = document.createElement('div');
+  header.style.cssText =
+    'padding:2px 6px 4px;font-size:11.5px;font-weight:600;color:var(--muted-foreground);border-bottom:1px solid var(--border);';
+  header.textContent = `${effT('会话轮次目录', 'Conversation Outline')} (${items.length})`;
+  card.appendChild(header);
+
+  if (items.length === 0) {
+    const empty = document.createElement('div');
+    empty.style.cssText = 'padding:12px 6px;color:var(--muted-foreground);text-align:center;';
+    empty.textContent = effT('当前暂无可跳转的轮次', 'No turns available');
+    card.appendChild(empty);
+  } else {
+    for (const item of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className =
+        'w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none';
+      btn.innerHTML = `<span style="font-family:ui-monospace,monospace;font-size:10.5px;color:#60a5fa;font-weight:600;shrink:0;">#${item.turnNum}</span><span class="truncate flex-1 text-foreground" style="font-size:11.5px;"></span>`;
+      const span = btn.lastElementChild;
+      if (span) span.textContent = item.text.slice(0, 90);
+      btn.title = item.text;
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        ctx.closeConvoOutlinePopover();
+        if (typeof item.navigate === 'function') item.navigate();
+      });
+      card.appendChild(btn);
+    }
+  }
+
+  overlay.appendChild(card);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) ctx.closeConvoOutlinePopover();
+  });
+  document.body.appendChild(overlay);
+};
+
 ctx.syncConvoQuickTools = function syncConvoQuickTools() {
   const view = document.querySelector('[data-testid="conversation-view"]');
   if (!view || ctx.state.convoQuickToolsEnabled === false || getCurrentConvoKey() === '__home__') {
@@ -487,6 +616,19 @@ ctx.syncConvoQuickTools = function syncConvoQuickTools() {
   const getViewport = () =>
     view.querySelector('[data-testid="autoscroll-viewport"]') ||
     view.querySelector('.overflow-y-auto');
+
+  const outlineBtn = makeToolBtn(
+    `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>`,
+    effT('会话轮次快速跳转目录', 'Conversation turn outline'),
+    () => {
+      if (document.querySelector(`[data-agyplus-ext="${CONVO_OUTLINE_POPOVER_ATTR}"]`)) {
+        ctx.closeConvoOutlinePopover();
+      } else {
+        ctx.openConvoOutlinePopover(outlineBtn, view);
+      }
+    }
+  );
+  bar.appendChild(outlineBtn);
 
   bar.appendChild(
     makeToolBtn(

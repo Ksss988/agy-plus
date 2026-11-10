@@ -41,7 +41,21 @@ function postBridgeEndpoint(port, route) {
 }
 
 function killLegacyBridgeByPort(port) {
-  if (process.platform !== 'win32') return;
+  if (process.platform !== 'win32') {
+    try {
+      const out = execSync(`lsof -ti tcp:${port}`, { encoding: 'utf8' });
+      const pids = out
+        .split(/\r?\n/)
+        .map((s) => Number(s.trim()))
+        .filter((pid) => pid && pid !== process.pid);
+      for (const pid of pids) {
+        try {
+          process.kill(pid, 'SIGTERM');
+        } catch {}
+      }
+    } catch {}
+    return;
+  }
   try {
     const out = execSync('netstat -ano', { encoding: 'utf8' });
     const token = `127.0.0.1:${port}`;

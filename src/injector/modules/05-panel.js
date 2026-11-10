@@ -376,7 +376,7 @@ function createEntryButtonElement(referenceBtn) {
   btn.className =
     referenceBtn?.className ||
     'agy-button agy-button-custom inline-flex items-center font-normal transition-colors select-none outline-none cursor-pointer flex-grow w-full justify-start h-8 min-w-0 gap-1.5 px-2 py-1 rounded-lg bg-transparent text-secondary-foreground hover:bg-sidebar-muted hover:text-foreground';
-  btn.title = t('AGY+ 设置 (Alt+P)', 'AGY+ Settings (Alt+P)');
+  btn.title = t(`AGY+ 设置 (${(/mac|iphone|ipad|ipod/i.test((typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || '')) ? '⌥P' : 'Alt+P'})`, `AGY+ Settings (${(/mac|iphone|ipad|ipod/i.test((typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || '')) ? '⌥P' : 'Alt+P'})`);
 
   const iconWrap = document.createElement('span');
   iconWrap.className = 'shrink-0 flex items-center';
@@ -428,7 +428,7 @@ function createEntryButtonElement(referenceBtn) {
 ctx.refreshEntryButton = function refreshEntryButton() {
   const btn = document.querySelector(`[data-agyplus-ext="${ENTRY_BTN_ATTR}"]`);
   if (!btn) return;
-  btn.title = t('AGY+ 设置 (Alt+P)', 'AGY+ Settings (Alt+P)');
+  btn.title = t(`AGY+ 设置 (${(/mac|iphone|ipad|ipod/i.test((typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || '')) ? '⌥P' : 'Alt+P'})`, `AGY+ Settings (${(/mac|iphone|ipad|ipod/i.test((typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || '')) ? '⌥P' : 'Alt+P'})`);
   const accountPill = btn.querySelector('[data-agyplus-role="account-trigger"]');
   if (accountPill) {
     accountPill.title = t('点击快速切换或管理账号', 'Click to switch or manage account');

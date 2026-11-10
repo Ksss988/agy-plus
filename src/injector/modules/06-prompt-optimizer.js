@@ -833,8 +833,8 @@ function syncBarVisualState(bar, ed) {
     const nextCursor = hasDraft ? 'pointer' : 'not-allowed';
     if (optBtn.style.cursor !== nextCursor) optBtn.style.cursor = nextCursor;
     const idleTitle = hasDraft
-      ? optT('智能优化提示词 (Alt+O)', 'Optimize Prompt (Alt+O)')
-      : optT('输入草稿后点击优化提示词 (Alt+O)', 'Enter a draft to optimize prompt (Alt+O)');
+      ? optT(`智能优化提示词 (${(/mac|iphone|ipad|ipod/i.test((typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || '')) ? '⌥O' : 'Alt+O'})`, `Optimize Prompt (${(/mac|iphone|ipad|ipod/i.test((typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || '')) ? '⌥O' : 'Alt+O'})`)
+      : optT(`输入草稿后点击优化提示词 (${(/mac|iphone|ipad|ipod/i.test((typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || '')) ? '⌥O' : 'Alt+O'})`, `Enter a draft to optimize prompt (${(/mac|iphone|ipad|ipod/i.test((typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || '')) ? '⌥O' : 'Alt+O'})`);
     if (optBtn.title !== idleTitle) optBtn.title = idleTitle;
   }
 }
