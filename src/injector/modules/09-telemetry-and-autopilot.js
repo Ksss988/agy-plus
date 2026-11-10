@@ -290,7 +290,7 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
   header.innerHTML = `<span style="font-weight:600;font-size:12.5px;">${tmT(
     '上下文与 Token 遥测',
     'Context & Token Telemetry'
-  )}</span><span style="font-family:ui-monospace,monospace;font-size:10.5px;padding:1px 6px;border-radius:9999px;background:rgba(56,189,248,0.14);color:#38bdf8;font-weight:600;">${tmT(
+  )}</span><span style="font-variant-numeric:tabular-nums;font-size:10.5px;padding:1px 6px;border-radius:9999px;background:rgba(56,189,248,0.14);color:#38bdf8;font-weight:600;">${tmT(
     '缓存命中',
     'Cache'
   )} ${data.cacheHitPct}%</span>`;
@@ -301,7 +301,7 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
   ctxBox.style.cssText = 'display:flex;flex-direction:column;gap:5px;';
   const ctxTop = document.createElement('div');
   ctxTop.style.cssText = 'display:flex;align-items:baseline;justify-content:space-between;';
-  ctxTop.innerHTML = `<div style="display:flex;align-items:baseline;gap:5px;"><span style="font-family:ui-monospace,monospace;font-size:15px;font-weight:700;color:${color};">${data.contextTokens.toLocaleString()}</span><span style="font-size:11px;color:var(--muted-foreground);">/ 1M Tokens</span></div>`;
+  ctxTop.innerHTML = `<div style="display:flex;align-items:baseline;gap:5px;"><span style="font-variant-numeric:tabular-nums;font-size:15px;font-weight:700;color:${color};">${data.contextTokens.toLocaleString()}</span><span style="font-size:11px;color:var(--muted-foreground);">/ 1M Tokens</span></div>`;
 
   const compactBtn = document.createElement('button');
   compactBtn.type = 'button';
@@ -337,7 +337,7 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
     'display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:6px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);';
 
   const makeCell = (label, value) =>
-    `<div style="padding:5px 7px;border-radius:8px;background:rgba(148,163,184,0.06);display:flex;flex-direction:column;gap:2px;"><span style="font-size:10.5px;color:var(--muted-foreground);">${label}</span><span style="font-family:ui-monospace,monospace;font-size:12px;font-weight:600;color:var(--foreground);">${value}</span></div>`;
+    `<div style="padding:5px 7px;border-radius:8px;background:rgba(148,163,184,0.06);display:flex;flex-direction:column;gap:2px;"><span style="font-size:10.5px;color:var(--muted-foreground);">${label}</span><span style="font-variant-numeric:tabular-nums;font-size:12px;font-weight:600;color:var(--foreground);">${value}</span></div>`;
 
   grid.innerHTML = [
     makeCell(
@@ -369,7 +369,7 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
     data.turnCount
   }</strong> · ${tmT('总步数', 'Steps')}: <strong style="color:var(--foreground);">${
     data.totalSteps
-  }</strong></span><span>${tmT('累计输出', 'Total Out')}: <strong style="color:var(--foreground);font-family:ui-monospace,monospace;">${formatCompactTokens(
+  }</strong></span><span>${tmT('累计输出', 'Total Out')}: <strong style="color:var(--foreground);font-variant-numeric:tabular-nums;">${formatCompactTokens(
     data.sessionOutputTokens
   )}</strong></span>`;
   card.appendChild(footer);
@@ -411,8 +411,8 @@ ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
       pill.setAttribute('data-agyplus-ext', TELEMETRY_PILL_ATTR);
       pill.setAttribute('translate', 'no');
       pill.className =
-        'inline-flex items-center gap-1 rounded-full px-1.5 h-6 text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none shrink-0 tabular-nums';
-      pill.style.fontSize = '11px';
+        'flex items-center h-7 gap-1 rounded-full px-2 text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none shrink-0 tabular-nums';
+
       pill.addEventListener('mousedown', (e) => e.preventDefault());
       pill.addEventListener('click', (e) => {
         e.preventDefault();
@@ -433,7 +433,7 @@ ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
 
     if (pill.getAttribute('data-sig') !== nextSig) {
       pill.setAttribute('data-sig', nextSig);
-      pill.innerHTML = `<span style="color:${color};font-family:ui-monospace,monospace;font-weight:600;">CTX ${ctxStr}</span><span style="opacity:0.45;">·</span><span style="font-family:ui-monospace,monospace;">${turnLabel}</span>`;
+      pill.innerHTML = `<span style="color:${color};">CTX ${ctxStr}</span><span class="opacity-50">·</span><span class="opacity-80">${turnLabel}</span>`;
     }
 
     const speedPart = data.tokPerSec > 0 ? ` · ${data.tokPerSec} tok/s` : '';

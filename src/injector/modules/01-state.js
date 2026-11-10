@@ -286,6 +286,10 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
     `}`
   ];
 
+  rules.push(
+    `[data-agyplus-ext], [data-agyplus-ext] * { font-family: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif) !important; font-variant-numeric: tabular-nums; }`
+  );
+
   if (s.customChatWidthEnabled) {
     const w = clampInt(s.customChatWidthPx, 680, 1600, 960);
     rules.push(

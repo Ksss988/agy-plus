@@ -308,7 +308,7 @@ function syncQueueButtonOnCard(cardEl) {
     qBtn.setAttribute('translate', 'no');
     qBtn.className =
       'inline-flex items-center gap-1 rounded-full px-2 h-7 text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none shrink-0';
-    qBtn.style.fontSize = '11px';
+
     qBtn.addEventListener('mousedown', (e) => e.preventDefault());
     qBtn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -542,7 +542,7 @@ ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
       btn.type = 'button';
       btn.className =
         'w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none';
-      btn.innerHTML = `<span style="font-family:ui-monospace,monospace;font-size:10.5px;color:#60a5fa;font-weight:600;shrink:0;">#${item.turnNum}</span><span class="truncate flex-1 text-foreground" style="font-size:11.5px;"></span>`;
+      btn.innerHTML = `<span style="font-variant-numeric:tabular-nums;font-size:10.5px;color:#60a5fa;font-weight:600;shrink:0;">#${item.turnNum}</span><span class="truncate flex-1 text-foreground" style="font-size:11.5px;"></span>`;
       const span = btn.lastElementChild;
       if (span) span.textContent = item.text.slice(0, 90);
       btn.title = item.text;

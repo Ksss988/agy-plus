@@ -230,7 +230,7 @@ function buildQuotaRowsHtml(groups, highlightGroupId) {
           const color = getQuotaStatusColor(b.pct);
           const resetStr = formatResetCountdown(b.resetMs);
           const pctStr = `${Math.round(b.pct)}%`;
-          return `<div style="display:flex;flex-direction:column;gap:4px;"><div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;"><span style="color:var(--muted-foreground);">${label}</span><span style="display:inline-flex;align-items:center;gap:6px;"><span style="color:var(--muted-foreground);font-size:10px;">${resetStr}</span><span style="font-family:ui-monospace,monospace;font-weight:600;color:${color};min-width:32px;text-align:right;">${pctStr}</span></span></div><div style="width:100%;height:5px;border-radius:9999px;background:rgba(148,163,184,0.18);overflow:hidden;"><div style="width:${Math.max(
+          return `<div style="display:flex;flex-direction:column;gap:4px;"><div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;"><span style="color:var(--muted-foreground);">${label}</span><span style="display:inline-flex;align-items:center;gap:6px;"><span style="color:var(--muted-foreground);font-size:10px;">${resetStr}</span><span style="font-variant-numeric:tabular-nums;font-weight:600;color:${color};min-width:32px;text-align:right;">${pctStr}</span></span></div><div style="width:100%;height:5px;border-radius:9999px;background:rgba(148,163,184,0.18);overflow:hidden;"><div style="width:${Math.max(
             2,
             b.pct
           )}%;height:100%;border-radius:9999px;background:${color};transition:width 240ms ease;"></div></div></div>`;
@@ -351,7 +351,7 @@ ctx.renderMiniQuotaSection = function renderMiniQuotaSection(containerEl) {
         return `<div style="display:flex;flex-direction:column;gap:3px;"><div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;"><span style="color:var(--foreground);font-weight:500;">${qT(
           g.zhTitle,
           g.enTitle
-        )}</span><span style="font-family:ui-monospace,monospace;font-size:10.5px;color:${color};font-weight:600;">5h ${Math.round(
+        )}</span><span style="font-variant-numeric:tabular-nums;font-size:10.5px;color:${color};font-weight:600;">5h ${Math.round(
           b5h.pct
         )}%<span style="color:var(--muted-foreground);font-weight:400;">${weekTag}</span></span></div><div style="width:100%;height:4px;border-radius:9999px;background:rgba(148,163,184,0.18);overflow:hidden;"><div style="width:${Math.max(
           2,
@@ -381,8 +381,8 @@ function syncSingleComposerQuotaPill(cardEl) {
     pill.setAttribute('data-agyplus-ext', QUOTA_PILL_ATTR);
     pill.setAttribute('translate', 'no');
     pill.className =
-      'inline-flex items-center gap-1 rounded-full px-1.5 h-6 text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none shrink-0 tabular-nums';
-    pill.style.fontSize = '11px';
+      'flex items-center h-7 gap-1 rounded-full px-2 text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none shrink-0 tabular-nums';
+
     pill.addEventListener('mousedown', (e) => e.preventDefault());
     pill.addEventListener('click', (e) => {
       e.preventDefault();
@@ -424,7 +424,7 @@ function syncSingleComposerQuotaPill(cardEl) {
 
   if (pill.getAttribute('data-sig') !== nextSig) {
     pill.setAttribute('data-sig', nextSig);
-    pill.innerHTML = `<span style="width:6px;height:6px;border-radius:9999px;background:${color};box-shadow:0 0 5px ${color}88;display:inline-block;"></span><span style="font-family:ui-monospace,monospace;font-weight:500;">${pct}%</span>`;
+    pill.innerHTML = `<span style="width:6px;height:6px;border-radius:9999px;background:${color};box-shadow:0 0 5px ${color}88;display:inline-block;"></span><span>${pct}%</span>`;
   }
   if (pill.title !== nextTitle) {
     pill.title = nextTitle;
