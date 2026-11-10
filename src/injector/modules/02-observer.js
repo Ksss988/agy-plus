@@ -24,11 +24,19 @@ ctx.boot = function boot() {
     ctx.ensureEntryButton();
   }
 
+  if (typeof ctx.ensurePromptOptimizerButtons === 'function') {
+    ctx.ensurePromptOptimizerButtons();
+  }
+
   if (ctx.wasModalOpen && typeof ctx.openModal === 'function') {
     ctx.openModal();
   }
 
   const domObserver = new MutationObserver((mutations) => {
+    if (mutations.length > 0 && mutations.every((m) => ctx.isInsideExt(m.target))) {
+      return;
+    }
+
     if (!document.getElementById(ctx.STYLE_NODE_ID) || !document.getElementById(ctx.SVG_DEFS_ID)) {
       ctx.applyTypographyStyles();
     } else if (typeof ctx.syncOfficialColorfulLogo === 'function') {
@@ -37,6 +45,10 @@ ctx.boot = function boot() {
 
     if (typeof ctx.ensureEntryButton === 'function') {
       ctx.ensureEntryButton();
+    }
+
+    if (typeof ctx.ensurePromptOptimizerButtons === 'function') {
+      ctx.ensurePromptOptimizerButtons();
     }
 
     if (typeof ctx.handleDomMutations === 'function') {
@@ -61,6 +73,14 @@ ctx.boot = function boot() {
         ctx.toggleModal();
       }
       return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyO') {
+      if (ctx.state.promptOptimizerEnabled !== false && typeof ctx.triggerActivePromptOptimizer === 'function') {
+        e.preventDefault();
+        e.stopPropagation();
+        ctx.triggerActivePromptOptimizer();
+        return;
+      }
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && window.electronNative) {
       if (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') {

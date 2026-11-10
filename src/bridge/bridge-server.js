@@ -1,16 +1,18 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const https = require('https');
 const crypto = require('crypto');
 const { readConfig, updateConfig } = require('../core/config-store');
 const { executeCdpBatch, discoverInspectablePages } = require('../core/cdp-client');
 const { MODULES_DIR, readModuleBundle, buildRuntimePayload } = require('../injector/runtime-payload');
 
-const BRIDGE_PROTOCOL_VERSION = 2;
+const BRIDGE_PROTOCOL_VERSION = 3;
 const PAYLOAD_ENTRY = path.resolve(__dirname, '..', 'injector', 'runtime-payload.js');
 const activeTargets = new Map();
 let latestRevision = '';
 let lastConnectedPort = null;
+let syncInFlight = null;
 
 function computePayloadRevision() {
   try {
@@ -36,6 +38,15 @@ function composeRuntimeScript(config, revision, activePort) {
 }
 
 async function syncRendererTargets(forceUpdate = false) {
+  if (syncInFlight && !forceUpdate) return syncInFlight;
+  const run = syncRendererTargetsImpl(forceUpdate);
+  syncInFlight = run.finally(() => {
+    if (syncInFlight === run) syncInFlight = null;
+  });
+  return syncInFlight;
+}
+
+async function syncRendererTargetsImpl(forceUpdate = false) {
   const config = readConfig();
   const revision = computePayloadRevision();
   latestRevision = revision;
@@ -131,6 +142,141 @@ function attachHotReloadWatcher() {
   }
 }
 
+function resolveChatCompletionsUrl(rawBaseUrl) {
+  const trimmed = String(rawBaseUrl || 'https://api.openai.com/v1')
+    .trim()
+    .replace(/\/+$/, '');
+  if (!trimmed) return 'https://api.openai.com/v1/chat/completions';
+  if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    const p = parsed.pathname.replace(/\/+$/, '');
+    if (!p || p === '') {
+      parsed.pathname = '/v1/chat/completions';
+      return parsed.toString();
+    }
+    if (/\/(v\d+(?:beta\d*)?|openai)$/i.test(p)) {
+      parsed.pathname = `${p}/chat/completions`;
+      return parsed.toString();
+    }
+    parsed.pathname = `${p}/v1/chat/completions`;
+    return parsed.toString();
+  } catch {
+    return `${trimmed}/chat/completions`;
+  }
+}
+
+function cleanOptimizedPromptOutput(rawText) {
+  let out = String(rawText || '').trim();
+  out = out.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  out = out.replace(/^<OPTIMIZED_PROMPT>\s*/i, '').replace(/\s*<\/OPTIMIZED_PROMPT>$/i, '').trim();
+  const fenceMatch = out.match(/^```(?:markdown|md|text|prompt)?\r?\n([\s\S]*?)\r?\n```$/i);
+  if (fenceMatch && !fenceMatch[1].includes('```')) {
+    out = fenceMatch[1].trim();
+  }
+  return out;
+}
+
+const OPTIMIZER_SYSTEM_PROMPT = [
+  'You are an expert Prompt Refinement Engine built into an AI software engineering IDE.',
+  'Your ONLY job is to rewrite the user draft inside <DRAFT_TO_OPTIMIZE> into a clear, precise, high-signal prompt ready to send to an autonomous AI coding agent.',
+  '',
+  'Strict rules:',
+  '1. NEVER answer, solve, or execute the task. Output ONLY the rewritten prompt text itself — no preambles, no explanations, no surrounding quotes or outer code fences.',
+  '2. Keep the EXACT same language as the user draft (Chinese draft -> Chinese output; English draft -> English output).',
+  '3. Preserve ALL file paths, @mentions, symbol names, slash commands, URLs, CLI commands, error messages, and code snippets verbatim.',
+  '4. Match structure and length proportionally to task complexity:',
+  '   - For coding, debugging, UI, or refactoring drafts: make the objective explicit, clarify expected behavior and edge-case/compatibility constraints without inventing unrequested features.',
+  '   - For general, analytical, or Q&A drafts: sharpen scope, key dimensions, and desired output clarity concisely.'
+].join('\n');
+
+function requestCustomPromptOptimization({ text, contextHint, baseUrl, apiKey, model }) {
+  return new Promise((resolve, reject) => {
+    const endpoint = resolveChatCompletionsUrl(baseUrl);
+    let targetUrl;
+    try {
+      targetUrl = new URL(endpoint);
+    } catch {
+      reject(new Error(`Invalid API Base URL: ${baseUrl}`));
+      return;
+    }
+
+    const userContent = contextHint
+      ? `<CONVERSATION_CONTEXT>\n${String(contextHint).slice(0, 1200)}\n</CONVERSATION_CONTEXT>\n\n<DRAFT_TO_OPTIMIZE>\n${text}\n</DRAFT_TO_OPTIMIZE>`
+      : `<DRAFT_TO_OPTIMIZE>\n${text}\n</DRAFT_TO_OPTIMIZE>`;
+
+    const payload = JSON.stringify({
+      model: model || 'gpt-4o-mini',
+      temperature: 0.3,
+      stream: false,
+      messages: [
+        { role: 'system', content: OPTIMIZER_SYSTEM_PROMPT },
+        { role: 'user', content: userContent }
+      ]
+    });
+
+    const isHttps = targetUrl.protocol === 'https:';
+    const transport = isHttps ? https : http;
+    const headers = {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(payload, 'utf8')
+    };
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+
+    const req = transport.request(
+      targetUrl,
+      {
+        method: 'POST',
+        headers,
+        timeout: 30000
+      },
+      (res) => {
+        let rx = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          rx += chunk;
+        });
+        res.on('end', () => {
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            let errMsg = `HTTP ${res.statusCode}`;
+            try {
+              const parsedErr = JSON.parse(rx);
+              errMsg = parsedErr?.error?.message || parsedErr?.message || errMsg;
+            } catch {
+              if (rx) errMsg = `${errMsg}: ${rx.slice(0, 180)}`;
+            }
+            reject(new Error(errMsg));
+            return;
+          }
+          try {
+            const data = JSON.parse(rx);
+            const rawContent =
+              data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
+            const cleaned = cleanOptimizedPromptOutput(rawContent);
+            if (!cleaned) {
+              reject(new Error('Empty response from custom model endpoint'));
+              return;
+            }
+            resolve(cleaned);
+          } catch (err) {
+            reject(new Error(`Invalid JSON response: ${err.message}`));
+          }
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('Custom API request timed out (30s)'));
+    });
+    req.on('error', (err) => reject(err));
+    req.write(payload);
+    req.end();
+  });
+}
+
 function startBridgeServer() {
   const config = readConfig();
   const port = config.bridgePort || 47835;
@@ -205,6 +351,42 @@ function startBridgeServer() {
         } catch (err) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: err.message }));
+        }
+      });
+      return;
+    }
+
+    if (req.url === '/api/optimize-prompt' && req.method === 'POST') {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => {
+        body += chunk;
+      });
+      req.on('end', async () => {
+        try {
+          const input = JSON.parse(body || '{}');
+          const draft = String(input.text || '').trim();
+          if (!draft) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Draft text is empty' }));
+            return;
+          }
+          const latestCfg = readConfig();
+          const baseUrl = String(input.baseUrl ?? latestCfg.promptOptimizerBaseUrl ?? '').trim();
+          const apiKey = String(input.apiKey ?? latestCfg.promptOptimizerApiKey ?? '').trim();
+          const model = String(input.model ?? latestCfg.promptOptimizerModel ?? '').trim();
+          const optimized = await requestCustomPromptOptimization({
+            text: draft,
+            contextHint: input.contextHint || '',
+            baseUrl,
+            apiKey,
+            model
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, optimized }));
+        } catch (err) {
+          res.writeHead(502, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
         }
       });
       return;

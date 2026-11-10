@@ -45,6 +45,22 @@ if (window.__AGYPLUS_MODAL_RESIZE__) {
   delete window.__AGYPLUS_MODAL_RESIZE__;
 }
 
+if (window.__AGYPLUS_OPT_ABORT__) {
+  try {
+    window.__AGYPLUS_OPT_ABORT__.abort();
+  } catch {}
+  delete window.__AGYPLUS_OPT_ABORT__;
+}
+
+if (Array.isArray(window.__AGYPLUS_OPT_CLEANUPS__)) {
+  for (const fn of window.__AGYPLUS_OPT_CLEANUPS__) {
+    try {
+      if (typeof fn === 'function') fn();
+    } catch {}
+  }
+  delete window.__AGYPLUS_OPT_CLEANUPS__;
+}
+
 const wasModalOpen = Boolean(document.querySelector('[data-agyplus-ext="settings-modal"]'));
 ctx.wasModalOpen = wasModalOpen;
 
@@ -102,6 +118,11 @@ function hydrateState() {
     codeBlockWordWrap: false,
     collapseLongCodeBlocks: false,
     pastePlainTextFix: false,
+    promptOptimizerEnabled: true,
+    promptOptimizerProvider: 'native',
+    promptOptimizerBaseUrl: 'https://api.openai.com/v1',
+    promptOptimizerApiKey: '',
+    promptOptimizerModel: 'gpt-4o-mini',
     thinScrollbars: true,
     language: 'zh-CN',
     bridgePort: 47835,
@@ -139,6 +160,13 @@ function hydrateState() {
   merged.codeBlockWordWrap = Boolean(merged.codeBlockWordWrap);
   merged.collapseLongCodeBlocks = Boolean(merged.collapseLongCodeBlocks);
   merged.pastePlainTextFix = Boolean(merged.pastePlainTextFix);
+  merged.promptOptimizerEnabled = merged.promptOptimizerEnabled !== false;
+  merged.promptOptimizerProvider = merged.promptOptimizerProvider === 'custom' ? 'custom' : 'native';
+  merged.promptOptimizerBaseUrl = String(
+    merged.promptOptimizerBaseUrl ?? 'https://api.openai.com/v1'
+  ).trim();
+  merged.promptOptimizerApiKey = String(merged.promptOptimizerApiKey ?? '').trim();
+  merged.promptOptimizerModel = String(merged.promptOptimizerModel ?? '').trim() || 'gpt-4o-mini';
   merged.thinScrollbars = merged.thinScrollbars !== false;
   merged.language = merged.language === 'en-US' ? 'en-US' : 'zh-CN';
   try {
@@ -173,6 +201,9 @@ ctx.persistState = function persistState(patch = {}, notifyBridge = true) {
   ctx.state.sidebarProjectMaxConvos = clampInt(ctx.state.sidebarProjectMaxConvos, 1, 10, 6);
   ctx.state.colorMode = normalizeColorMode(ctx.state.colorMode);
   ctx.state.colorfulMode = ctx.state.colorMode !== 'off';
+  ctx.state.promptOptimizerEnabled = ctx.state.promptOptimizerEnabled !== false;
+  ctx.state.promptOptimizerProvider =
+    ctx.state.promptOptimizerProvider === 'custom' ? 'custom' : 'native';
   ctx.state.language = ctx.state.language === 'en-US' ? 'en-US' : 'zh-CN';
 
   try {
@@ -210,6 +241,9 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
     `pre:not([data-agyplus-ext] *), code:not([data-agyplus-ext] *), pre code:not([data-agyplus-ext] *), .code-block, .code-line, .line-content, .monaco-editor .view-lines, .xterm, .xterm-rows, .xterm-screen {`,
     `  font-size: var(--agyplus-code-font-size) !important;`,
     `  line-height: 1.5 !important;`,
+    `}`,
+    `.surface-composer-card[data-agyplus-optimizing="true"] {`,
+    `  box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.52), 0 6px 20px -4px rgba(49, 134, 255, 0.24) !important;`,
     `}`
   ];
 
@@ -379,6 +413,16 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
       `html[data-agyplus-colorful] [data-testid="user-input-step"] {`,
       `  border-color: rgba(59, 130, 246, 0.26) !important;`,
       `  background-image: linear-gradient(135deg, rgba(49, 134, 255, 0.085) 0%, rgba(139, 92, 246, 0.045) 100%) !important;`,
+      `}`,
+      `html[data-agyplus-colorful] [data-agyplus-role="prompt-optimize-btn"]:not(:disabled) svg {`,
+      `  color: #818cf8 !important;`,
+      `  filter: drop-shadow(0 0 4px rgba(129, 140, 248, 0.32));`,
+      `}`,
+      `html[data-agyplus-colorful] [data-agyplus-role="prompt-optimize-btn"]:not(:disabled):hover {`,
+      `  background-color: rgba(129, 140, 248, 0.16) !important;`,
+      `}`,
+      `html[data-agyplus-colorful] [data-agyplus-role="prompt-optimize-btn"]:not(:disabled):hover svg {`,
+      `  color: #a78bfa !important;`,
       `}`,
       `html[data-agyplus-colorful] ::-webkit-scrollbar-thumb {`,
       `  background: linear-gradient(180deg, rgba(59, 130, 246, 0.38), rgba(139, 92, 246, 0.38)) !important;`,
@@ -747,6 +791,9 @@ ctx.updateSetting = function updateSetting(patch, notifyBridge = true) {
   ctx.applyTypographyStyles();
   if (patch && 'sidebarProjectMaxConvos' in patch) {
     ctx.applySidebarConvoLimit();
+  }
+  if (typeof ctx.ensurePromptOptimizerButtons === 'function') {
+    ctx.ensurePromptOptimizerButtons();
   }
   if (typeof ctx.refreshModalControls === 'function') {
     ctx.refreshModalControls();

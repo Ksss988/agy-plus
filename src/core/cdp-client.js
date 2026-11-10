@@ -135,7 +135,7 @@ function executeCdpBatch(wsEndpoint, commandList, timeoutMs = 4000) {
             responseMap[parsed.id] = parsed;
             if (awaitingIds.size === 0) {
               clearTimeout(timeoutHandle);
-              sock.end();
+              sock.destroy();
               resolve(responseMap);
               return;
             }
