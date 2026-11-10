@@ -114,43 +114,237 @@ async function resolveFastNativePlanModel(agentService) {
   return modelId;
 }
 
-function serializeLexicalNode(node) {
-  if (!node || typeof node !== 'object') return '';
-  if (node.type === 'linebreak') return '\n';
-  if (typeof node.text === 'string' && node.text.length > 0) return node.text;
-  if (node.type && node.type !== 'root' && node.type !== 'paragraph') {
-    const label =
-      node.displayText ||
-      node.mentionName ||
-      node.label ||
-      node.title ||
-      node.filePath ||
-      node.uri ||
+function classifyLexicalChip(node) {
+  if (!node || typeof node !== 'object') return null;
+  if (node.type !== 'contextScopeItemMention' && node.type !== 'beautifulMention') {
+    return null;
+  }
+  let payload = null;
+  try {
+    if (node.data && typeof node.data.data === 'string') {
+      payload = JSON.parse(node.data.data);
+    }
+  } catch {}
+
+  const mentionText = String(node.data?.mentionText || '').trim();
+  if (
+    node.trigger === '/' ||
+    (payload && (payload.recipe || payload.slashCommand || payload.mcpPrompt))
+  ) {
+    const rawCmd =
+      payload?.recipe?.title ||
+      payload?.recipe?.recipeId ||
+      payload?.slashCommand?.info?.name ||
+      payload?.mcpPrompt?.name ||
+      mentionText ||
+      node.value ||
+      'command';
+    const cmdClean = String(rawCmd).replace(/^\/+/, '');
+    return {
+      kind: 'command',
+      label: `/${cmdClean}`,
+      json: JSON.parse(JSON.stringify(node))
+    };
+  }
+
+  let refName = mentionText;
+  if (!refName && payload) {
+    const uri =
+      payload.file?.absoluteUri ||
+      payload.directory?.absoluteUri ||
+      payload.link?.url ||
+      payload.codeContextItem?.nodeName ||
       '';
-    if (label) return String(label).startsWith('@') ? String(label) : `@${label}`;
+    if (uri) {
+      refName = decodeURIComponent(String(uri)).split(/[\\/]/).filter(Boolean).pop() || uri;
+    }
   }
-  if (Array.isArray(node.children)) {
-    const inner = node.children.map(serializeLexicalNode).join('');
-    return node.type === 'paragraph' ? inner : inner;
-  }
-  return '';
+  if (!refName) refName = String(node.value || 'context');
+  return {
+    kind: 'context',
+    label: refName.startsWith('@') ? refName : `@${refName}`,
+    json: JSON.parse(JSON.stringify(node))
+  };
 }
 
-function extractComposerDraftText(ed) {
-  if (!ed) return '';
+function resolveRawSlashToChipJson(cardEl, rawCmdName) {
+  const cmdLower = String(rawCmdName || '')
+    .replace(/^\/+/, '')
+    .trim()
+    .toLowerCase();
+  if (!cmdLower) return null;
+
+  // Search composer React Fiber slash options first (covers built-in /btw, /plan, /goal, skills, workflows, MCP prompts)
+  if (cardEl) {
+    const fk = Object.keys(cardEl).find((k) => k.startsWith('__reactFiber$'));
+    if (fk && cardEl[fk]) {
+      const visited = new Set();
+      const queue = [cardEl[fk]];
+      let steps = 0;
+      while (queue.length > 0 && steps++ < 500) {
+        const n = queue.shift();
+        if (!n || visited.has(n)) continue;
+        visited.add(n);
+        let h = n.memoizedState;
+        while (h) {
+          const ms = h.memoizedState;
+          const val = Array.isArray(ms) ? ms[0] : ms;
+          if (val && Array.isArray(val.options) && val.options[0]?.item) {
+            for (const opt of val.options) {
+              const sc = opt.item?.scopeItem;
+              const candidates = [
+                opt.customLabel,
+                sc?.value?.title,
+                sc?.value?.recipeId,
+                sc?.value?.info?.name,
+                sc?.value?.name
+              ]
+                .filter(Boolean)
+                .map((s) => String(s).replace(/^\/+/, '').toLowerCase());
+              if (candidates.includes(cmdLower) && typeof opt.key === 'string' && opt.key) {
+                return {
+                  trigger: '@',
+                  value: 'contextScopeItemMention',
+                  data: {
+                    mentionText: opt.customLabel || cmdLower,
+                    data: opt.key
+                  },
+                  type: 'contextScopeItemMention',
+                  version: 1
+                };
+              }
+            }
+          }
+          h = h.next;
+        }
+        if (n.child) queue.push(n.child);
+        if (n.sibling) queue.push(n.sibling);
+      }
+    }
+  }
+
+  // Fallback built-in /btw side-question recipe when inside an active conversation
+  if (cmdLower === 'btw' && document.querySelector('[data-testid="conversation-view"]')) {
+    return {
+      trigger: '@',
+      value: 'contextScopeItemMention',
+      data: {
+        mentionText: 'btw',
+        data: JSON.stringify({
+          recipe: {
+            recipeId: 'btw',
+            title: 'btw',
+            description: 'Ask a quick question without interrupting the main conversation.',
+            uri: 'file:///btw'
+          }
+        })
+      },
+      type: 'contextScopeItemMention',
+      version: 1
+    };
+  }
+
+  return null;
+}
+
+function extractStructuredComposerDraft(ed, cardEl) {
+  const emptyResult = {
+    promptDraftText: '',
+    commandChips: [],
+    contextChips: [],
+    rawLeadingSlash: '',
+    referenceLegend: '',
+    signature: ''
+  };
+  if (!ed) return emptyResult;
+
+  const commandChips = [];
+  const contextChips = [];
+  let rawDraft = '';
+
   const lex = ed.__lexicalEditor;
   if (lex && typeof lex.getEditorState === 'function') {
     try {
       const json = lex.getEditorState().toJSON();
       const blocks = json?.root?.children;
       if (Array.isArray(blocks) && blocks.length > 0) {
-        const lines = blocks.map((b) => serializeLexicalNode(b));
-        const joined = lines.join('\n').trim();
-        if (joined) return joined;
+        const walkNode = (n) => {
+          if (!n || typeof n !== 'object') return '';
+          if (n.type === 'linebreak') return '\n';
+          if (typeof n.text === 'string') return n.text;
+          const chip = classifyLexicalChip(n);
+          if (chip) {
+            if (chip.kind === 'command') {
+              commandChips.push(chip);
+              return '';
+            }
+            const idx = contextChips.length;
+            const token = `@@AGYREF_${idx}@@`;
+            contextChips.push({ ...chip, token });
+            return token;
+          }
+          if (Array.isArray(n.children)) {
+            return n.children.map(walkNode).join('');
+          }
+          return '';
+        };
+        rawDraft = blocks.map(walkNode).join('\n').trim();
       }
     } catch {}
+  } else {
+    rawDraft = String(ed.innerText || '').trim();
   }
-  return String(ed.innerText || '').trim();
+
+  let rawLeadingSlash = '';
+  if (commandChips.length === 0 && rawDraft.startsWith('/')) {
+    const slashMatch = rawDraft.match(/^\/([a-zA-Z][\w-]*)(?:\s+([\s\S]*))?$/);
+    if (slashMatch) {
+      const cmdName = slashMatch[1];
+      const remainder = (slashMatch[2] || '').trim();
+      const promotedChipJson = resolveRawSlashToChipJson(cardEl, cmdName);
+      if (promotedChipJson) {
+        commandChips.push({
+          kind: 'command',
+          label: `/${cmdName}`,
+          json: promotedChipJson
+        });
+        rawDraft = remainder;
+      } else if (remainder) {
+        rawLeadingSlash = `/${cmdName}`;
+        rawDraft = remainder;
+      }
+    }
+  }
+
+  const referenceLegend =
+    contextChips.length > 0
+      ? [
+          '<REFERENCE_PLACEHOLDERS>',
+          ...contextChips.map((c) => `${c.token} represents ${c.label}`),
+          'Keep every @@AGYREF_n@@ token EXACTLY intact (never delete, rename, or alter its characters) at the natural position in the sentence.',
+          '</REFERENCE_PLACEHOLDERS>'
+        ].join('\n')
+      : '';
+
+  const signature = JSON.stringify({
+    cmds: commandChips.map((c) => c.label),
+    refs: contextChips.map((c) => c.label),
+    slash: rawLeadingSlash,
+    body: rawDraft
+  });
+
+  return {
+    promptDraftText: rawDraft,
+    commandChips,
+    contextChips,
+    rawLeadingSlash,
+    referenceLegend,
+    signature
+  };
+}
+
+function extractComposerDraftText(ed, cardEl) {
+  return extractStructuredComposerDraft(ed, cardEl).promptDraftText;
 }
 
 function extractRecentConversationContext() {
@@ -170,25 +364,42 @@ function extractRecentConversationContext() {
   return snippets.join('\n').slice(0, 900);
 }
 
-function writeTextToLexicalComposer(ed, newText) {
+function instantiateChipNode(lex, chipJson) {
+  if (!lex || !chipJson) return null;
+  const entry = lex._nodes?.get(chipJson.type);
+  const Klass = entry?.klass;
+  if (Klass && typeof Klass.importJSON === 'function') {
+    try {
+      return Klass.importJSON(chipJson);
+    } catch {}
+  }
+  return null;
+}
+
+function writeStructuredComposerContent(
+  ed,
+  { text, commandChips = [], contextChips = [], rawLeadingSlash = '' }
+) {
   if (!ed) return;
-  const normalized = String(newText || '')
+  const normalized = String(text || '')
     .replace(/\r\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  if (!normalized) return;
+  if (!normalized && commandChips.length === 0) return;
 
   const lines = normalized
-    .split(/\n+/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length === 0) return;
+    ? normalized
+        .split(/\n+/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+    : [''];
+  if (lines.length === 0) lines.push('');
 
   const lex = ed.__lexicalEditor;
   const ParaKlass = lex?._nodes?.get('paragraph')?.klass;
   const TextKlass = lex?._nodes?.get('text')?.klass;
 
-  // Primary atomic Lexical state replacement: works reliably even when editor blurred or window unfocused
+  // Primary atomic Lexical AST reconstruction (preserves real command & context scope mention nodes!)
   if (lex && typeof lex.update === 'function' && ParaKlass && TextKlass) {
     let replaced = false;
     lex.update(() => {
@@ -197,31 +408,98 @@ function writeTextToLexicalComposer(ed, newText) {
       if (!root || typeof root.clear !== 'function') return;
       const writableRoot = typeof root.getWritable === 'function' ? root.getWritable() : root;
       writableRoot.clear();
-      let lastPara = null;
-      for (const line of lines) {
+
+      const usedRefIndices = new Set();
+      const paragraphs = [];
+
+      for (let i = 0; i < lines.length; i++) {
         const p = new ParaKlass();
-        if (line) {
-          p.append(new TextKlass(line));
+        if (i === 0) {
+          for (const cmdChip of commandChips) {
+            const node = instantiateChipNode(lex, cmdChip.json);
+            if (node) {
+              p.append(node);
+              p.append(new TextKlass(' '));
+            } else {
+              p.append(new TextKlass(`${cmdChip.label} `));
+            }
+          }
+          if (rawLeadingSlash) {
+            p.append(new TextKlass(`${rawLeadingSlash} `));
+          }
         }
+
+        const lineStr = lines[i];
+        if (lineStr) {
+          const parts = lineStr.split(/(@@AGYREF_\d+@@)/g);
+          for (const part of parts) {
+            if (!part) continue;
+            const refMatch = part.match(/^@@AGYREF_(\d+)@@$/);
+            if (refMatch) {
+              const refIdx = Number(refMatch[1]);
+              const refChip = contextChips[refIdx];
+              const refNode = refChip ? instantiateChipNode(lex, refChip.json) : null;
+              if (refNode) {
+                usedRefIndices.add(refIdx);
+                p.append(refNode);
+              } else if (refChip) {
+                usedRefIndices.add(refIdx);
+                p.append(new TextKlass(refChip.label));
+              }
+            } else {
+              p.append(new TextKlass(part));
+            }
+          }
+        }
+
         writableRoot.append(p);
-        lastPara = p;
+        paragraphs.push(p);
       }
+
+      // Safety net: if the LLM dropped any @@AGYREF_n@@ placeholder, keep those context chips at the start of paragraph 0
+      if (paragraphs.length > 0 && contextChips.length > 0) {
+        const firstP = paragraphs[0];
+        const firstAnchor = firstP.getFirstChild ? firstP.getFirstChild() : null;
+        for (let idx = 0; idx < contextChips.length; idx++) {
+          if (usedRefIndices.has(idx)) continue;
+          const refNode = instantiateChipNode(lex, contextChips[idx].json);
+          if (!refNode) continue;
+          const spaceNode = new TextKlass(' ');
+          if (firstAnchor && typeof firstAnchor.insertBefore === 'function' && commandChips.length === 0) {
+            firstAnchor.insertBefore(refNode);
+            firstAnchor.insertBefore(spaceNode);
+          } else {
+            firstP.append( spaceNode );
+            firstP.append( refNode );
+          }
+        }
+      }
+
+      const lastPara = paragraphs[paragraphs.length - 1];
       if (lastPara && typeof lastPara.selectEnd === 'function') {
         lastPara.selectEnd();
       }
       replaced = true;
     });
+
     if (replaced) {
       ed.focus();
       return;
     }
   }
 
-  // Fallback DOM replacement
+  // Fallback plain DOM replacement
   ed.focus();
   document.execCommand('selectAll', false, null);
   document.execCommand('delete', false, null);
-  for (let i = 0; i < lines.length; i++) {
+  const fallbackPrefix = [
+    ...commandChips.map((c) => c.label),
+    rawLeadingSlash
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const fullLines = lines.map((l, idx) => (idx === 0 && fallbackPrefix ? `${fallbackPrefix} ${l}` : l));
+  for (let i = 0; i < fullLines.length; i++) {
     if (i > 0) {
       ed.dispatchEvent(
         new InputEvent('beforeinput', {
@@ -231,10 +509,14 @@ function writeTextToLexicalComposer(ed, newText) {
         })
       );
     }
-    if (lines[i]) {
-      document.execCommand('insertText', false, lines[i]);
+    if (fullLines[i]) {
+      document.execCommand('insertText', false, fullLines[i]);
     }
   }
+}
+
+function writeTextToLexicalComposer(ed, newText) {
+  writeStructuredComposerContent(ed, { text: newText });
 }
 
 function showComposerToast(cardEl, message, isError = true) {
@@ -506,17 +788,20 @@ function syncBarVisualState(bar, ed) {
   const restoreBtn = bar.querySelector('[data-agyplus-role="prompt-restore-btn"]');
   if (!optBtn || !restoreBtn) return;
 
+  const cardEl = ed.closest('.surface-composer-card');
   const isRunning = bar.getAttribute('data-running') === 'true';
-  const currentText = extractComposerDraftText(ed);
-  const hasDraft = currentText.length > 0;
+  const structured = extractStructuredComposerDraft(ed, cardEl);
+  const hasDraft = structured.promptDraftText.length > 0;
   const snap = editorSnapshots.get(ed);
 
-  if (!hasDraft && snap && !isRunning) {
+  if (!hasDraft && structured.commandChips.length === 0 && snap && !isRunning) {
     editorSnapshots.delete(ed);
   }
 
   const activeSnap = editorSnapshots.get(ed);
-  const showRestore = Boolean(activeSnap && hasDraft && !isRunning && currentText !== activeSnap.rawText);
+  const showRestore = Boolean(
+    activeSnap && hasDraft && !isRunning && structured.signature !== activeSnap.signature
+  );
   const nextRestoreDisplay = showRestore ? 'inline-flex' : 'none';
   if (restoreBtn.style.display !== nextRestoreDisplay) {
     restoreBtn.style.display = nextRestoreDisplay;
@@ -570,11 +855,12 @@ ctx.runPromptOptimizationForCard = async function runPromptOptimizationForCard(c
     return;
   }
 
-  const draftText = extractComposerDraftText(ed);
+  const structured = extractStructuredComposerDraft(ed, cardEl);
+  const draftText = structured.promptDraftText;
   if (!draftText) {
     showComposerToast(
       cardEl,
-      optT('请先在输入框中写下简要需求草稿', 'Please enter a brief prompt draft first'),
+      optT('请先在指令后输入需要优化的提示词草稿', 'Please enter prompt draft text to optimize'),
       false
     );
     ed.focus();
@@ -597,21 +883,28 @@ ctx.runPromptOptimizationForCard = async function runPromptOptimizationForCard(c
   syncBarVisualState(bar, ed);
 
   try {
-    const contextHint = extractRecentConversationContext();
+    const recentCtx = extractRecentConversationContext();
+    const combinedContextHint = [recentCtx, structured.referenceLegend].filter(Boolean).join('\n\n');
     const providerMode = ctx.state.promptOptimizerProvider === 'custom' ? 'custom' : 'native';
     const optimized =
       providerMode === 'custom'
-        ? await optimizeViaCustomChannel(draftText, contextHint, abortCtrl.signal)
-        : await optimizeViaNativeChannel(draftText, contextHint, abortCtrl.signal);
+        ? await optimizeViaCustomChannel(draftText, combinedContextHint, abortCtrl.signal)
+        : await optimizeViaNativeChannel(draftText, combinedContextHint, abortCtrl.signal);
 
     if (abortCtrl.signal.aborted) return;
 
-    if (optimized && optimized !== draftText) {
+    if (optimized && (optimized !== draftText || structured.commandChips.length > 0)) {
       editorSnapshots.set(ed, {
         rawText: draftText,
+        signature: structured.signature,
         editorState: savedEditorState
       });
-      writeTextToLexicalComposer(ed, optimized);
+      writeStructuredComposerContent(ed, {
+        text: optimized,
+        commandChips: structured.commandChips,
+        contextChips: structured.contextChips,
+        rawLeadingSlash: structured.rawLeadingSlash
+      });
     }
   } catch (err) {
     if (err && err.name === 'AbortError') return;
