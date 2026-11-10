@@ -128,6 +128,10 @@ async function runCli() {
   }
 
   if (subcommand === 'reload') {
+    const health = await getBridgeHealth(config.bridgePort);
+    if (health && (health.protocolVersion || 1) < BRIDGE_PROTOCOL_VERSION) {
+      await ensureFreshBackgroundBridge(config.bridgePort);
+    }
     const result = await syncRendererTargets(true);
     if (!result.connected) {
       console.error(`[agy-plus] Could not find any active Antigravity CDP endpoint.`);

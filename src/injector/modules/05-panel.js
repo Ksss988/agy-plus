@@ -879,7 +879,104 @@ function renderGeneralTab(container) {
     )
   );
 
+  function createCompactInput({ value, placeholder, type = 'text', widthPx = 220, onSave }) {
+    const inp = document.createElement('input');
+    inp.type = type;
+    inp.value = value || '';
+    inp.placeholder = placeholder || '';
+    inp.spellcheck = false;
+    inp.autocomplete = 'off';
+    inp.className =
+      'rounded-md border border-border bg-secondary/40 text-foreground outline-none focus:border-primary transition-colors font-mono';
+    inp.style.width = `${widthPx}px`;
+    inp.style.height = '28px';
+    inp.style.padding = '0 8px';
+    inp.style.fontSize = '12px';
+    inp.addEventListener('input', () => {
+      onSave(inp.value, false);
+    });
+    inp.addEventListener('change', () => {
+      onSave(inp.value, true);
+    });
+    inp.addEventListener('blur', () => {
+      onSave(inp.value, true);
+    });
+    return inp;
+  }
+
   const inputSec = createSection(t('输入', 'Input'));
+  inputSec.card.appendChild(
+    createRow(
+      t('输入框提示词优化按钮', 'Prompt Optimizer Button'),
+      createSwitch(
+        ctx.state.promptOptimizerEnabled !== false,
+        (next) => ctx.updateSetting({ promptOptimizerEnabled: next })
+      ),
+      t(
+        '在输入框底部工具栏显示 ✨ 智能提示词优化按钮（快捷键 Alt+O），支持原地替换与一键还原',
+        'Show ✨ Prompt Optimizer button in the composer footer (shortcut Alt+O) with one-click undo'
+      )
+    )
+  );
+
+  if (ctx.state.promptOptimizerEnabled !== false) {
+    inputSec.card.appendChild(
+      createRow(
+        t('提示词优化通道', 'Optimizer Channel'),
+        createToggleGroup(
+          [
+            { value: 'native', label: t('内置免配', 'Built-in') },
+            { value: 'custom', label: t('自定义 API', 'Custom API') }
+          ],
+          ctx.state.promptOptimizerProvider === 'custom' ? 'custom' : 'native',
+          (next) => ctx.updateSetting({ promptOptimizerProvider: next })
+        ),
+        t(
+          '内置免配：零配置直接复用当前登录账号轻量模型；自定义 API：兼容 OpenAI / DeepSeek / Gemini 等接口',
+          'Built-in: zero-config using your signed-in lightweight model; Custom API: OpenAI-compatible endpoint'
+        )
+      )
+    );
+
+    if (ctx.state.promptOptimizerProvider === 'custom') {
+      inputSec.card.appendChild(
+        createRow(
+          t('接口地址', 'API Base URL'),
+          createCompactInput({
+            value: ctx.state.promptOptimizerBaseUrl,
+            placeholder: 'https://api.openai.com/v1',
+            widthPx: 236,
+            onSave: (val, sync) => ctx.persistState({ promptOptimizerBaseUrl: val.trim() }, sync)
+          })
+        )
+      );
+      inputSec.card.appendChild(
+        createRow(
+          'API Key',
+          createCompactInput({
+            value: ctx.state.promptOptimizerApiKey,
+            placeholder: 'sk-...',
+            type: 'password',
+            widthPx: 236,
+            onSave: (val, sync) => ctx.persistState({ promptOptimizerApiKey: val.trim() }, sync)
+          })
+        )
+      );
+      inputSec.card.appendChild(
+        createRow(
+          t('模型名称', 'Model ID'),
+          createCompactInput({
+            value: ctx.state.promptOptimizerModel,
+            placeholder: 'gpt-4o-mini',
+            widthPx: 180,
+            onSave: (val, sync) =>
+              ctx.persistState({ promptOptimizerModel: val.trim() || 'gpt-4o-mini' }, sync)
+          })
+        )
+      );
+    }
+  }
+
   inputSec.card.appendChild(
     createRow(
       t('粘贴富文本自动转纯文本', 'Paste Rich Text as Plain Text'),

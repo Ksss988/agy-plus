@@ -36,6 +36,11 @@ const DEFAULT_CONFIG = {
   codeBlockWordWrap: false,
   collapseLongCodeBlocks: false,
   pastePlainTextFix: false,
+  promptOptimizerEnabled: true,
+  promptOptimizerProvider: 'native',
+  promptOptimizerBaseUrl: 'https://api.openai.com/v1',
+  promptOptimizerApiKey: '',
+  promptOptimizerModel: 'gpt-4o-mini',
   thinScrollbars: true,
   language: 'zh-CN',
   labs: { ...DEFAULT_LABS },
@@ -115,6 +120,14 @@ function normalizeConfig(raw = {}) {
   base.codeBlockWordWrap = Boolean(base.codeBlockWordWrap);
   base.collapseLongCodeBlocks = Boolean(base.collapseLongCodeBlocks);
   base.pastePlainTextFix = Boolean(base.pastePlainTextFix);
+  base.promptOptimizerEnabled = base.promptOptimizerEnabled !== false;
+  base.promptOptimizerProvider = base.promptOptimizerProvider === 'custom' ? 'custom' : 'native';
+  base.promptOptimizerBaseUrl = String(
+    base.promptOptimizerBaseUrl ?? DEFAULT_CONFIG.promptOptimizerBaseUrl
+  ).trim();
+  base.promptOptimizerApiKey = String(base.promptOptimizerApiKey ?? '').trim();
+  base.promptOptimizerModel =
+    String(base.promptOptimizerModel ?? '').trim() || DEFAULT_CONFIG.promptOptimizerModel;
   base.thinScrollbars = base.thinScrollbars !== false;
   base.language = normalizeLanguage(base.language);
   base.labs = normalizeLabs(raw.labs);

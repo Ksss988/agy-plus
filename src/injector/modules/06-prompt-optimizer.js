@@ -1,0 +1,712 @@
+const OPTIMIZER_BAR_ATTR = 'prompt-optimizer-bar';
+const OPTIMIZER_TOAST_ATTR = 'prompt-optimizer-toast';
+
+const SPARKLE_WAND_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/></svg>`;
+
+const SPINNER_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" class="animate-spin"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`;
+
+const RESTORE_UNDO_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>`;
+
+const NATIVE_OPTIMIZER_PROMPT_HEADER = [
+  'You are an expert Prompt Refinement Engine integrated into an AI software engineering IDE.',
+  'Your ONLY task is to rewrite the user draft inside <DRAFT_TO_OPTIMIZE> into a clear, precise, well-structured prompt ready to send to an autonomous AI coding agent.',
+  '',
+  'Strict rules:',
+  '1. Your tools are disabled. NEVER answer, solve, or execute the user request. Output ONLY the rewritten prompt text itself — no preambles (such as "Here is the refined prompt:" or "优化后的提示词："), no explanations, and no outer markdown code fences.',
+  '2. Keep the EXACT same language as the user draft (Chinese draft -> Chinese output; English draft -> English output).',
+  '3. Preserve ALL file paths, @mentions, symbol names, slash commands, URLs, CLI flags, error logs, and inline code snippets verbatim.',
+  '4. Keep length proportional to complexity:',
+  '   - For coding, bugfix, UI, or refactoring drafts: clarify the objective, expected behavior, and compatibility/verification expectations concisely without inventing unrequested features.',
+  '   - For general, analytical, or Q&A drafts: sharpen scope, key dimensions, and desired output clarity.'
+].join('\n');
+
+const editorSnapshots = new WeakMap();
+const editorCleanupFns = new WeakMap();
+let cachedAgentService = null;
+let cachedFastPlanModel = null;
+let cachedFastPlanModelAt = 0;
+
+function optT(zh, en) {
+  return ctx.state.language === 'en-US' ? en : zh;
+}
+
+function cleanOptimizedText(rawText) {
+  let out = String(rawText || '').trim();
+  out = out.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  out = out.replace(/^<OPTIMIZED_PROMPT>\s*/i, '').replace(/\s*<\/OPTIMIZED_PROMPT>$/i, '').trim();
+  const fenceMatch = out.match(/^```(?:markdown|md|text|prompt)?\r?\n([\s\S]*?)\r?\n```$/i);
+  if (fenceMatch && !fenceMatch[1].includes('```')) {
+    out = fenceMatch[1].trim();
+  }
+  return out;
+}
+
+function discoverAgentService() {
+  if (cachedAgentService && typeof cachedAgentService.startCascade === 'function') {
+    return cachedAgentService;
+  }
+  const rootEl =
+    document.querySelector('#root, [data-testid="conversation-view"], [role="navigation"]') ||
+    document.body?.firstElementChild;
+  if (!rootEl) return null;
+
+  const fk = Object.keys(rootEl).find(
+    (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactContainer$')
+  );
+  if (!fk || !rootEl[fk]) return null;
+
+  const visited = new Set();
+  const queue = [rootEl[fk]];
+  let steps = 0;
+  while (queue.length > 0 && steps++ < 900) {
+    const node = queue.shift();
+    if (!node || visited.has(node)) continue;
+    visited.add(node);
+
+    const val = node.memoizedProps?.value;
+    if (val && typeof val === 'object') {
+      if (typeof val.startCascade === 'function') {
+        cachedAgentService = val;
+        return val;
+      }
+      for (const sub of Object.values(val)) {
+        if (sub && typeof sub === 'object' && typeof sub.startCascade === 'function') {
+          cachedAgentService = sub;
+          return sub;
+        }
+      }
+    }
+    if (node.child) queue.push(node.child);
+    if (node.sibling) queue.push(node.sibling);
+  }
+  return null;
+}
+
+async function resolveFastNativePlanModel(agentService) {
+  const now = Date.now();
+  if (cachedFastPlanModel && now - cachedFastPlanModelAt < 600000) {
+    return cachedFastPlanModel;
+  }
+  const resp = await agentService.getUserStatus({});
+  const configs = resp?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+  const chosen =
+    configs.find((c) => /flash/i.test(c.label || '') && /low/i.test(c.label || '')) ||
+    configs.find((c) => /flash/i.test(c.label || '')) ||
+    configs.find((c) => /low/i.test(c.label || '')) ||
+    configs[0];
+  const modelId = chosen?.modelOrAlias?.choice?.value ?? chosen?.modelOrAlias?.value;
+  if (!modelId) {
+    throw new Error(optT('未检测到可用模型，请确认已登录账号', 'No available model found; please sign in'));
+  }
+  cachedFastPlanModel = modelId;
+  cachedFastPlanModelAt = now;
+  return modelId;
+}
+
+function serializeLexicalNode(node) {
+  if (!node || typeof node !== 'object') return '';
+  if (node.type === 'linebreak') return '\n';
+  if (typeof node.text === 'string' && node.text.length > 0) return node.text;
+  if (node.type && node.type !== 'root' && node.type !== 'paragraph') {
+    const label =
+      node.displayText ||
+      node.mentionName ||
+      node.label ||
+      node.title ||
+      node.filePath ||
+      node.uri ||
+      '';
+    if (label) return String(label).startsWith('@') ? String(label) : `@${label}`;
+  }
+  if (Array.isArray(node.children)) {
+    const inner = node.children.map(serializeLexicalNode).join('');
+    return node.type === 'paragraph' ? inner : inner;
+  }
+  return '';
+}
+
+function extractComposerDraftText(ed) {
+  if (!ed) return '';
+  const lex = ed.__lexicalEditor;
+  if (lex && typeof lex.getEditorState === 'function') {
+    try {
+      const json = lex.getEditorState().toJSON();
+      const blocks = json?.root?.children;
+      if (Array.isArray(blocks) && blocks.length > 0) {
+        const lines = blocks.map((b) => serializeLexicalNode(b));
+        const joined = lines.join('\n').trim();
+        if (joined) return joined;
+      }
+    } catch {}
+  }
+  return String(ed.innerText || '').trim();
+}
+
+function extractRecentConversationContext() {
+  const view = document.querySelector('[data-testid="conversation-view"]');
+  if (!view) return '';
+  const steps = [
+    ...view.querySelectorAll('[data-testid="user-input-step"], [data-testid="planner-response-text"]')
+  ].slice(-3);
+  if (steps.length === 0) return '';
+  const snippets = steps
+    .map((el) => {
+      const role = el.getAttribute('data-testid') === 'user-input-step' ? 'User' : 'Assistant';
+      const txt = String(el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 280);
+      return txt ? `${role}: ${txt}` : '';
+    })
+    .filter(Boolean);
+  return snippets.join('\n').slice(0, 900);
+}
+
+function writeTextToLexicalComposer(ed, newText) {
+  if (!ed) return;
+  const normalized = String(newText || '').replace(/\r\n/g, '\n').trim();
+  if (!normalized) return;
+
+  ed.focus();
+  document.execCommand('selectAll', false, null);
+  document.execCommand('delete', false, null);
+
+  const lines = normalized.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0) {
+      ed.dispatchEvent(
+        new InputEvent('beforeinput', {
+          inputType: 'insertParagraph',
+          bubbles: true,
+          cancelable: true
+        })
+      );
+    }
+    if (lines[i]) {
+      document.execCommand('insertText', false, lines[i]);
+    }
+  }
+}
+
+function showComposerToast(cardEl, message, isError = true) {
+  document.querySelectorAll(`[data-agyplus-ext="${OPTIMIZER_TOAST_ATTR}"]`).forEach((n) => n.remove());
+  if (!cardEl) return;
+
+  const toast = document.createElement('div');
+  toast.setAttribute('data-agyplus-ext', OPTIMIZER_TOAST_ATTR);
+  toast.setAttribute('translate', 'no');
+  toast.style.cssText = [
+    'position:absolute',
+    'right:8px',
+    'bottom:calc(100% + 8px)',
+    'z-index:60',
+    'max-width:340px',
+    'padding:6px 10px',
+    'border-radius:8px',
+    'font-size:12px',
+    'line-height:1.4',
+    'pointer-events:none',
+    'box-shadow:0 8px 20px -4px rgba(0,0,0,0.45)',
+    isError
+      ? 'background:rgba(127,29,29,0.94);color:#fecaca;border:1px solid rgba(248,113,113,0.4);'
+      : 'background:var(--secondary,#27272a);color:var(--foreground,#fafafa);border:1px solid var(--border,#3f3f46);'
+  ].join(';');
+  toast.textContent = message;
+  cardEl.appendChild(toast);
+
+  setTimeout(() => {
+    toast.remove();
+  }, 3200);
+}
+
+async function optimizeViaNativeChannel(draftText, contextHint, signal) {
+  const agentService = discoverAgentService();
+  if (!agentService) {
+    throw new Error(optT('内置模型服务尚未就绪', 'Built-in model service is not ready'));
+  }
+
+  const planModel = await resolveFastNativePlanModel(agentService);
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+  const cascadeId = crypto.randomUUID();
+  let provider = null;
+
+  const onAbort = () => {
+    try {
+      agentService.cancelCascadeInvocation?.({ cascadeId });
+    } catch {}
+  };
+  if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    await agentService.startCascade({
+      cascadeId,
+      trajectoryType: 23, // Ephemeral hidden background trajectory (never shown in sidebar)
+      source: 1,
+      signal
+    });
+
+    provider = agentService.createAgentStateProviderForConvo(cascadeId, {
+      initialStepsSlice: { startIndex: 0 },
+      initialGeneratorMetadatasSlice: { startIndex: 0, endIndexExclusive: 0 },
+      initialExecutorMetadatasSlice: { startIndex: 0, endIndexExclusive: 0 }
+    });
+
+    const completionPromise = new Promise((resolve, reject) => {
+      const timeoutId = setTimeout(() => {
+        reject(new Error(optT('提示词优化响应超时', 'Prompt optimization timed out')));
+      }, 28000);
+
+      const cleanupTimer = () => clearTimeout(timeoutId);
+      if (signal) {
+        signal.addEventListener(
+          'abort',
+          () => {
+            cleanupTimer();
+            reject(new DOMException('Aborted', 'AbortError'));
+          },
+          { once: true }
+        );
+      }
+
+      let sawActive = false;
+      const inspectState = (st) => {
+        if (!st) return;
+        if (st.status === 2 || st.status === 4) sawActive = true;
+
+        const steps = st.trajectorySlice?.stepsInSlice || [];
+        let reply = '';
+        for (let i = steps.length - 1; i >= 0; i--) {
+          const s = steps[i];
+          if (s?.step?.case === 'plannerResponse' && s.step.value?.response) {
+            reply = s.step.value.response.trim();
+            break;
+          }
+        }
+
+        const stepErr = st.trajectorySlice?.lastStepError;
+        if (stepErr && st.status === 1) {
+          cleanupTimer();
+          reject(
+            new Error(
+              stepErr.userErrorMessage ||
+                stepErr.shortError ||
+                stepErr.fullError ||
+                optT('模型生成失败', 'Model generation failed')
+            )
+          );
+          return;
+        }
+
+        if ((sawActive || reply) && st.status === 1 && reply) {
+          cleanupTimer();
+          resolve(reply);
+        }
+      };
+
+      provider.onDidChange(inspectState);
+      inspectState(provider.getState?.());
+    });
+
+    const promptBody = contextHint
+      ? `${NATIVE_OPTIMIZER_PROMPT_HEADER}\n\n<CONVERSATION_CONTEXT>\n${contextHint}\n</CONVERSATION_CONTEXT>\n\n<DRAFT_TO_OPTIMIZE>\n${draftText}\n</DRAFT_TO_OPTIMIZE>`
+      : `${NATIVE_OPTIMIZER_PROMPT_HEADER}\n\n<DRAFT_TO_OPTIMIZE>\n${draftText}\n</DRAFT_TO_OPTIMIZE>`;
+
+    await agentService.sendUserCascadeMessage({
+      cascadeId,
+      items: [{ chunk: { case: 'text', value: promptBody } }],
+      cascadeConfig: {
+        plannerConfig: {
+          planModel,
+          toolConfig: { forceDisableToolCalling: true },
+          plannerTypeConfig: { case: 'conversational', value: {} }
+        },
+        executorConfig: { useCoreDirect: true }
+      },
+      signal
+    });
+
+    const rawReply = await completionPromise;
+    const cleaned = cleanOptimizedText(rawReply);
+    if (!cleaned) {
+      throw new Error(optT('未获取到有效优化结果', 'Empty optimization result'));
+    }
+    return cleaned;
+  } finally {
+    if (signal) signal.removeEventListener('abort', onAbort);
+    if (provider) {
+      try {
+        provider.dispose();
+      } catch {}
+    }
+    try {
+      await agentService.deleteCascadeTrajectory(cascadeId);
+    } catch {}
+  }
+}
+
+function resolveRendererChatUrl(rawBaseUrl) {
+  const trimmed = String(rawBaseUrl || 'https://api.openai.com/v1')
+    .trim()
+    .replace(/\/+$/, '');
+  if (!trimmed) return 'https://api.openai.com/v1/chat/completions';
+  if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    const p = parsed.pathname.replace(/\/+$/, '');
+    if (!p) {
+      parsed.pathname = '/v1/chat/completions';
+      return parsed.toString();
+    }
+    if (/\/(v\d+(?:beta\d*)?|openai)$/i.test(p)) {
+      parsed.pathname = `${p}/chat/completions`;
+      return parsed.toString();
+    }
+    parsed.pathname = `${p}/v1/chat/completions`;
+    return parsed.toString();
+  } catch {
+    return `${trimmed}/chat/completions`;
+  }
+}
+
+async function optimizeViaCustomChannel(draftText, contextHint, signal) {
+  const port = ctx.state.bridgePort || 47835;
+  const baseUrl = String(ctx.state.promptOptimizerBaseUrl || '').trim();
+  const apiKey = String(ctx.state.promptOptimizerApiKey || '').trim();
+  const model = String(ctx.state.promptOptimizerModel || '').trim() || 'gpt-4o-mini';
+
+  if (!baseUrl) {
+    throw new Error(
+      optT('请先在 AGY+ 常规设置中配置接口地址', 'Please configure API Base URL in AGY+ General settings')
+    );
+  }
+
+  let bridgeRes = null;
+  try {
+    bridgeRes = await fetch(`http://127.0.0.1:${port}/api/optimize-prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: draftText,
+        contextHint,
+        baseUrl,
+        apiKey,
+        model
+      }),
+      signal
+    });
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw err;
+    bridgeRes = null;
+  }
+
+  if (bridgeRes) {
+    let data = null;
+    try {
+      data = await bridgeRes.json();
+    } catch {}
+    if (!bridgeRes.ok || !data || !data.ok) {
+      throw new Error(data?.error || `HTTP ${bridgeRes.status}`);
+    }
+    return data.optimized;
+  }
+
+  // Fallback to direct renderer fetch if background bridge is offline
+  const directUrl = resolveRendererChatUrl(baseUrl);
+  const headers = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const userContent = contextHint
+    ? `<CONVERSATION_CONTEXT>\n${String(contextHint).slice(0, 1200)}\n</CONVERSATION_CONTEXT>\n\n<DRAFT_TO_OPTIMIZE>\n${draftText}\n</DRAFT_TO_OPTIMIZE>`
+    : `<DRAFT_TO_OPTIMIZE>\n${draftText}\n</DRAFT_TO_OPTIMIZE>`;
+
+  const directRes = await fetch(directUrl, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model,
+      temperature: 0.3,
+      stream: false,
+      messages: [
+        { role: 'system', content: NATIVE_OPTIMIZER_PROMPT_HEADER },
+        { role: 'user', content: userContent }
+      ]
+    }),
+    signal
+  });
+
+  const rawJson = await directRes.json().catch(() => null);
+  if (!directRes.ok) {
+    throw new Error(rawJson?.error?.message || `HTTP ${directRes.status}`);
+  }
+  const cleaned = cleanOptimizedText(
+    rawJson?.choices?.[0]?.message?.content ?? rawJson?.choices?.[0]?.text ?? ''
+  );
+  if (!cleaned) {
+    throw new Error(optT('未获取到有效优化结果', 'Empty optimization result'));
+  }
+  return cleaned;
+}
+
+function setAttrIfDiff(el, attr, val) {
+  if (el.getAttribute(attr) !== val) el.setAttribute(attr, val);
+}
+
+function syncBarVisualState(bar, ed) {
+  if (!bar || !ed) return;
+  const optBtn = bar.querySelector('[data-agyplus-role="prompt-optimize-btn"]');
+  const restoreBtn = bar.querySelector('[data-agyplus-role="prompt-restore-btn"]');
+  if (!optBtn || !restoreBtn) return;
+
+  const isRunning = bar.getAttribute('data-running') === 'true';
+  const currentText = extractComposerDraftText(ed);
+  const hasDraft = currentText.length > 0;
+  const snap = editorSnapshots.get(ed);
+
+  if (!hasDraft && snap && !isRunning) {
+    editorSnapshots.delete(ed);
+  }
+
+  const activeSnap = editorSnapshots.get(ed);
+  const showRestore = Boolean(activeSnap && hasDraft && !isRunning && currentText !== activeSnap.rawText);
+  const nextRestoreDisplay = showRestore ? 'inline-flex' : 'none';
+  if (restoreBtn.style.display !== nextRestoreDisplay) {
+    restoreBtn.style.display = nextRestoreDisplay;
+  }
+  const nextRestoreTitle = optT('还原优化前的原始提示词', 'Restore original prompt before optimization');
+  if (restoreBtn.title !== nextRestoreTitle) {
+    restoreBtn.title = nextRestoreTitle;
+  }
+
+  if (isRunning) {
+    if (optBtn.disabled !== false) optBtn.disabled = false;
+    if (optBtn.style.opacity !== '1') optBtn.style.opacity = '1';
+    if (optBtn.style.cursor !== 'pointer') optBtn.style.cursor = 'pointer';
+    if (optBtn.getAttribute('data-icon-state') !== 'spinner') {
+      optBtn.setAttribute('data-icon-state', 'spinner');
+      optBtn.innerHTML = SPINNER_SVG;
+    }
+    const runTitle = optT('正在优化提示词… 点击取消', 'Optimizing prompt… Click to cancel');
+    if (optBtn.title !== runTitle) optBtn.title = runTitle;
+  } else {
+    if (optBtn.getAttribute('data-icon-state') !== 'wand') {
+      optBtn.setAttribute('data-icon-state', 'wand');
+      optBtn.innerHTML = SPARKLE_WAND_SVG;
+    }
+    const nextDisabled = !hasDraft;
+    if (optBtn.disabled !== nextDisabled) optBtn.disabled = nextDisabled;
+    const nextOpacity = hasDraft ? '1' : '0.38';
+    if (optBtn.style.opacity !== nextOpacity) optBtn.style.opacity = nextOpacity;
+    const nextCursor = hasDraft ? 'pointer' : 'not-allowed';
+    if (optBtn.style.cursor !== nextCursor) optBtn.style.cursor = nextCursor;
+    const idleTitle = hasDraft
+      ? optT('智能优化提示词 (Alt+O)', 'Optimize Prompt (Alt+O)')
+      : optT('输入草稿后点击优化提示词 (Alt+O)', 'Enter a draft to optimize prompt (Alt+O)');
+    if (optBtn.title !== idleTitle) optBtn.title = idleTitle;
+  }
+}
+
+ctx.runPromptOptimizationForCard = async function runPromptOptimizationForCard(cardEl) {
+  if (!cardEl) return;
+  const ed = cardEl.querySelector('[data-lexical-editor="true"]');
+  const bar = cardEl.querySelector(`[data-agyplus-ext="${OPTIMIZER_BAR_ATTR}"]`);
+  if (!ed || !bar) return;
+
+  // Toggle-cancel if already running on this card
+  if (bar.getAttribute('data-running') === 'true') {
+    if (window.__AGYPLUS_OPT_ABORT__) {
+      try {
+        window.__AGYPLUS_OPT_ABORT__.abort();
+      } catch {}
+    }
+    return;
+  }
+
+  const draftText = extractComposerDraftText(ed);
+  if (!draftText) {
+    showComposerToast(
+      cardEl,
+      optT('请先在输入框中写下简要需求草稿', 'Please enter a brief prompt draft first'),
+      false
+    );
+    ed.focus();
+    return;
+  }
+
+  if (window.__AGYPLUS_OPT_ABORT__) {
+    try {
+      window.__AGYPLUS_OPT_ABORT__.abort();
+    } catch {}
+  }
+
+  const lex = ed.__lexicalEditor;
+  const savedEditorState = lex && typeof lex.getEditorState === 'function' ? lex.getEditorState() : null;
+  const abortCtrl = new AbortController();
+  window.__AGYPLUS_OPT_ABORT__ = abortCtrl;
+
+  bar.setAttribute('data-running', 'true');
+  cardEl.setAttribute('data-agyplus-optimizing', 'true');
+  syncBarVisualState(bar, ed);
+
+  try {
+    const contextHint = extractRecentConversationContext();
+    const providerMode = ctx.state.promptOptimizerProvider === 'custom' ? 'custom' : 'native';
+    const optimized =
+      providerMode === 'custom'
+        ? await optimizeViaCustomChannel(draftText, contextHint, abortCtrl.signal)
+        : await optimizeViaNativeChannel(draftText, contextHint, abortCtrl.signal);
+
+    if (abortCtrl.signal.aborted) return;
+
+    if (optimized && optimized !== draftText) {
+      editorSnapshots.set(ed, {
+        rawText: draftText,
+        editorState: savedEditorState
+      });
+      writeTextToLexicalComposer(ed, optimized);
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    showComposerToast(
+      cardEl,
+      `${optT('提示词优化失败', 'Prompt optimization failed')}: ${err?.message || String(err)}`,
+      true
+    );
+  } finally {
+    if (window.__AGYPLUS_OPT_ABORT__ === abortCtrl) {
+      delete window.__AGYPLUS_OPT_ABORT__;
+    }
+    bar.removeAttribute('data-running');
+    cardEl.removeAttribute('data-agyplus-optimizing');
+    syncBarVisualState(bar, ed);
+  }
+};
+
+function mountBarOnComposerCard(cardEl) {
+  const ed = cardEl.querySelector('[data-lexical-editor="true"]');
+  const footer = cardEl.querySelector('.agy-composer-footer');
+  if (!ed || !footer) return;
+
+  const rightGroup = footer.lastElementChild;
+  if (!rightGroup) return;
+
+  let bar = footer.querySelector(`[data-agyplus-ext="${OPTIMIZER_BAR_ATTR}"]`);
+  if (bar) return;
+  {
+    bar = document.createElement('div');
+    bar.setAttribute('data-agyplus-ext', OPTIMIZER_BAR_ATTR);
+    bar.setAttribute('translate', 'no');
+    bar.className = 'inline-flex items-center gap-0.5 shrink-0';
+
+    const restoreBtn = document.createElement('button');
+    restoreBtn.type = 'button';
+    restoreBtn.setAttribute('data-agyplus-role', 'prompt-restore-btn');
+    restoreBtn.className =
+      'inline-flex items-center gap-1 rounded-full px-2 h-7 text-xs text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none';
+    restoreBtn.style.display = 'none';
+    restoreBtn.innerHTML = `${RESTORE_UNDO_SVG}<span>${optT('还原', 'Undo')}</span>`;
+    restoreBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const snap = editorSnapshots.get(ed);
+      if (!snap) return;
+      const lex = ed.__lexicalEditor;
+      if (lex && snap.editorState && typeof lex.setEditorState === 'function') {
+        lex.setEditorState(snap.editorState);
+        ed.focus();
+      } else {
+        writeTextToLexicalComposer(ed, snap.rawText);
+      }
+      editorSnapshots.delete(ed);
+      syncBarVisualState(bar, ed);
+    });
+
+    const optBtn = document.createElement('button');
+    optBtn.type = 'button';
+    optBtn.setAttribute('data-agyplus-role', 'prompt-optimize-btn');
+    optBtn.className =
+      'flex items-center justify-center rounded-full w-7 h-7 p-1.5 text-secondary-foreground hover:text-foreground hover:bg-secondary transition-all border-none bg-transparent outline-none select-none';
+    optBtn.innerHTML = SPARKLE_WAND_SVG;
+    optBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      ctx.runPromptOptimizationForCard(cardEl);
+    });
+
+    bar.appendChild(restoreBtn);
+    bar.appendChild(optBtn);
+
+    const sendCluster = rightGroup.lastElementChild;
+    if (sendCluster) {
+      rightGroup.insertBefore(bar, sendCluster);
+    } else {
+      rightGroup.appendChild(bar);
+    }
+
+    const prevCleanup = editorCleanupFns.get(ed);
+    if (typeof prevCleanup === 'function') {
+      try {
+        prevCleanup();
+      } catch {}
+    }
+
+    if (!Array.isArray(window.__AGYPLUS_OPT_CLEANUPS__)) {
+      window.__AGYPLUS_OPT_CLEANUPS__ = [];
+    }
+    const lex = ed.__lexicalEditor;
+    if (lex && typeof lex.registerUpdateListener === 'function') {
+      const unregister = lex.registerUpdateListener(() => {
+        syncBarVisualState(bar, ed);
+      });
+      editorCleanupFns.set(ed, unregister);
+      window.__AGYPLUS_OPT_CLEANUPS__.push(unregister);
+    } else {
+      const onInput = () => syncBarVisualState(bar, ed);
+      ed.addEventListener('input', onInput);
+      const cleanup = () => ed.removeEventListener('input', onInput);
+      editorCleanupFns.set(ed, cleanup);
+      window.__AGYPLUS_OPT_CLEANUPS__.push(cleanup);
+    }
+  }
+
+  syncBarVisualState(bar, ed);
+}
+
+ctx.refreshPromptOptimizerLabels = function refreshPromptOptimizerLabels() {
+  const cards = document.querySelectorAll('.surface-composer-card');
+  for (const card of cards) {
+    const ed = card.querySelector('[data-lexical-editor="true"]');
+    const bar = card.querySelector(`[data-agyplus-ext="${OPTIMIZER_BAR_ATTR}"]`);
+    if (!ed || !bar) continue;
+    const restoreSpan = bar.querySelector('[data-agyplus-role="prompt-restore-btn"] span');
+    const nextText = optT('还原', 'Undo');
+    if (restoreSpan && restoreSpan.textContent !== nextText) {
+      restoreSpan.textContent = nextText;
+    }
+    syncBarVisualState(bar, ed);
+  }
+};
+
+ctx.ensurePromptOptimizerButtons = function ensurePromptOptimizerButtons() {
+  if (ctx.state.promptOptimizerEnabled === false) {
+    document
+      .querySelectorAll(`[data-agyplus-ext="${OPTIMIZER_BAR_ATTR}"]`)
+      .forEach((el) => el.remove());
+    return;
+  }
+  const cards = document.querySelectorAll('.surface-composer-card');
+  for (const card of cards) {
+    mountBarOnComposerCard(card);
+  }
+};
+
+ctx.triggerActivePromptOptimizer = function triggerActivePromptOptimizer() {
+  if (ctx.state.promptOptimizerEnabled === false) return false;
+  const activeEl = document.activeElement;
+  let card =
+    activeEl && typeof activeEl.closest === 'function'
+      ? activeEl.closest('.surface-composer-card')
+      : null;
+  if (!card) {
+    card = document.querySelector('.surface-composer-card');
+  }
+  if (!card) return false;
+  ctx.runPromptOptimizationForCard(card);
+  return true;
+};
