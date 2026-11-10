@@ -28,6 +28,10 @@ ctx.boot = function boot() {
     ctx.ensurePromptOptimizerButtons();
   }
 
+  if (typeof ctx.startQuotaMonitorLoop === 'function') {
+    ctx.startQuotaMonitorLoop();
+  }
+
   if (ctx.wasModalOpen && typeof ctx.openModal === 'function') {
     ctx.openModal();
   }
@@ -49,6 +53,10 @@ ctx.boot = function boot() {
 
     if (typeof ctx.ensurePromptOptimizerButtons === 'function') {
       ctx.ensurePromptOptimizerButtons();
+    }
+
+    if (typeof ctx.syncAllComposerQuotaPills === 'function') {
+      ctx.syncAllComposerQuotaPills();
     }
 
     if (typeof ctx.handleDomMutations === 'function') {
@@ -108,8 +116,9 @@ ctx.boot = function boot() {
         }
       }
     }
-    if (e.key === 'Escape' && typeof ctx.closeModal === 'function') {
-      ctx.closeModal();
+    if (e.key === 'Escape') {
+      if (typeof ctx.closeQuotaPopover === 'function') ctx.closeQuotaPopover();
+      if (typeof ctx.closeModal === 'function') ctx.closeModal();
     }
   };
 

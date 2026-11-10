@@ -231,6 +231,13 @@ ctx.openAccountPopover = function openAccountPopover(anchorEl) {
   profileSec.appendChild(infoCol);
   card.appendChild(profileSec);
 
+  if (isSignedIn && typeof ctx.renderMiniQuotaSection === 'function') {
+    const quotaSlot = document.createElement('div');
+    quotaSlot.setAttribute('data-agyplus-role', 'account-quota-slot');
+    card.appendChild(quotaSlot);
+    ctx.renderMiniQuotaSection(quotaSlot);
+  }
+
   const known = getKnownAccounts();
   if (known.length > 0) {
     const listWrap = document.createElement('div');
@@ -976,6 +983,20 @@ function renderGeneralTab(container) {
       );
     }
   }
+
+  inputSec.card.appendChild(
+    createRow(
+      t('显示实时模型配额胶囊', 'Show Live Model Quota Pill'),
+      createSwitch(
+        ctx.state.quotaMonitorEnabled !== false,
+        (next) => ctx.updateSetting({ quotaMonitorEnabled: next })
+      ),
+      t(
+        '在输入框模型选择器旁显示当前配额池剩余百分比，点击可查看 5 小时与周度双池进度及重置倒计时',
+        'Display remaining quota percentage next to the model selector; click to view 5h & weekly pools and reset countdowns'
+      )
+    )
+  );
 
   inputSec.card.appendChild(
     createRow(

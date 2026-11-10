@@ -41,6 +41,7 @@ const DEFAULT_CONFIG = {
   promptOptimizerBaseUrl: 'https://api.openai.com/v1',
   promptOptimizerApiKey: '',
   promptOptimizerModel: 'gpt-4o-mini',
+  quotaMonitorEnabled: true,
   thinScrollbars: true,
   language: 'zh-CN',
   labs: { ...DEFAULT_LABS },
@@ -128,6 +129,7 @@ function normalizeConfig(raw = {}) {
   base.promptOptimizerApiKey = String(base.promptOptimizerApiKey ?? '').trim();
   base.promptOptimizerModel =
     String(base.promptOptimizerModel ?? '').trim() || DEFAULT_CONFIG.promptOptimizerModel;
+  base.quotaMonitorEnabled = base.quotaMonitorEnabled !== false;
   base.thinScrollbars = base.thinScrollbars !== false;
   base.language = normalizeLanguage(base.language);
   base.labs = normalizeLabs(raw.labs);

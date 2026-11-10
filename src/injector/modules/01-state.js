@@ -52,6 +52,11 @@ if (window.__AGYPLUS_OPT_ABORT__) {
   delete window.__AGYPLUS_OPT_ABORT__;
 }
 
+if (window.__AGYPLUS_QUOTA_TIMER__) {
+  clearInterval(window.__AGYPLUS_QUOTA_TIMER__);
+  delete window.__AGYPLUS_QUOTA_TIMER__;
+}
+
 if (Array.isArray(window.__AGYPLUS_OPT_CLEANUPS__)) {
   for (const fn of window.__AGYPLUS_OPT_CLEANUPS__) {
     try {
@@ -123,6 +128,7 @@ function hydrateState() {
     promptOptimizerBaseUrl: 'https://api.openai.com/v1',
     promptOptimizerApiKey: '',
     promptOptimizerModel: 'gpt-4o-mini',
+    quotaMonitorEnabled: true,
     thinScrollbars: true,
     language: 'zh-CN',
     bridgePort: 47835,
@@ -167,6 +173,7 @@ function hydrateState() {
   ).trim();
   merged.promptOptimizerApiKey = String(merged.promptOptimizerApiKey ?? '').trim();
   merged.promptOptimizerModel = String(merged.promptOptimizerModel ?? '').trim() || 'gpt-4o-mini';
+  merged.quotaMonitorEnabled = merged.quotaMonitorEnabled !== false;
   merged.thinScrollbars = merged.thinScrollbars !== false;
   merged.language = merged.language === 'en-US' ? 'en-US' : 'zh-CN';
   try {
@@ -202,6 +209,7 @@ ctx.persistState = function persistState(patch = {}, notifyBridge = true) {
   ctx.state.colorMode = normalizeColorMode(ctx.state.colorMode);
   ctx.state.colorfulMode = ctx.state.colorMode !== 'off';
   ctx.state.promptOptimizerEnabled = ctx.state.promptOptimizerEnabled !== false;
+  ctx.state.quotaMonitorEnabled = ctx.state.quotaMonitorEnabled !== false;
   ctx.state.promptOptimizerProvider =
     ctx.state.promptOptimizerProvider === 'custom' ? 'custom' : 'native';
   ctx.state.language = ctx.state.language === 'en-US' ? 'en-US' : 'zh-CN';
@@ -784,6 +792,9 @@ ctx.updateSetting = function updateSetting(patch, notifyBridge = true) {
   }
   if (typeof ctx.ensurePromptOptimizerButtons === 'function') {
     ctx.ensurePromptOptimizerButtons();
+  }
+  if (typeof ctx.syncAllComposerQuotaPills === 'function') {
+    ctx.syncAllComposerQuotaPills();
   }
   if (typeof ctx.refreshModalControls === 'function') {
     ctx.refreshModalControls();
