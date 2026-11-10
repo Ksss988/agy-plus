@@ -316,6 +316,63 @@ ctx.openQuotaPopover = function openQuotaPopover(anchorEl, activeModelName = '')
   header.appendChild(refreshBtn);
   card.appendChild(header);
   card.appendChild(body);
+
+  if (typeof ctx.extractConversationTelemetry === 'function') {
+    const tm = ctx.extractConversationTelemetry();
+    if (tm && (tm.contextTokens > 0 || tm.turnCount > 0)) {
+      const tmRow = document.createElement('div');
+      tmRow.style.cssText =
+        'padding-top:8px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;';
+      const ctxK =
+        tm.contextTokens >= 10000
+          ? `${Math.round(tm.contextTokens / 1000)}k`
+          : `${(tm.contextTokens / 1000).toFixed(1)}k`;
+      const leftInfo = document.createElement('span');
+      leftInfo.className = 'truncate text-muted-foreground';
+      leftInfo.innerHTML = `CTX <strong style="color:var(--foreground);font-weight:500;">${ctxK}</strong> · ${
+        tm.turnCount
+      }${qT('轮', 'T')} · ${qT('缓存', 'Cache')} ${tm.cacheHitPct}%`;
+
+      const rightBtns = document.createElement('div');
+      rightBtns.style.cssText = 'display:inline-flex;align-items:center;gap:4px;shrink:0;';
+
+      const detailBtn = document.createElement('button');
+      detailBtn.type = 'button';
+      detailBtn.className =
+        'px-1.5 py-0.5 rounded text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary cursor-pointer border border-border bg-transparent outline-none';
+      detailBtn.style.fontSize = '11px';
+      detailBtn.textContent = qT('遥测', 'Stats');
+      detailBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        ctx.closeQuotaPopover();
+        if (typeof ctx.openTelemetryPopover === 'function') {
+          ctx.openTelemetryPopover(anchorEl);
+        }
+      });
+
+      const compactBtn = document.createElement('button');
+      compactBtn.type = 'button';
+      compactBtn.className =
+        'px-1.5 py-0.5 rounded text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary cursor-pointer border border-border bg-transparent outline-none';
+      compactBtn.style.fontSize = '11px';
+      compactBtn.textContent = '/compact';
+      compactBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        ctx.closeQuotaPopover();
+        if (typeof ctx.insertPromptIntoActiveComposer === 'function') {
+          ctx.insertPromptIntoActiveComposer('', { slashCommand: 'compact' });
+        }
+      });
+
+      rightBtns.appendChild(detailBtn);
+      rightBtns.appendChild(compactBtn);
+      tmRow.appendChild(leftInfo);
+      tmRow.appendChild(rightBtns);
+      card.appendChild(tmRow);
+    }
+  }
   overlay.appendChild(card);
 
   overlay.addEventListener('click', (e) => {
@@ -381,7 +438,7 @@ function syncSingleComposerQuotaPill(cardEl) {
     pill.setAttribute('data-agyplus-ext', QUOTA_PILL_ATTR);
     pill.setAttribute('translate', 'no');
     pill.className =
-      'flex items-center h-7 gap-1 rounded-full px-2 text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none shrink-0 tabular-nums';
+      'flex items-center h-7 gap-1 rounded-full px-1.5 text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none shrink-0 tabular-nums';
 
     pill.addEventListener('mousedown', (e) => e.preventDefault());
     pill.addEventListener('click', (e) => {
@@ -407,7 +464,7 @@ function syncSingleComposerQuotaPill(cardEl) {
   if (!matchedGroup) {
     if (pill.getAttribute('data-sig') !== 'loading') {
       pill.setAttribute('data-sig', 'loading');
-      pill.innerHTML = `<span style="width:6px;height:6px;border-radius:9999px;background:rgba(148,163,184,0.5);display:inline-block;"></span><span style="opacity:0.65;">--%</span>`;
+      pill.innerHTML = `<span style="width:6px;height:6px;border-radius:9999px;background:rgba(148,163,184,0.5);display:inline-block;"></span><span data-agyplus-part="quota-val" style="opacity:0.65;">--%</span>`;
       pill.title = qT('点击查看实时模型配额', 'Click to view model quota');
     }
     return;
@@ -424,7 +481,7 @@ function syncSingleComposerQuotaPill(cardEl) {
 
   if (pill.getAttribute('data-sig') !== nextSig) {
     pill.setAttribute('data-sig', nextSig);
-    pill.innerHTML = `<span style="width:6px;height:6px;border-radius:9999px;background:${color};box-shadow:0 0 5px ${color}88;display:inline-block;"></span><span>${pct}%</span>`;
+    pill.innerHTML = `<span style="width:6px;height:6px;border-radius:9999px;background:${color};box-shadow:0 0 5px ${color}88;display:inline-block;"></span><span data-agyplus-part="quota-val">${pct}%</span>`;
   }
   if (pill.title !== nextTitle) {
     pill.title = nextTitle;

@@ -290,6 +290,24 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
     `[data-agyplus-ext], [data-agyplus-ext] * { font-family: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif) !important; font-variant-numeric: tabular-nums; }`
   );
 
+  rules.push(
+    `@container input-footer (max-width: 680px) {`,
+    `  [data-agyplus-ext="composer-telemetry-pill"] [data-agyplus-part="ctx-prefix"] { display: none !important; }`,
+    `  [data-agyplus-ext="composer-quota-pill"], [data-agyplus-ext="composer-telemetry-pill"] { padding-left: 5px !important; padding-right: 5px !important; }`,
+    `}`,
+    `@container input-footer (max-width: 580px) {`,
+    `  [data-agyplus-ext="composer-telemetry-pill"] [data-agyplus-part="turn-sep"],`,
+    `  [data-agyplus-ext="composer-telemetry-pill"] [data-agyplus-part="turn-val"] { display: none !important; }`,
+    `}`,
+    `@container input-footer (max-width: 470px) {`,
+    `  [data-agyplus-ext="composer-telemetry-pill"] { display: none !important; }`,
+    `}`,
+    `@container input-footer (max-width: 380px) {`,
+    `  [data-agyplus-ext="composer-quota-pill"] [data-agyplus-part="quota-val"],`,
+    `  [data-agyplus-ext="prompt-snippets-btn"] { display: none !important; }`,
+    `}`
+  );
+
   if (s.customChatWidthEnabled) {
     const w = clampInt(s.customChatWidthPx, 680, 1600, 960);
     rules.push(

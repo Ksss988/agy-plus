@@ -411,7 +411,7 @@ ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
       pill.setAttribute('data-agyplus-ext', TELEMETRY_PILL_ATTR);
       pill.setAttribute('translate', 'no');
       pill.className =
-        'flex items-center h-7 gap-1 rounded-full px-2 text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none shrink-0 tabular-nums';
+        'flex items-center h-7 gap-0.5 rounded-full px-1.5 text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none shrink-0 tabular-nums';
 
       pill.addEventListener('mousedown', (e) => e.preventDefault());
       pill.addEventListener('click', (e) => {
@@ -433,7 +433,7 @@ ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
 
     if (pill.getAttribute('data-sig') !== nextSig) {
       pill.setAttribute('data-sig', nextSig);
-      pill.innerHTML = `<span style="color:${color};">CTX ${ctxStr}</span><span class="opacity-50">·</span><span class="opacity-80">${turnLabel}</span>`;
+      pill.innerHTML = `<span data-agyplus-part="ctx-prefix" class="opacity-65">CTX&nbsp;</span><span data-agyplus-part="ctx-val" style="color:${color};">${ctxStr}</span><span data-agyplus-part="turn-sep" class="opacity-45">·</span><span data-agyplus-part="turn-val" class="opacity-80">${turnLabel}</span>`;
     }
 
     const speedPart = data.tokPerSec > 0 ? ` · ${data.tokPerSec} tok/s` : '';
