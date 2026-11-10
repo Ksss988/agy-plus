@@ -161,11 +161,22 @@ function extractRecentConversationContext() {
 
 function writeTextToLexicalComposer(ed, newText) {
   if (!ed) return;
-  const normalized = String(newText || '').replace(/\r\n/g, '\n').trim();
+  const normalized = String(newText || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
   if (!normalized) return;
 
   ed.focus();
-  document.execCommand('selectAll', false, null);
+  const sel = window.getSelection();
+  if (sel) {
+    const range = document.createRange();
+    range.selectNodeContents(ed);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  } else {
+    document.execCommand('selectAll', false, null);
+  }
   document.execCommand('delete', false, null);
 
   const lines = normalized.split('\n');
