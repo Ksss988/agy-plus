@@ -3327,7 +3327,7 @@ async function checkP0P1ReleaseReadinessSuite() {
     const fakeRequire = (id) => {
       if (id === 'fs') return mockFs;
       if (id === 'os') return os;
-      if (id === 'path') return path;
+      if (id === 'path') return mockPlatform === 'win32' ? path.win32 : path.posix;
       if (id === 'url') return require('url');
       if (id === 'child_process') return { spawn: () => {}, execFileSync: mockExecFileSync };
       if (id === './cdp-client') return { discoverInspectablePages: async () => ({ connected: false, pages: [] }) };
@@ -3352,13 +3352,14 @@ async function checkP0P1ReleaseReadinessSuite() {
     'probeWindowsAntigravityInstallPaths() must return [] on non-Windows platforms'
   );
 
-  const appPathExe = path.resolve('Z:\\FakeAppPaths\\Antigravity.exe');
-  const dispIconExe = path.resolve('Z:\\FakeLocalAppData\\Programs\\Antigravity\\Antigravity.exe');
-  const instLocDir = path.resolve('E:\\PortableApps\\Antigravity');
-  const instLocExe = path.join(instLocDir, 'Antigravity.exe');
-  const uninstDir = path.resolve('F:\\Tools\\Antigravity');
-  const uninstExe = path.join(uninstDir, 'Antigravity.exe');
-  const driveScanExe = path.resolve('D:\\CustomApps\\Antigravity\\Antigravity.exe');
+  const winPath = path.win32;
+  const appPathExe = winPath.resolve('Z:\\FakeAppPaths\\Antigravity.exe');
+  const dispIconExe = winPath.resolve('Z:\\FakeLocalAppData\\Programs\\Antigravity\\Antigravity.exe');
+  const instLocDir = winPath.resolve('E:\\PortableApps\\Antigravity');
+  const instLocExe = winPath.join(instLocDir, 'Antigravity.exe');
+  const uninstDir = winPath.resolve('F:\\Tools\\Antigravity');
+  const uninstExe = winPath.join(uninstDir, 'Antigravity.exe');
+  const driveScanExe = winPath.resolve('D:\\CustomApps\\Antigravity\\Antigravity.exe');
   const existingFilesSet = new Set([appPathExe, dispIconExe, instLocExe, uninstExe, driveScanExe].map((p) => p.toLowerCase()));
   const existingDirsMap = new Map([
     ['d:\\', [{ name: 'CustomApps', isDirectory: () => true }, { name: 'Windows', isDirectory: () => true }]],
