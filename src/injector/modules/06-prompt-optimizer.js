@@ -676,12 +676,90 @@ async function optimizeViaNativeChannel(draftText, contextHint, signal) {
   }
 }
 
-function resolveRendererChatUrl(rawBaseUrl) {
-  const trimmed = String(rawBaseUrl || 'https://api.openai.com/v1')
+function normalizeRendererApiType(rawType) {
+  if (typeof ctx.normalizeOptimizerApiType === 'function') {
+    return ctx.normalizeOptimizerApiType(rawType);
+  }
+  const s = String(rawType || '').trim().toLowerCase();
+  if (s === 'openai-responses' || s === 'openai_responses' || s === 'responses') {
+    return 'openai-responses';
+  }
+  if (s === 'anthropic' || s === 'claude') return 'anthropic';
+  if (s === 'gemini' || s === 'google') return 'gemini';
+  return 'openai';
+}
+
+function resolveRendererEndpointUrl(apiType, rawBaseUrl, model) {
+  const type = normalizeRendererApiType(apiType);
+  const defaultRoots = {
+    openai: 'https://api.openai.com/v1',
+    'openai-responses': 'https://api.openai.com/v1',
+    anthropic: 'https://api.anthropic.com',
+    gemini: 'https://generativelanguage.googleapis.com'
+  };
+  const trimmed = String(rawBaseUrl || defaultRoots[type] || 'https://api.openai.com/v1')
     .trim()
     .replace(/\/+$/, '');
+  if (type === 'gemini') {
+    const cleanModel =
+      String(model || 'gemini-2.5-flash')
+        .trim()
+        .replace(/^models\//i, '') || 'gemini-2.5-flash';
+    const encodedModel = encodeURIComponent(cleanModel);
+    if (!trimmed) {
+      return `https://generativelanguage.googleapis.com/v1beta/models/${encodedModel}:generateContent`;
+    }
+    if (/:(?:stream)?generateContent(?:\?.*)?$/i.test(trimmed)) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      const p = parsed.pathname.replace(/\/+$/, '');
+      if (!p) {
+        parsed.pathname = `/v1beta/models/${encodedModel}:generateContent`;
+      } else if (/\/models\/[^/]+$/i.test(p)) {
+        parsed.pathname = `${p}:generateContent`;
+      } else if (/\/models$/i.test(p)) {
+        parsed.pathname = `${p}/${encodedModel}:generateContent`;
+      } else if (/\/v\d+(?:beta\d*)?$/i.test(p)) {
+        parsed.pathname = `${p}/models/${encodedModel}:generateContent`;
+      } else {
+        parsed.pathname = `${p}/v1beta/models/${encodedModel}:generateContent`;
+      }
+      return parsed.toString();
+    } catch {
+      return `${trimmed}/v1beta/models/${encodedModel}:generateContent`;
+    }
+  }
+  if (type === 'anthropic') {
+    if (!trimmed) return 'https://api.anthropic.com/v1/messages';
+    if (/\/messages(?:\?.*)?$/i.test(trimmed)) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      const p = parsed.pathname.replace(/\/+$/, '');
+      if (!p) parsed.pathname = '/v1/messages';
+      else if (/\/v\d+(?:beta\d*)?$/i.test(p)) parsed.pathname = `${p}/messages`;
+      else parsed.pathname = `${p}/v1/messages`;
+      return parsed.toString();
+    } catch {
+      return `${trimmed}/v1/messages`;
+    }
+  }
+  if (type === 'openai-responses') {
+    if (!trimmed) return 'https://api.openai.com/v1/responses';
+    if (/\/responses(?:\?.*)?$/i.test(trimmed)) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      const p = parsed.pathname.replace(/\/+$/, '');
+      if (!p) parsed.pathname = '/v1/responses';
+      else if (/\/(v\d+(?:beta\d*)?|openai|backend-api\/codex)$/i.test(p)) {
+        parsed.pathname = `${p}/responses`;
+      } else parsed.pathname = `${p}/v1/responses`;
+      return parsed.toString();
+    } catch {
+      return `${trimmed}/v1/responses`;
+    }
+  }
   if (!trimmed) return 'https://api.openai.com/v1/chat/completions';
-  if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
+  if (/\/chat\/completions(?:\?.*)?$/i.test(trimmed)) return trimmed;
   try {
     const parsed = new URL(trimmed);
     const p = parsed.pathname.replace(/\/+$/, '');
@@ -700,26 +778,206 @@ function resolveRendererChatUrl(rawBaseUrl) {
   }
 }
 
-async function optimizeViaCustomChannel(draftText, contextHint, signal) {
-  const port = ctx.state.bridgePort || 47835;
-  const baseUrl = String(ctx.state.promptOptimizerBaseUrl || '').trim();
-  const apiKey = String(ctx.state.promptOptimizerApiKey || '').trim();
-  const model = String(ctx.state.promptOptimizerModel || '').trim() || 'gpt-4o-mini';
+function resolveRendererOptimizerSpec(apiType, rawBaseUrl, apiKey, model, userContent) {
+  const type = normalizeRendererApiType(apiType);
+  const rawKey = String(apiKey || '').trim().replace(/^Bearer\s+/i, '').trim();
+  const defaultModels = {
+    openai: 'gpt-4o-mini',
+    'openai-responses': 'gpt-4o-mini',
+    anthropic: 'claude-haiku-4-5',
+    gemini: 'gemini-2.5-flash'
+  };
+  const resolvedModel = String(model || '').trim() || defaultModels[type] || 'gpt-4o-mini';
+  const endpoint = resolveRendererEndpointUrl(type, rawBaseUrl, resolvedModel);
+  const headers = { 'Content-Type': 'application/json' };
+  if (type === 'anthropic') {
+    headers['anthropic-version'] = '2023-06-01';
+    if (rawKey) headers['x-api-key'] = rawKey;
+    return {
+      apiType: type,
+      endpoint,
+      headers,
+      bodyObj: {
+        model: resolvedModel,
+        max_tokens: 4096,
+        temperature: 0.3,
+        stream: false,
+        system: NATIVE_OPTIMIZER_PROMPT_HEADER,
+        messages: [{ role: 'user', content: userContent }]
+      }
+    };
+  }
+  if (type === 'gemini') {
+    if (rawKey) headers['x-goog-api-key'] = rawKey;
+    return {
+      apiType: type,
+      endpoint,
+      headers,
+      bodyObj: {
+        systemInstruction: { parts: [{ text: NATIVE_OPTIMIZER_PROMPT_HEADER }] },
+        contents: [{ role: 'user', parts: [{ text: userContent }] }],
+        generationConfig: { temperature: 0.3 }
+      }
+    };
+  }
+  if (type === 'openai-responses') {
+    if (rawKey) headers.Authorization = `Bearer ${rawKey}`;
+    return {
+      apiType: type,
+      endpoint,
+      headers,
+      bodyObj: {
+        model: resolvedModel,
+        instructions: NATIVE_OPTIMIZER_PROMPT_HEADER,
+        input: [{ role: 'user', content: [{ type: 'input_text', text: userContent }] }],
+        stream: false
+      }
+    };
+  }
+  if (rawKey) headers.Authorization = `Bearer ${rawKey}`;
+  return {
+    apiType: type,
+    endpoint,
+    headers,
+    bodyObj: {
+      model: resolvedModel,
+      temperature: 0.3,
+      stream: false,
+      messages: [
+        { role: 'system', content: NATIVE_OPTIMIZER_PROMPT_HEADER },
+        { role: 'user', content: userContent }
+      ]
+    }
+  };
+}
 
-  if (!baseUrl) {
+function extractRendererJsonText(type, data) {
+  if (!data || typeof data !== 'object') return '';
+  if (type === 'anthropic') {
+    if (Array.isArray(data.content)) {
+      return data.content
+        .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+        .map((b) => b.text)
+        .join('\n');
+    }
+    return typeof data.completion === 'string' ? data.completion : '';
+  }
+  if (type === 'gemini') {
+    if (!data.candidates?.length && data.promptFeedback?.blockReason) {
+      throw new Error(`Gemini blocked prompt: ${data.promptFeedback.blockReason}`);
+    }
+    const parts = data.candidates?.[0]?.content?.parts;
+    if (Array.isArray(parts)) {
+      return parts
+        .filter((p) => p && !p.thought && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join('');
+    }
+    return '';
+  }
+  if (type === 'openai-responses') {
+    if (typeof data.output_text === 'string' && data.output_text.trim()) {
+      return data.output_text;
+    }
+    if (Array.isArray(data.output)) {
+      const chunks = [];
+      for (const item of data.output) {
+        if (item && typeof item.text === 'string') chunks.push(item.text);
+        if (item && Array.isArray(item.content)) {
+          for (const part of item.content) {
+            if (
+              part &&
+              (part.type === 'output_text' || part.type === 'text') &&
+              typeof part.text === 'string'
+            ) {
+              chunks.push(part.text);
+            }
+          }
+        }
+      }
+      if (chunks.length > 0) return chunks.join('');
+    }
+    return '';
+  }
+  const msgContent = data.choices?.[0]?.message?.content;
+  if (Array.isArray(msgContent)) {
+    return msgContent
+      .filter((p) => p && p.type !== 'thinking' && typeof p.text === 'string')
+      .map((p) => p.text)
+      .join('');
+  }
+  return msgContent ?? data.choices?.[0]?.text ?? '';
+}
+
+function extractRendererOptimizerText(apiType, rawBodyText) {
+  const type = normalizeRendererApiType(apiType);
+  const raw = String(rawBodyText || '');
+  try {
+    return extractRendererJsonText(type, JSON.parse(raw));
+  } catch {
+    if (!/^\s*(?:event:|data:)/m.test(raw)) return '';
+    const chunks = [];
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line.startsWith('data:')) continue;
+      const payloadStr = line.slice(5).trim();
+      if (!payloadStr || payloadStr === '[DONE]') continue;
+      try {
+        const evt = JSON.parse(payloadStr);
+        if (type === 'openai-responses') {
+          if (evt.type === 'response.output_text.delta' && typeof evt.delta === 'string') {
+            chunks.push(evt.delta);
+          } else if (evt.type === 'response.completed' && evt.response && chunks.length === 0) {
+            const full = extractRendererJsonText(type, evt.response);
+            if (full) chunks.push(full);
+          }
+        } else if (type === 'anthropic') {
+          if (
+            evt.type === 'content_block_delta' &&
+            evt.delta?.type === 'text_delta' &&
+            typeof evt.delta.text === 'string'
+          ) {
+            chunks.push(evt.delta.text);
+          }
+        } else if (type === 'gemini') {
+          const t = extractRendererJsonText(type, evt);
+          if (t) chunks.push(t);
+        } else {
+          const deltaText = evt.choices?.[0]?.delta?.content ?? evt.choices?.[0]?.text;
+          if (typeof deltaText === 'string') chunks.push(deltaText);
+        }
+      } catch {}
+    }
+    return chunks.join('');
+  }
+}
+
+async function optimizeViaCustomChannel(draftText, contextHint, signal) {
+  const isGatewayClient = Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__);
+  const port = ctx.state.bridgePort || 47835;
+  const apiType = isGatewayClient ? '' : normalizeRendererApiType(ctx.state.promptOptimizerApiType);
+  const baseUrl = isGatewayClient ? '' : String(ctx.state.promptOptimizerBaseUrl || '').trim();
+  const apiKey = isGatewayClient ? '' : String(ctx.state.promptOptimizerApiKey || '').trim();
+  const model = isGatewayClient ? '' : String(ctx.state.promptOptimizerModel || '').trim();
+
+  if (!isGatewayClient && !baseUrl) {
     throw new Error(
-      optT('请先在 AGY+ 常规设置中配置接口地址', 'Please configure API Base URL in AGY+ General settings')
+      optT('请先在 AGY+ 输入增强中配置接口地址', 'Please configure API Base URL in AGY+ Composer settings')
     );
   }
 
   let bridgeRes = null;
   try {
-    bridgeRes = await fetch(`http://127.0.0.1:${port}/api/optimize-prompt`, {
+    const doFetch =
+      typeof ctx.bridgeFetch === 'function'
+        ? (opts) => ctx.bridgeFetch('/api/optimize-prompt', opts)
+        : (opts) => fetch(`http://127.0.0.1:${port}/api/optimize-prompt`, opts);
+    bridgeRes = await doFetch({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         text: draftText,
         contextHint,
+        apiType,
         baseUrl,
         apiKey,
         model
@@ -743,35 +1001,27 @@ async function optimizeViaCustomChannel(draftText, contextHint, signal) {
   }
 
   // Fallback to direct renderer fetch if background bridge is offline
-  const directUrl = resolveRendererChatUrl(baseUrl);
-  const headers = { 'Content-Type': 'application/json' };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   const userContent = contextHint
     ? `<CONVERSATION_CONTEXT>\n${String(contextHint).slice(0, 1200)}\n</CONVERSATION_CONTEXT>\n\n<DRAFT_TO_OPTIMIZE>\n${draftText}\n</DRAFT_TO_OPTIMIZE>`
     : `<DRAFT_TO_OPTIMIZE>\n${draftText}\n</DRAFT_TO_OPTIMIZE>`;
+  const spec = resolveRendererOptimizerSpec(apiType, baseUrl, apiKey, model, userContent);
 
-  const directRes = await fetch(directUrl, {
+  const directRes = await fetch(spec.endpoint, {
     method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model,
-      temperature: 0.3,
-      stream: false,
-      messages: [
-        { role: 'system', content: NATIVE_OPTIMIZER_PROMPT_HEADER },
-        { role: 'user', content: userContent }
-      ]
-    }),
+    headers: spec.headers,
+    body: JSON.stringify(spec.bodyObj),
     signal
   });
 
-  const rawJson = await directRes.json().catch(() => null);
+  const rawBodyText = await directRes.text().catch(() => '');
+  let rawJson = null;
+  try {
+    rawJson = JSON.parse(rawBodyText);
+  } catch {}
   if (!directRes.ok) {
-    throw new Error(rawJson?.error?.message || `HTTP ${directRes.status}`);
+    throw new Error(rawJson?.error?.message || rawJson?.message || `HTTP ${directRes.status}`);
   }
-  const cleaned = cleanOptimizedText(
-    rawJson?.choices?.[0]?.message?.content ?? rawJson?.choices?.[0]?.text ?? ''
-  );
+  const cleaned = cleanOptimizedText(extractRendererOptimizerText(spec.apiType, rawBodyText));
   if (!cleaned) {
     throw new Error(optT('未获取到有效优化结果', 'Empty optimization result'));
   }
@@ -789,7 +1039,7 @@ function syncBarVisualState(bar, ed) {
   if (!optBtn || !restoreBtn) return;
 
   const cardEl = ed.closest('.surface-composer-card');
-  const isRunning = bar.getAttribute('data-running') === 'true';
+  const isRunning = bar.getAttribute('data-agyplus-running') === 'true';
   const structured = extractStructuredComposerDraft(ed, cardEl);
   const hasDraft = structured.promptDraftText.length > 0;
   const snap = editorSnapshots.get(ed);
@@ -806,7 +1056,7 @@ function syncBarVisualState(bar, ed) {
   if (restoreBtn.style.display !== nextRestoreDisplay) {
     restoreBtn.style.display = nextRestoreDisplay;
   }
-  const nextRestoreTitle = optT('还原优化前的原始提示词', 'Restore original prompt before optimization');
+  const nextRestoreTitle = optT('还原原始文本', 'Restore original prompt');
   if (restoreBtn.title !== nextRestoreTitle) {
     restoreBtn.title = nextRestoreTitle;
   }
@@ -815,15 +1065,15 @@ function syncBarVisualState(bar, ed) {
     if (optBtn.disabled !== false) optBtn.disabled = false;
     if (optBtn.style.opacity !== '1') optBtn.style.opacity = '1';
     if (optBtn.style.cursor !== 'pointer') optBtn.style.cursor = 'pointer';
-    if (optBtn.getAttribute('data-icon-state') !== 'spinner') {
-      optBtn.setAttribute('data-icon-state', 'spinner');
+    if (optBtn.getAttribute('data-agyplus-icon-state') !== 'spinner') {
+      optBtn.setAttribute('data-agyplus-icon-state', 'spinner');
       optBtn.innerHTML = SPINNER_SVG;
     }
-    const runTitle = optT('正在优化提示词… 点击取消', 'Optimizing prompt… Click to cancel');
+    const runTitle = optT('优化中… 点击取消', 'Optimizing… Click to cancel');
     if (optBtn.title !== runTitle) optBtn.title = runTitle;
   } else {
-    if (optBtn.getAttribute('data-icon-state') !== 'wand') {
-      optBtn.setAttribute('data-icon-state', 'wand');
+    if (optBtn.getAttribute('data-agyplus-icon-state') !== 'wand') {
+      optBtn.setAttribute('data-agyplus-icon-state', 'wand');
       optBtn.innerHTML = SPARKLE_WAND_SVG;
     }
     const nextDisabled = !hasDraft;
@@ -832,9 +1082,14 @@ function syncBarVisualState(bar, ed) {
     if (optBtn.style.opacity !== nextOpacity) optBtn.style.opacity = nextOpacity;
     const nextCursor = hasDraft ? 'pointer' : 'not-allowed';
     if (optBtn.style.cursor !== nextCursor) optBtn.style.cursor = nextCursor;
+    const hk = /mac|iphone|ipad|ipod/i.test(
+      (typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || ''
+    )
+      ? '⌥O'
+      : 'Alt+O';
     const idleTitle = hasDraft
-      ? optT(`智能优化提示词 (${(/mac|iphone|ipad|ipod/i.test((typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || '')) ? '⌥O' : 'Alt+O'})`, `Optimize Prompt (${(/mac|iphone|ipad|ipod/i.test((typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || '')) ? '⌥O' : 'Alt+O'})`)
-      : optT(`输入草稿后点击优化提示词 (${(/mac|iphone|ipad|ipod/i.test((typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || '')) ? '⌥O' : 'Alt+O'})`, `Enter a draft to optimize prompt (${(/mac|iphone|ipad|ipod/i.test((typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || '')) ? '⌥O' : 'Alt+O'})`);
+      ? optT(`优化提示词 (${hk})`, `Optimize Prompt (${hk})`)
+      : optT(`输入内容后优化 (${hk})`, `Type draft to optimize (${hk})`);
     if (optBtn.title !== idleTitle) optBtn.title = idleTitle;
   }
 }
@@ -846,7 +1101,7 @@ ctx.runPromptOptimizationForCard = async function runPromptOptimizationForCard(c
   if (!ed || !bar) return;
 
   // Toggle-cancel if already running on this card
-  if (bar.getAttribute('data-running') === 'true') {
+  if (bar.getAttribute('data-agyplus-running') === 'true') {
     if (window.__AGYPLUS_OPT_ABORT__) {
       try {
         window.__AGYPLUS_OPT_ABORT__.abort();
@@ -878,7 +1133,7 @@ ctx.runPromptOptimizationForCard = async function runPromptOptimizationForCard(c
   const abortCtrl = new AbortController();
   window.__AGYPLUS_OPT_ABORT__ = abortCtrl;
 
-  bar.setAttribute('data-running', 'true');
+  bar.setAttribute('data-agyplus-running', 'true');
   cardEl.setAttribute('data-agyplus-optimizing', 'true');
   syncBarVisualState(bar, ed);
 
@@ -917,7 +1172,7 @@ ctx.runPromptOptimizationForCard = async function runPromptOptimizationForCard(c
     if (window.__AGYPLUS_OPT_ABORT__ === abortCtrl) {
       delete window.__AGYPLUS_OPT_ABORT__;
     }
-    bar.removeAttribute('data-running');
+    bar.removeAttribute('data-agyplus-running');
     cardEl.removeAttribute('data-agyplus-optimizing');
     syncBarVisualState(bar, ed);
   }
@@ -1031,7 +1286,7 @@ ctx.refreshPromptOptimizerLabels = function refreshPromptOptimizerLabels() {
 };
 
 ctx.ensurePromptOptimizerButtons = function ensurePromptOptimizerButtons() {
-  if (ctx.state.promptOptimizerEnabled === false) {
+  if (ctx.state.nativePreviewMode || ctx.state.promptOptimizerEnabled === false) {
     document
       .querySelectorAll(`[data-agyplus-ext="${OPTIMIZER_BAR_ATTR}"]`)
       .forEach((el) => el.remove());

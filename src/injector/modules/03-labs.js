@@ -10,48 +10,57 @@ const LAB_FEATURES = [
     ],
     zhTitle: '对话历史分支与 Worktree',
     enTitle: 'Conversation Fork & Worktree',
-    zhTip: '支持从任意历史步骤分支出新会话，或直接切入独立 Git Worktree (enable-conversation-forking)',
-    enTip: 'Fork conversation from any historical step or into a new Git worktree (enable-conversation-forking)'
+    zhTip: '从历史步骤分支会话或切入新 Worktree',
+    enTip: 'Fork chat from any step or into a Git worktree'
+  },
+  {
+    id: 'sideQuestionRework',
+    flags: ['enable-side-question-rework'],
+    prerequisiteFlags: ['enable-aux-pane-redesign'],
+    zhTitle: '持久化旁路追问标签页 (/btw)',
+    enTitle: 'Persistent Side Questions (/btw)',
+    zhTip: '跨端同步 /btw 旁路对话并在右侧栏独立展示',
+    enTip: 'Sync /btw side chats across devices in side panel tabs'
   },
   {
     id: 'selectionQuoting',
     flags: ['enable-conversation-selection-quoting'],
     zhTitle: '划词引用提问',
     enTitle: 'Selection Quoting',
-    zhTip: '选中对话或文档文本后一键作为引用块插入输入框 (enable-conversation-selection-quoting)',
-    enTip: 'Quote selected text from chat or artifacts directly into the input box (enable-conversation-selection-quoting)'
+    zhTip: '选中对话或文档文本后一键引用提问',
+    enTip: 'Quote selected text directly into composer'
   },
   {
     id: 'chapterNavigator',
     flags: ['enable-conversation-navigator', 'enable-conversation-navigator-chapter-titles'],
     zhTitle: '对话章节目录导航',
     enTitle: 'Chapter Navigator',
-    zhTip: '在右侧轮次导航条上显示自动归纳的章节标题 (enable-conversation-navigator-chapter-titles)',
-    enTip: 'Display chapter titles on the right-side turn navigator (enable-conversation-navigator-chapter-titles)'
+    zhTip: '在右侧轮次导航条显示章节标题',
+    enTip: 'Show auto chapter titles on turn navigator'
   },
   {
     id: 'splitView',
     flags: ['enable-split-view'],
     zhTitle: '多面板分屏视图',
     enTitle: 'Split View',
-    zhTip: '解锁并排多面板分屏查看能力 (enable-split-view)',
-    enTip: 'Unlock side-by-side split pane layout (enable-split-view)'
+    zhTip: '开启并排多面板分屏视图',
+    enTip: 'Enable side-by-side split pane layout'
   },
   {
     id: 'bottomTerminal',
     flags: ['enable-bottom-terminal-panel', 'enable-jetbox-terminal-v2'],
     zhTitle: '底部终端面板',
     enTitle: 'Bottom Terminal Panel',
-    zhTip: '支持将终端切换至底部停靠并启用新版终端组件 (enable-bottom-terminal-panel)',
-    enTip: 'Allow docking terminal panel at the bottom with v2 terminal UI (enable-bottom-terminal-panel)'
+    zhTip: '支持终端底部停靠与新版终端界面',
+    enTip: 'Dock terminal at bottom with v2 UI'
   },
   {
     id: 'keybindingCustomization',
     flags: ['enable-keybinding-customization'],
     zhTitle: '快捷键自定义面板',
     enTitle: 'Keybinding Customization',
-    zhTip: '在设置中解锁原生快捷键绑定编辑面板 (enable-keybinding-customization)',
-    enTip: 'Unlock native shortcut keybinding customization screen (enable-keybinding-customization)'
+    zhTip: '在原生设置中解锁快捷键编辑面板',
+    enTip: 'Unlock native shortcut customization panel'
   },
   {
     id: 'workspaceTools',
@@ -63,24 +72,24 @@ const LAB_FEATURES = [
     ],
     zhTitle: '代码搜索与文档预览套件',
     enTitle: 'Code Search & File Viewers',
-    zhTip: '解锁代码搜索面板、侧边文件树 Tab、内置 PDF 预览器与 Notebook 渲染',
-    enTip: 'Unlock code search palette, file explorer tab, PDF viewer, and notebook rendering'
+    zhTip: '解锁代码搜索、文件树与 PDF 预览',
+    enTip: 'Unlock code search, file tree, PDF & Notebook'
   },
   {
     id: 'thoughtSteering',
     flags: ['enable-thought-editing', 'enable-thought-steering-from-selection'],
     zhTitle: '思考流干预引导',
     enTitle: 'Thought Steering',
-    zhTip: '允许选中或干预 Agent 的思考过程 (enable-thought-steering-from-selection)',
-    enTip: 'Steer or edit reasoning steps from selection (enable-thought-steering-from-selection)'
+    zhTip: '允许选中并引导 Agent 思考过程',
+    enTip: 'Steer or edit reasoning steps from selection'
   },
   {
     id: 'developerTools',
     flags: ['enable-resource-manager', 'enable-developer-mode', 'enable-trajectory-debug-tools'],
     zhTitle: '开发者调试与资源管理',
     enTitle: 'Developer & Trajectory Tools',
-    zhTip: '解锁侧边栏运行资源管理器、轨迹调试工具与官方 Developer (Custom Flags) 面板',
-    enTip: 'Unlock resource manager, trajectory debug tools, and official Developer (Custom Flags) screen'
+    zhTip: '解锁资源管理器、轨迹调试与 Flags 面板',
+    enTip: 'Unlock resource manager, debug & Flags tools'
   }
 ];
 
@@ -136,7 +145,43 @@ function syncNativePrefs(labsConfig, attempt = 0) {
   }
 }
 
+const RECOMMENDED_LABS = {
+  conversationForking: true,
+  sideQuestionRework: true,
+  selectionQuoting: true,
+  chapterNavigator: true,
+  splitView: true,
+  bottomTerminal: true,
+  keybindingCustomization: true,
+  workspaceTools: true,
+  thoughtSteering: false,
+  developerTools: false
+};
+
 ctx.LAB_FEATURES = LAB_FEATURES;
+ctx.RECOMMENDED_LABS = RECOMMENDED_LABS;
+
+ctx.getHostPref = function getHostPref(prefKey, fallback = false) {
+  try {
+    const providerState = findSettingsProviderState();
+    if (providerState && typeof providerState.getPrefValue === 'function') {
+      const val = providerState.getPrefValue(prefKey);
+      return val !== undefined && val !== null ? val : fallback;
+    }
+  } catch {}
+  return fallback;
+};
+
+ctx.setHostPref = function setHostPref(prefKey, value) {
+  try {
+    const providerState = findSettingsProviderState();
+    if (providerState && typeof providerState.setPrefValue === 'function') {
+      providerState.setPrefValue(prefKey, value);
+      return true;
+    }
+  } catch {}
+  return false;
+};
 
 ctx.getActiveCustomFlagCount = function getActiveCustomFlagCount() {
   try {
@@ -151,12 +196,16 @@ ctx.getActiveCustomFlagCount = function getActiveCustomFlagCount() {
 
 ctx.applyLabs = function applyLabs(labsConfig = ctx.state.labs) {
   let overrides = {};
+  let hadExistingStorage = false;
   try {
     const raw = localStorage.getItem(FLAG_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        overrides = { ...parsed };
+    if (raw !== null) {
+      hadExistingStorage = true;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          overrides = { ...parsed };
+        }
       }
     }
   } catch {}
@@ -164,20 +213,46 @@ ctx.applyLabs = function applyLabs(labsConfig = ctx.state.labs) {
   for (const item of LAB_FEATURES) {
     const enabled = Boolean(labsConfig && labsConfig[item.id]);
     for (const flagName of item.flags) {
-      overrides[flagName] = enabled;
+      if (enabled) {
+        overrides[flagName] = true;
+      } else {
+        delete overrides[flagName];
+      }
+    }
+    if (Array.isArray(item.prerequisiteFlags)) {
+      for (const prereqFlag of item.prerequisiteFlags) {
+        if (enabled) {
+          overrides[prereqFlag] = true;
+        } else {
+          delete overrides[prereqFlag];
+        }
+      }
     }
   }
 
-  const nextJson = JSON.stringify(overrides);
   try {
-    localStorage.setItem(FLAG_STORAGE_KEY, nextJson);
-    window.dispatchEvent(
-      new StorageEvent('storage', {
-        key: FLAG_STORAGE_KEY,
-        newValue: nextJson,
-        storageArea: window.localStorage
-      })
-    );
+    if (Object.keys(overrides).length === 0) {
+      if (hadExistingStorage) {
+        localStorage.removeItem(FLAG_STORAGE_KEY);
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: FLAG_STORAGE_KEY,
+            newValue: null,
+            storageArea: window.localStorage
+          })
+        );
+      }
+    } else {
+      const nextJson = JSON.stringify(overrides);
+      localStorage.setItem(FLAG_STORAGE_KEY, nextJson);
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: FLAG_STORAGE_KEY,
+          newValue: nextJson,
+          storageArea: window.localStorage
+        })
+      );
+    }
   } catch {}
 
   syncNativePrefs(labsConfig);

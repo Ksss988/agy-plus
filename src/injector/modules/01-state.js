@@ -5,13 +5,14 @@ const SVG_DEFS_ID = 'agyplus-svg-defs';
 const LEGACY_ROW_ID = 'agyplus-font-size-setting-row';
 
 const DEFAULT_LABS = {
-  conversationForking: true,
-  selectionQuoting: true,
-  chapterNavigator: true,
-  splitView: true,
-  bottomTerminal: true,
-  keybindingCustomization: true,
-  workspaceTools: true,
+  conversationForking: false,
+  sideQuestionRework: false,
+  selectionQuoting: false,
+  chapterNavigator: false,
+  splitView: false,
+  bottomTerminal: false,
+  keybindingCustomization: false,
+  workspaceTools: false,
   thoughtSteering: false,
   developerTools: false
 };
@@ -39,6 +40,21 @@ if (window.__AGYPLUS_PASTE__) {
   delete window.__AGYPLUS_PASTE__;
 }
 
+if (window.__AGYPLUS_INLINE_PIN_CLICK__) {
+  document.removeEventListener('click', window.__AGYPLUS_INLINE_PIN_CLICK__, true);
+  delete window.__AGYPLUS_INLINE_PIN_CLICK__;
+}
+
+if (window.__AGYPLUS_WHEEL_LOCK__) {
+  window.removeEventListener('wheel', window.__AGYPLUS_WHEEL_LOCK__, { capture: true });
+  delete window.__AGYPLUS_WHEEL_LOCK__;
+}
+
+if (window.__AGYPLUS_SCROLL_LOCK__) {
+  document.removeEventListener('scroll', window.__AGYPLUS_SCROLL_LOCK__, true);
+  delete window.__AGYPLUS_SCROLL_LOCK__;
+}
+
 if (window.__AGYPLUS_MODAL_RESIZE__) {
   window.removeEventListener('resize', window.__AGYPLUS_MODAL_RESIZE__);
   delete window.__AGYPLUS_MODAL_RESIZE__;
@@ -64,6 +80,36 @@ if (window.__AGYPLUS_QUOTA_TIMER__) {
 if (window.__AGYPLUS_TELEMETRY_TIMER__) {
   clearInterval(window.__AGYPLUS_TELEMETRY_TIMER__);
   delete window.__AGYPLUS_TELEMETRY_TIMER__;
+}
+
+if (window.__AGYPLUS_UPD_INTERVAL__) {
+  clearInterval(window.__AGYPLUS_UPD_INTERVAL__);
+  delete window.__AGYPLUS_UPD_INTERVAL__;
+}
+
+if (window.__AGYPLUS_ACCOUNT_OAUTH_TIMER__) {
+  clearInterval(window.__AGYPLUS_ACCOUNT_OAUTH_TIMER__);
+  delete window.__AGYPLUS_ACCOUNT_OAUTH_TIMER__;
+}
+
+if (window.__AGYPLUS_PENDING_SWITCH_TIMER__) {
+  clearInterval(window.__AGYPLUS_PENDING_SWITCH_TIMER__);
+  delete window.__AGYPLUS_PENDING_SWITCH_TIMER__;
+}
+
+if (window.__AGYPLUS_AUTOPILOT_APPROVE_TIMER__) {
+  clearTimeout(window.__AGYPLUS_AUTOPILOT_APPROVE_TIMER__);
+  delete window.__AGYPLUS_AUTOPILOT_APPROVE_TIMER__;
+}
+
+if (window.__AGYPLUS_AUTOPILOT_RETRY_TIMER__) {
+  clearTimeout(window.__AGYPLUS_AUTOPILOT_RETRY_TIMER__);
+  delete window.__AGYPLUS_AUTOPILOT_RETRY_TIMER__;
+}
+
+if (window.__AGYPLUS_TM_ESC_HANDLER__) {
+  window.removeEventListener('keydown', window.__AGYPLUS_TM_ESC_HANDLER__, true);
+  delete window.__AGYPLUS_TM_ESC_HANDLER__;
 }
 
 if (Array.isArray(window.__AGYPLUS_OPT_CLEANUPS__)) {
@@ -102,6 +148,31 @@ function normalizeColorMode(mode) {
   return 'off';
 }
 
+function normalizeGithubRepo(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s || s.includes('<') || s.includes('>')) return '';
+  const urlMatch = s.match(
+    /^https?:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i
+  );
+  if (urlMatch) return `${urlMatch[1]}/${urlMatch[2]}`;
+  const slugMatch = s.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/);
+  if (slugMatch) return `${slugMatch[1]}/${slugMatch[2]}`;
+  return '';
+}
+
+function normalizeOptimizerApiType(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'openai-responses' || s === 'openai_responses' || s === 'responses') {
+    return 'openai-responses';
+  }
+  if (s === 'anthropic' || s === 'claude') return 'anthropic';
+  if (s === 'gemini' || s === 'google') return 'gemini';
+  return 'openai';
+}
+
+ctx.normalizeGithubRepo = normalizeGithubRepo;
+ctx.normalizeOptimizerApiType = normalizeOptimizerApiType;
+
 function hydrateState() {
   let cached = {};
   try {
@@ -126,6 +197,8 @@ function hydrateState() {
     customChatWidthEnabled: false,
     customChatWidthPx: 960,
     sidebarProjectMaxConvos: 6,
+    projectStepwiseExpandEnabled: true,
+    projectPinnedCascadeIds: [],
     colorMode: 'off',
     colorfulMode: false,
     compactMode: false,
@@ -134,25 +207,42 @@ function hydrateState() {
     pastePlainTextFix: false,
     promptOptimizerEnabled: true,
     promptOptimizerProvider: 'native',
+    promptOptimizerApiType: 'openai',
     promptOptimizerBaseUrl: 'https://api.openai.com/v1',
     promptOptimizerApiKey: '',
     promptOptimizerModel: 'gpt-4o-mini',
     quotaMonitorEnabled: true,
     draftQueueEnabled: true,
-    taskCompleteNotify: true,
+    taskCompleteNotify: false,
     convoQuickToolsEnabled: true,
     telemetryPillEnabled: true,
+    turnTelemetryBadgeEnabled: true,
     promptSnippetsEnabled: true,
     autoAcceptSafe: false,
     autoRetryInterrupted: false,
     thinScrollbars: true,
+    stickyCodeHeader: true,
+    codeSyntaxTheme: 'default',
+    sendKeyMode: 'enter',
+    smartScrollLock: true,
+    streamerPrivacyMode: false,
+    unreadSectionTopEnabled: true,
+    sidebarMonitorBarEnabled: true,
+    sharedBrowserSessionEnabled: true,
+    quotaSwitchBannerEnabled: true,
+    codeBlockActionsEnabled: true,
+    lanGatewayEnabled: false,
+    githubRepo: '',
+    autoCheckUpdate: true,
+    autoInstallUpdate: false,
+    chimeSoundPreset: 'harmonic',
     language: 'zh-CN',
     bridgePort: 47835,
     cdpPort: 9229,
-    revision: bootstrap.revision || cached.revision || '0.2.0',
+    revision: bootstrap.revision || cached.revision || '0.1.0',
     ...secondary,
     ...primary,
-    revision: bootstrap.revision || cached.revision || '0.2.0',
+    revision: bootstrap.revision || cached.revision || '0.1.0',
     labs: {
       ...DEFAULT_LABS,
       ...(secondary.labs || {}),
@@ -163,6 +253,10 @@ function hydrateState() {
   delete merged.uiScale;
   delete merged.chatLineHeight;
   delete merged.codeFontFamily;
+  delete merged.bridgeToken;
+  delete merged.lanGatewayToken;
+  delete merged.gateway;
+  delete merged.autoStart;
 
   merged.minFontSize = 12;
   merged.maxFontSize = 20;
@@ -175,6 +269,10 @@ function hydrateState() {
   merged.codeFontSize = clampStep(merged.codeFontSize, 11, 19, 2, 13);
   merged.customChatWidthPx = clampStep(merged.customChatWidthPx, 680, 1600, 40, 960);
   merged.sidebarProjectMaxConvos = clampInt(merged.sidebarProjectMaxConvos, 1, 10, 6);
+  merged.projectStepwiseExpandEnabled = merged.projectStepwiseExpandEnabled !== false;
+  merged.projectPinnedCascadeIds = Array.isArray(merged.projectPinnedCascadeIds)
+    ? [...new Set(merged.projectPinnedCascadeIds.map((id) => String(id || '').trim()).filter(Boolean))]
+    : [];
   merged.customChatWidthEnabled = Boolean(merged.customChatWidthEnabled);
   merged.colorMode = normalizeColorMode(primary.colorMode || secondary.colorMode);
   merged.colorfulMode = merged.colorMode !== 'off';
@@ -184,6 +282,7 @@ function hydrateState() {
   merged.pastePlainTextFix = Boolean(merged.pastePlainTextFix);
   merged.promptOptimizerEnabled = merged.promptOptimizerEnabled !== false;
   merged.promptOptimizerProvider = merged.promptOptimizerProvider === 'custom' ? 'custom' : 'native';
+  merged.promptOptimizerApiType = normalizeOptimizerApiType(merged.promptOptimizerApiType);
   merged.promptOptimizerBaseUrl = String(
     merged.promptOptimizerBaseUrl ?? 'https://api.openai.com/v1'
   ).trim();
@@ -191,15 +290,46 @@ function hydrateState() {
   merged.promptOptimizerModel = String(merged.promptOptimizerModel ?? '').trim() || 'gpt-4o-mini';
   merged.quotaMonitorEnabled = merged.quotaMonitorEnabled !== false;
   merged.draftQueueEnabled = merged.draftQueueEnabled !== false;
-  merged.taskCompleteNotify = merged.taskCompleteNotify !== false;
+  merged.taskCompleteNotify = Boolean(merged.taskCompleteNotify);
   merged.convoQuickToolsEnabled = merged.convoQuickToolsEnabled !== false;
   merged.telemetryPillEnabled = merged.telemetryPillEnabled !== false;
+  merged.turnTelemetryBadgeEnabled = merged.turnTelemetryBadgeEnabled !== false;
   if (merged.labs) delete merged.labs.contextUsage;
   delete merged.contextRingUnifiedV1;
   merged.promptSnippetsEnabled = merged.promptSnippetsEnabled !== false;
   merged.autoAcceptSafe = Boolean(merged.autoAcceptSafe);
   merged.autoRetryInterrupted = Boolean(merged.autoRetryInterrupted);
   merged.thinScrollbars = merged.thinScrollbars !== false;
+  merged.stickyCodeHeader = merged.stickyCodeHeader !== false;
+  merged.codeSyntaxTheme = ['default', 'one-dark', 'github', 'dracula'].includes(
+    merged.codeSyntaxTheme
+  )
+    ? merged.codeSyntaxTheme
+    : 'default';
+  merged.sendKeyMode = merged.sendKeyMode === 'ctrl-enter' ? 'ctrl-enter' : 'enter';
+  merged.smartScrollLock = merged.smartScrollLock !== false;
+  merged.streamerPrivacyMode = Boolean(merged.streamerPrivacyMode);
+  merged.unreadSectionTopEnabled = merged.unreadSectionTopEnabled !== false;
+  merged.sidebarMonitorBarEnabled = merged.sidebarMonitorBarEnabled !== false;
+  merged.sharedBrowserSessionEnabled = merged.sharedBrowserSessionEnabled !== false;
+  merged.quotaSwitchBannerEnabled = merged.quotaSwitchBannerEnabled !== false;
+  merged.codeBlockActionsEnabled = merged.codeBlockActionsEnabled !== false;
+  merged.lanGatewayEnabled = Boolean(merged.lanGatewayEnabled);
+  merged.githubRepo = normalizeGithubRepo(merged.githubRepo);
+  merged.autoCheckUpdate = merged.autoCheckUpdate !== false;
+  merged.autoInstallUpdate = Boolean(merged.autoInstallUpdate);
+  merged.chimeSoundPreset = ['harmonic', 'crystal', 'terminal'].includes(merged.chimeSoundPreset)
+    ? merged.chimeSoundPreset
+    : 'harmonic';
+  const hasExplicitLang = Boolean(
+    (cached && cached.language) || (bootstrap && bootstrap.language)
+  );
+  if (!hasExplicitLang && typeof navigator !== 'undefined' && navigator.language) {
+    const navLang = String(navigator.language).trim();
+    if (navLang) {
+      merged.language = /^zh/i.test(navLang) ? 'zh-CN' : 'en-US';
+    }
+  }
   merged.language = merged.language === 'en-US' ? 'en-US' : 'zh-CN';
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
@@ -207,13 +337,73 @@ function hydrateState() {
   return merged;
 }
 
+if (bootstrap.bridgeToken) {
+  window.__AGYPLUS_BRIDGE_TOKEN__ = String(bootstrap.bridgeToken).trim();
+}
+if (bootstrap.gateway) {
+  window.__AGYPLUS_GATEWAY_INFO__ = bootstrap.gateway;
+}
+if (bootstrap.autoStart) {
+  window.__AGYPLUS_AUTOSTART_STATUS__ = bootstrap.autoStart;
+}
+
+ctx.bridgeToken = String(window.__AGYPLUS_BRIDGE_TOKEN__ || '').trim();
 ctx.STYLE_NODE_ID = STYLE_NODE_ID;
 ctx.SVG_DEFS_ID = SVG_DEFS_ID;
 ctx.DEFAULT_LABS = DEFAULT_LABS;
 ctx.clampInt = clampInt;
 ctx.clampStep = clampStep;
+ctx.appVersion = String(bootstrap.appVersion || '').replace(/^[vV]/, '').trim() || '0.1.0';
 ctx.state = hydrateState();
-window.__AGYPLUS_REVISION__ = ctx.state.revision || '0.2.0';
+ctx.state.nativePreviewMode = Boolean(window.__AGYPLUS_NATIVE_PREVIEW__);
+window.__AGYPLUS_REVISION__ = ctx.state.revision || '0.1.0';
+
+function getLiveBridgeToken() {
+  const winTok = String(window.__AGYPLUS_BRIDGE_TOKEN__ || '').trim();
+  if (winTok) {
+    ctx.bridgeToken = winTok;
+    return winTok;
+  }
+  return String(ctx.bridgeToken || '').trim();
+}
+
+ctx.bridgeFetch = async function bridgeFetch(route, options = {}) {
+  const port = Number(ctx.state && ctx.state.bridgePort) || 47835;
+  const tok1 = getLiveBridgeToken();
+  const headers = { ...(options.headers || {}) };
+  if (tok1) {
+    headers['X-AGYPlus-Token'] = tok1;
+  }
+  const url = `http://127.0.0.1:${port}${route}`;
+  const resp = await fetch(url, {
+    ...options,
+    headers
+  });
+  if (resp.status === 403) {
+    const tok2 = getLiveBridgeToken();
+    if (tok2 && tok2 !== tok1) {
+      return fetch(url, {
+        ...options,
+        headers: { ...(options.headers || {}), 'X-AGYPlus-Token': tok2 }
+      });
+    }
+  }
+  return resp;
+};
+
+ctx.withBridgeTokenQuery = function withBridgeTokenQuery(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  const tok = getLiveBridgeToken();
+  if (!s || !tok) return s;
+  try {
+    const u = new URL(s);
+    if ((u.hostname === '127.0.0.1' || u.hostname === 'localhost') && u.pathname.startsWith('/api/')) {
+      u.searchParams.set('token', tok);
+      return u.toString();
+    }
+  } catch {}
+  return s;
+};
 
 ctx.persistState = function persistState(patch = {}, notifyBridge = true) {
   if (patch.labs && typeof patch.labs === 'object') {
@@ -231,32 +421,76 @@ ctx.persistState = function persistState(patch = {}, notifyBridge = true) {
   ctx.state.codeFontSize = clampStep(ctx.state.codeFontSize, 11, 19, 2, 13);
   ctx.state.customChatWidthPx = clampStep(ctx.state.customChatWidthPx, 680, 1600, 40, 960);
   ctx.state.sidebarProjectMaxConvos = clampInt(ctx.state.sidebarProjectMaxConvos, 1, 10, 6);
+  ctx.state.projectPinnedCascadeIds = Array.isArray(ctx.state.projectPinnedCascadeIds)
+    ? [...new Set(ctx.state.projectPinnedCascadeIds.map((id) => String(id || '').trim()).filter(Boolean))]
+    : [];
   ctx.state.colorMode = normalizeColorMode(ctx.state.colorMode);
   ctx.state.colorfulMode = ctx.state.colorMode !== 'off';
   ctx.state.promptOptimizerEnabled = ctx.state.promptOptimizerEnabled !== false;
   ctx.state.quotaMonitorEnabled = ctx.state.quotaMonitorEnabled !== false;
   ctx.state.draftQueueEnabled = ctx.state.draftQueueEnabled !== false;
-  ctx.state.taskCompleteNotify = ctx.state.taskCompleteNotify !== false;
+  ctx.state.taskCompleteNotify = Boolean(ctx.state.taskCompleteNotify);
   ctx.state.convoQuickToolsEnabled = ctx.state.convoQuickToolsEnabled !== false;
   ctx.state.telemetryPillEnabled = ctx.state.telemetryPillEnabled !== false;
+  ctx.state.turnTelemetryBadgeEnabled = ctx.state.turnTelemetryBadgeEnabled !== false;
   ctx.state.promptSnippetsEnabled = ctx.state.promptSnippetsEnabled !== false;
   ctx.state.autoAcceptSafe = Boolean(ctx.state.autoAcceptSafe);
   ctx.state.autoRetryInterrupted = Boolean(ctx.state.autoRetryInterrupted);
+  ctx.state.thinScrollbars = ctx.state.thinScrollbars !== false;
+  ctx.state.stickyCodeHeader = ctx.state.stickyCodeHeader !== false;
+  ctx.state.codeSyntaxTheme = ['default', 'one-dark', 'github', 'dracula'].includes(
+    ctx.state.codeSyntaxTheme
+  )
+    ? ctx.state.codeSyntaxTheme
+    : 'default';
+  ctx.state.sendKeyMode = ctx.state.sendKeyMode === 'ctrl-enter' ? 'ctrl-enter' : 'enter';
+  ctx.state.smartScrollLock = ctx.state.smartScrollLock !== false;
+  ctx.state.streamerPrivacyMode = Boolean(ctx.state.streamerPrivacyMode);
+  ctx.state.unreadSectionTopEnabled = ctx.state.unreadSectionTopEnabled !== false;
+  ctx.state.lanGatewayEnabled = Boolean(ctx.state.lanGatewayEnabled);
+  ctx.state.githubRepo = normalizeGithubRepo(ctx.state.githubRepo);
+  ctx.state.autoCheckUpdate = ctx.state.autoCheckUpdate !== false;
+  ctx.state.autoInstallUpdate = Boolean(ctx.state.autoInstallUpdate);
+  if ('githubRepo' in patch) {
+    patch = { ...patch, githubRepo: ctx.state.githubRepo };
+  }
+  ctx.state.chimeSoundPreset = ['harmonic', 'crystal', 'terminal'].includes(
+    ctx.state.chimeSoundPreset
+  )
+    ? ctx.state.chimeSoundPreset
+    : 'harmonic';
   ctx.state.promptOptimizerProvider =
     ctx.state.promptOptimizerProvider === 'custom' ? 'custom' : 'native';
+  ctx.state.promptOptimizerApiType = normalizeOptimizerApiType(ctx.state.promptOptimizerApiType);
   ctx.state.language = ctx.state.language === 'en-US' ? 'en-US' : 'zh-CN';
 
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(ctx.state));
+    const toStore = { ...ctx.state };
+    delete toStore.bridgeToken;
+    delete toStore.lanGatewayToken;
+    delete toStore.gateway;
+    delete toStore.autoStart;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
   } catch {}
 
   const port = ctx.state.bridgePort;
-  if (notifyBridge && port) {
-    fetch(`http://127.0.0.1:${port}/api/settings`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch)
-    }).catch(() => {});
+  if (notifyBridge && port && ctx.hostMode !== 'web') {
+    ctx
+      .bridgeFetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+      })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && d.gateway) {
+          window.__AGYPLUS_GATEWAY_INFO__ = d.gateway;
+          if (typeof ctx.refreshModalControls === 'function' && window.__AGYPLUS_ACTIVE_TAB__ === 'web') {
+            ctx.refreshModalControls();
+          }
+        }
+      })
+      .catch(() => {});
   }
 };
 
@@ -266,32 +500,50 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
   const uiBase = Number(s.defaultFontSize) || 14;
   const scaleFactor = (uiSize / uiBase).toFixed(4);
   const codeSize = Number(s.codeFontSize) || 13;
+  const codeBase = Number(s.defaultCodeFontSize) || 13;
 
   const rules = [
     `:root {`,
     `  --agyplus-font-size: ${uiSize}px !important;`,
     `  --agyplus-font-scale: ${scaleFactor} !important;`,
     `  --agyplus-code-font-size: ${codeSize}px !important;`,
-    `}`,
-    `html[data-agyplus-font-scaled="true"] { font-size: calc(16px * ${scaleFactor}) !important; }`,
-    `.prose, .markdown-body, [data-testid="planner-response-text"], [data-testid="user-input-step"], main p, main li, main td, main th, main blockquote, main textarea, main [contenteditable="true"] {`,
-    `  font-size: var(--agyplus-font-size) !important;`,
-    `  line-height: 1.62 !important;`,
-    `}`,
-    `pre:not([data-agyplus-ext] *), code:not([data-agyplus-ext] *), pre code:not([data-agyplus-ext] *), .code-block, .code-line, .line-content, .monaco-editor .view-lines, .xterm, .xterm-rows, .xterm-screen {`,
-    `  font-size: var(--agyplus-code-font-size) !important;`,
-    `  line-height: 1.5 !important;`,
-    `}`,
+    `}`
+  ];
+
+  if (uiSize !== uiBase) {
+    rules.push(
+      `html[data-agyplus-font-scaled="true"] { font-size: calc(16px * ${scaleFactor}) !important; }`,
+      `.prose, .markdown-body, [data-testid="planner-response-text"], [data-testid="user-input-step"], main p, main li, main td, main th, main blockquote, main textarea, main [contenteditable="true"] {`,
+      `  font-size: var(--agyplus-font-size) !important;`,
+      `  line-height: 1.62 !important;`,
+      `}`
+    );
+  }
+
+  if (codeSize !== codeBase) {
+    rules.push(
+      `pre:not([data-agyplus-ext] *), code:not([data-agyplus-ext] *), pre code:not([data-agyplus-ext] *), .code-block, .code-line, .line-content, .monaco-editor .view-lines, .xterm, .xterm-rows, .xterm-screen {`,
+      `  font-size: var(--agyplus-code-font-size) !important;`,
+      `  line-height: 1.5 !important;`,
+      `}`
+    );
+  }
+
+  rules.push(
     `.surface-composer-card[data-agyplus-optimizing="true"] {`,
     `  box-shadow: 0 0 0 1px rgba(66, 133, 244, 0.45), 0 6px 20px -4px rgba(52, 168, 83, 0.22) !important;`,
     `}`
-  ];
+  );
 
   rules.push(
     `[data-agyplus-ext], [data-agyplus-ext] * { font-family: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif) !important; font-variant-numeric: tabular-nums; }`
   );
 
   rules.push(
+    `@container input-footer (max-width: 720px) {`,
+    `  [data-agyplus-ext="composer-telemetry-pill"] [data-agyplus-part="speed-sep"],`,
+    `  [data-agyplus-ext="composer-telemetry-pill"] [data-agyplus-part="speed-val"] { display: none !important; }`,
+    `}`,
     `@container input-footer (max-width: 640px) {`,
     `  [data-agyplus-ext="composer-telemetry-pill"] [data-agyplus-part="turn-sep"],`,
     `  [data-agyplus-ext="composer-telemetry-pill"] [data-agyplus-part="turn-val"] { display: none !important; }`,
@@ -304,6 +556,19 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
     `}`,
     `@container input-footer (max-width: 460px) {`,
     `  [data-testid="permissions-selector-trigger"] { display: none !important; }`,
+    `}`,
+    `[data-testid="conversation-view"] {`,
+    `  position: relative !important;`,
+    `  isolation: isolate;`,
+    `  overflow-x: clip;`,
+    `}`,
+    `[data-testid="conversation-view"] > [data-agyplus-ext="convo-quick-tools"] {`,
+    `  position: absolute !important;`,
+    `  top: 10px !important;`,
+    `  right: 16px !important;`,
+    `  left: auto !important;`,
+    `  max-width: calc(100% - 32px) !important;`,
+    `  z-index: 20 !important;`,
     `}`
   );
 
@@ -335,6 +600,53 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
       `::-webkit-scrollbar { width: 5px; height: 5px; }`,
       `::-webkit-scrollbar-thumb { border-radius: 9999px; background: rgba(148, 163, 184, 0.25); }`,
       `::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.45); }`
+    );
+  }
+  if (s.stickyCodeHeader !== false) {
+    rules.push(
+      `[data-testid="planner-response-text"] pre > div.rounded-xl > div:first-child, .prose pre > div.rounded-xl > div:first-child { position: sticky !important; top: 0 !important; z-index: 12 !important; backdrop-filter: blur(8px) !important; }`
+    );
+  }
+  const syntaxTheme = s.codeSyntaxTheme || 'default';
+  if (syntaxTheme === 'one-dark') {
+    rules.push(
+      `[data-testid="planner-response-text"] pre, .prose pre { background-color: #1e222a !important; color: #abb2bf !important; border: 1px solid rgba(171, 178, 191, 0.12) !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-keyword, .prose pre .hljs-keyword, .prose pre .token.keyword { color: #c678dd !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-string, .prose pre .hljs-string, .prose pre .token.string { color: #98c379 !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-title, [data-testid="planner-response-text"] pre .hljs-function, .prose pre .hljs-title, .prose pre .token.function { color: #61afef !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-number, [data-testid="planner-response-text"] pre .hljs-literal, .prose pre .hljs-number, .prose pre .token.number { color: #d19a66 !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-comment, .prose pre .hljs-comment, .prose pre .token.comment { color: #5c6370 !important; font-style: italic !important; }`
+    );
+  } else if (syntaxTheme === 'github') {
+    rules.push(
+      `[data-testid="planner-response-text"] pre, .prose pre { background-color: #161b22 !important; color: #e6edf3 !important; border: 1px solid rgba(240, 246, 252, 0.12) !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-keyword, .prose pre .hljs-keyword, .prose pre .token.keyword { color: #ff7b72 !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-string, .prose pre .hljs-string, .prose pre .token.string { color: #a5d6ff !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-title, [data-testid="planner-response-text"] pre .hljs-function, .prose pre .hljs-title, .prose pre .token.function { color: #d2a8ff !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-number, [data-testid="planner-response-text"] pre .hljs-literal, .prose pre .hljs-number, .prose pre .token.number { color: #79c0ff !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-comment, .prose pre .hljs-comment, .prose pre .token.comment { color: #8b949e !important; }`
+    );
+  } else if (syntaxTheme === 'dracula') {
+    rules.push(
+      `[data-testid="planner-response-text"] pre, .prose pre { background-color: #1e1f29 !important; color: #f8f8f2 !important; border: 1px solid rgba(189, 147, 249, 0.18) !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-keyword, .prose pre .hljs-keyword, .prose pre .token.keyword { color: #ff79c6 !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-string, .prose pre .hljs-string, .prose pre .token.string { color: #f1fa8c !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-title, [data-testid="planner-response-text"] pre .hljs-function, .prose pre .hljs-title, .prose pre .token.function { color: #50fa7b !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-number, [data-testid="planner-response-text"] pre .hljs-literal, .prose pre .hljs-number, .prose pre .token.number { color: #bd93f9 !important; }`,
+      `[data-testid="planner-response-text"] pre .hljs-comment, .prose pre .hljs-comment, .prose pre .token.comment { color: #6272a4 !important; font-style: italic !important; }`
+    );
+  }
+  if (s.streamerPrivacyMode) {
+    rules.push(
+      `[data-agyplus-role="account-trigger"]:not(:hover) span.truncate,`,
+      `[data-agyplus-part="account-email"]:not(:hover),`,
+      `[data-agyplus-part="gateway-secret"]:not(:hover),`,
+      `[data-testid="conversation-row-sidebar"]:not([data-active="true"]):not(:hover) span.truncate,`,
+      `[data-file-uri]:not(:hover),`,
+      `[data-uri]:not(:hover) {`,
+      `  filter: blur(5px) !important;`,
+      `  transition: filter 150ms ease !important;`,
+      `}`
     );
   }
   const cm = s.colorMode || 'off';
@@ -405,18 +717,17 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
       `html[data-agyplus-colorful] [data-testid="palette-unarchive-button"] svg,`,
       `html[data-agyplus-colorful] button[aria-label="Archive conversation"] svg,`,
       `html[data-agyplus-colorful] button[aria-label*="归档"] svg,`,
-      `html[data-agyplus-colorful] button:has(svg path[d^="M480-256.16L626.15-402.31"]) svg,`,
-      `html[data-agyplus-colorful] button:has(svg path[d^="M480-548.46L333.85-402.31"]) svg {`,
+      `html[data-agyplus-colorful] button svg path[d^="M480-256.16L626.15-402.31"],`,
+      `html[data-agyplus-colorful] button svg path[d^="M480-548.46L333.85-402.31"] {`,
       `  color: #f59e0b !important;`,
+      `  fill: #f59e0b !important;`,
       `  opacity: 0.92 !important;`,
       `}`,
       `html[data-agyplus-colorful] [data-testid="conversation-archive-button"]:hover,`,
       `html[data-agyplus-colorful] [data-testid="palette-archive-button"]:hover,`,
       `html[data-agyplus-colorful] [data-testid="palette-unarchive-button"]:hover,`,
       `html[data-agyplus-colorful] button[aria-label="Archive conversation"]:hover,`,
-      `html[data-agyplus-colorful] button[aria-label*="归档"]:hover,`,
-      `html[data-agyplus-colorful] button:has(svg path[d^="M480-256.16L626.15-402.31"]):hover,`,
-      `html[data-agyplus-colorful] button:has(svg path[d^="M480-548.46L333.85-402.31"]):hover {`,
+      `html[data-agyplus-colorful] button[aria-label*="归档"]:hover {`,
       `  color: #fbbf24 !important;`,
       `  background-color: rgba(245, 158, 11, 0.16) !important;`,
       `  opacity: 1 !important;`,
@@ -430,15 +741,15 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
       `html[data-agyplus-colorful] [data-testid="running-selection-stop"],`,
       `html[data-agyplus-colorful] button[aria-label="Cancel Task"] svg,`,
       `html[data-agyplus-colorful] button[aria-label="Stop subagent"] svg,`,
-      `html[data-agyplus-colorful] button:has(svg path[d^="M330-330H630V-630H330v300Z"]) svg {`,
+      `html[data-agyplus-colorful] button svg path[d^="M330-330H630V-630H330v300Z"] {`,
       `  color: #fc413d !important;`,
+      `  fill: #fc413d !important;`,
       `  opacity: 0.96 !important;`,
       `  filter: drop-shadow(0 0 4px rgba(252, 65, 61, 0.35));`,
       `}`,
       `html[data-agyplus-colorful] button[aria-label="Stop execution"]:hover,`,
       `html[data-agyplus-colorful] button[aria-label="停止执行"]:hover,`,
-      `html[data-agyplus-colorful] [data-testid="running-row-stop"]:hover,`,
-      `html[data-agyplus-colorful] button:has(svg path[d^="M330-330H630V-630H330v300Z"]):hover {`,
+      `html[data-agyplus-colorful] [data-testid="running-row-stop"]:hover {`,
       `  color: #ff5252 !important;`,
       `  background-color: rgba(252, 65, 61, 0.18) !important;`,
       `  opacity: 1 !important;`,
@@ -457,7 +768,8 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
       `}`,
       `html[data-agyplus-colorful] [data-testid="new-conversation-button"] svg { color: #38bdf8 !important; }`,
       `html[data-agyplus-colorful] [data-testid="automations-button"] svg { color: #a78bfa !important; }`,
-      `html[data-agyplus-colorful] [role="navigation"].bg-sidebar button:has(svg path[d^="M480-405.39"]) svg { color: #f472b6 !important; }`,
+      `html[data-agyplus-colorful] [data-testid="plugins-button"] svg,`,
+      `html[data-agyplus-colorful] [role="navigation"].bg-sidebar button svg path[d^="M480-405.39"] { color: #f472b6 !important; fill: #f472b6 !important; }`,
       `html[data-agyplus-colorful] [data-testid="concierge-button"] svg { color: #34d399 !important; }`,
       `html[data-agyplus-colorful] [data-testid="settings-button"] svg { color: #60a5fa !important; }`,
       `html[data-agyplus-colorful] [data-testid="sidebar-add-project-button"] svg { color: #34d399 !important; }`,
@@ -465,7 +777,12 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
       `html[data-agyplus-colorful] [data-testid="project-header"][aria-expanded="false"] svg { color: #60a5fa !important; }`,
       `html[data-agyplus-colorful] [data-testid="conversation-pin-button"] svg,`,
       `html[data-agyplus-colorful] [data-testid="conversation-pinned-indicator"],`,
+      `html[data-agyplus-colorful] [data-agyplus-ext="project-pin-indicator"] svg,`,
       `html[data-agyplus-colorful] [data-testid="pinned-section-header"] svg { color: #f59e0b !important; }`,
+      `html[data-agyplus-colorful] [data-testid="status-unread-dot"] > div:first-child {`,
+      `  background-color: #38bdf8 !important;`,
+      `  opacity: 0.18 !important;`,
+      `}`,
       `html[data-agyplus-colorful] [data-testid="status-unread-dot"] > div:last-child {`,
       `  background-color: #38bdf8 !important;`,
       `  box-shadow: 0 0 6px rgba(56, 189, 248, 0.85) !important;`,
@@ -587,7 +904,7 @@ const MONO_ANTIGRAVITY_INNER_SVG = `<path d="M144.248 149.062C151.748 154.688 16
 const OFFICIAL_QAA_INNER_SVG = `<g clip-path="url(#agyplus-qaa-clip)"><path d="${OFFICIAL_QAA_ARCH_D}" fill="#3186FF"/><g mask="url(#agyplus-qaa-mask)">${OFFICIAL_QAA_BLOBS}</g></g>`;
 
 ctx.syncOfficialColorfulLogo = function syncOfficialColorfulLogo() {
-  const isColorful = (ctx.state.colorMode || 'off') !== 'off';
+  const isColorful = !ctx.state.nativePreviewMode && (ctx.state.colorMode || 'off') !== 'off';
   const targets = document.querySelectorAll(
     '[data-testid="app-icon-new-conversation-button"] svg, svg.home-greeting-mark, svg.floating-icon, svg[data-agyplus-logo-patched]'
   );
@@ -609,24 +926,73 @@ ctx.syncOfficialColorfulLogo = function syncOfficialColorfulLogo() {
 };
 
 ctx.getHostServices = function getHostServices() {
-  if (ctx._cachedStore && ctx._cachedAuthService) {
-    return { store: ctx._cachedStore, authService: ctx._cachedAuthService };
+  const now = Date.now();
+  const hasCorePair = Boolean(ctx._cachedStore && ctx._cachedAuthService);
+  if (
+    hasCorePair &&
+    (ctx._cachedStorageService ||
+      ctx.hostMode === 'web' ||
+      now - (ctx._lastStorageProbeAt || 0) < 4000)
+  ) {
+    return {
+      store: ctx._cachedStore,
+      authService: ctx._cachedAuthService,
+      storageService: ctx._cachedStorageService || null
+    };
   }
+
   const seeds = [
     document.querySelector('[data-testid="settings-button"]'),
     document.querySelector('[data-testid="app-icon-new-conversation-button"]'),
+    document.querySelector('#root'),
     document.body && document.body.firstElementChild
   ].filter(Boolean);
 
   let store = ctx._cachedStore || null;
   let authService = ctx._cachedAuthService || null;
+  let storageService = ctx._cachedStorageService || null;
+  const needStorage = ctx.hostMode !== 'web';
+  const visited = new Set();
 
   for (const el of seeds) {
     const fk = Object.keys(el).find(
-      (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
+      (k) =>
+        k.startsWith('__reactFiber$') ||
+        k.startsWith('__reactContainer$') ||
+        k.startsWith('__reactInternalInstance$')
     );
-    let cur = fk ? el[fk] : null;
-    while (cur && (!store || !authService)) {
+    const startNode = fk ? el[fk]?.current || el[fk] : null;
+    if (!startNode) continue;
+
+    let up = startNode;
+    let upHops = 0;
+    while (up && upHops++ < 120 && (!store || !authService || (needStorage && !storageService))) {
+      visited.add(up);
+      const val = up.memoizedProps && up.memoizedProps.value;
+      if (val && typeof val === 'object') {
+        if (!store && val.store && typeof val.store.getState === 'function') {
+          store = val.store;
+        }
+        if (!authService && val.core && val.core.authService) {
+          authService = val.core.authService;
+        }
+        if (!storageService && val.core && val.core.storageService) {
+          storageService = val.core.storageService;
+        }
+      }
+      up = up.return;
+    }
+    if (store && authService && (!needStorage || storageService)) break;
+
+    const queue = [startNode];
+    let steps = 0;
+    while (
+      queue.length > 0 &&
+      steps++ < 480 &&
+      (!store || !authService || (needStorage && !storageService))
+    ) {
+      const cur = queue.shift();
+      if (!cur) continue;
       const val = cur.memoizedProps && cur.memoizedProps.value;
       if (val && typeof val === 'object') {
         if (!store && val.store && typeof val.store.getState === 'function') {
@@ -635,18 +1001,69 @@ ctx.getHostServices = function getHostServices() {
         if (!authService && val.core && val.core.authService) {
           authService = val.core.authService;
         }
+        if (!storageService && val.core && val.core.storageService) {
+          storageService = val.core.storageService;
+        }
       }
-      cur = cur.return;
+      if (cur.child && !visited.has(cur.child)) {
+        visited.add(cur.child);
+        queue.push(cur.child);
+      }
+      if (cur.sibling && !visited.has(cur.sibling)) {
+        visited.add(cur.sibling);
+        queue.push(cur.sibling);
+      }
     }
-    if (store && authService) break;
+    if (store && authService && (!needStorage || storageService)) break;
   }
 
   if (store) ctx._cachedStore = store;
   if (authService) ctx._cachedAuthService = authService;
-  return { store, authService };
+  if (storageService) ctx._cachedStorageService = storageService;
+  if (store && authService && !storageService) {
+    ctx._lastStorageProbeAt = now;
+  }
+  return { store, authService, storageService };
+};
+
+ctx.syncHostOnboardingConsent = function syncHostOnboardingConsent(email, isGcpTos) {
+  const cleanEmail = String(email || '').trim();
+  if (!cleanEmail) return;
+  try {
+    const { storageService, store } = ctx.getHostServices();
+    if (!storageService || typeof storageService.store !== 'function') return;
+    let tosBool = false;
+    if (typeof isGcpTos === 'boolean') {
+      tosBool = isGcpTos;
+    } else if (store && typeof store.getState === 'function') {
+      const st = store.getState();
+      tosBool = Boolean(
+        st?.authState?.current?.context?.isGcpTos ?? st?.authState?.context?.isGcpTos ?? false
+      );
+    }
+    storageService.store('agy.onboarding.lastLoginUsername', cleanEmail);
+    if (typeof storageService.remove === 'function') {
+      storageService.remove('jetski.onboarding.lastLoginUsername');
+    }
+    storageService.store('agy.onboarding.lastLoginIsGcpTos', String(tosBool));
+    if (typeof storageService.remove === 'function') {
+      storageService.remove('jetski.onboarding.lastLoginIsGcpTos');
+    }
+  } catch {}
 };
 
 ctx.applyTypographyStyles = function applyTypographyStyles() {
+  if (ctx.state.nativePreviewMode) {
+    const existingStyle = document.getElementById(STYLE_NODE_ID);
+    if (existingStyle) existingStyle.remove();
+    document.documentElement.removeAttribute('data-agyplus-font-scaled');
+    document.documentElement.removeAttribute('data-agyplus-colorful');
+    ctx.syncOfficialColorfulLogo();
+    if (typeof ctx.syncSidebarStatusMonitorBar === 'function') {
+      ctx.syncSidebarStatusMonitorBar();
+    }
+    return;
+  }
   ctx.ensureSvgDefs();
   let styleTag = document.getElementById(STYLE_NODE_ID);
   if (!styleTag) {
@@ -669,6 +1086,623 @@ ctx.applyTypographyStyles = function applyTypographyStyles() {
     document.documentElement.setAttribute('data-agyplus-colorful', cm);
   }
   ctx.syncOfficialColorfulLogo();
+  if (typeof ctx.syncSidebarStatusMonitorBar === 'function') {
+    ctx.syncSidebarStatusMonitorBar();
+  }
+};
+
+ctx.isConvoProjectPinned = function isConvoProjectPinned(cascadeId) {
+  if (!cascadeId || !ctx.state || !Array.isArray(ctx.state.projectPinnedCascadeIds)) return false;
+  return ctx.state.projectPinnedCascadeIds.includes(cascadeId);
+};
+
+ctx.toggleConvoProjectPin = function toggleConvoProjectPin(cascadeId, opts = {}) {
+  if (!cascadeId) return false;
+  const prev = Array.isArray(ctx.state.projectPinnedCascadeIds)
+    ? ctx.state.projectPinnedCascadeIds
+    : [];
+  const wasPinned = prev.includes(cascadeId);
+  const next = wasPinned
+    ? prev.filter((id) => id !== cascadeId)
+    : [cascadeId, ...prev.filter((id) => id !== cascadeId)];
+
+  if (!wasPinned && opts && opts.isGlobalPinned && typeof opts.onGlobalPinToggle === 'function') {
+    try {
+      opts.onGlobalPinToggle();
+    } catch {}
+  }
+
+  ctx.persistState({ projectPinnedCascadeIds: next }, true);
+  ctx.applySidebarConvoLimit();
+  if (typeof ctx.syncProjectPinRowIndicators === 'function') {
+    ctx.syncProjectPinRowIndicators();
+  }
+  return !wasPinned;
+};
+
+ctx.syncProjectPinRowIndicators = function syncProjectPinRowIndicators() {
+  if (ctx.state && ctx.state.nativePreviewMode) return;
+  const rows = document.querySelectorAll('[data-testid="conversation-row-sidebar"][data-cascade-id]');
+  const labelText = ctx.state && ctx.state.language === 'en-US' ? 'Pinned in Project' : '项目置顶';
+  rows.forEach((row) => {
+    const cid = row.getAttribute('data-cascade-id');
+    const isGlobalPinned = row.getAttribute('data-pinned') === 'true';
+    const isProjPinned = Boolean(cid && !isGlobalPinned && ctx.isConvoProjectPinned(cid));
+    const desiredAttr = isProjPinned ? 'true' : 'false';
+    if (row.getAttribute('data-agyplus-project-pinned') !== desiredAttr) {
+      row.setAttribute('data-agyplus-project-pinned', desiredAttr);
+    }
+
+    const actionsWrap = row.querySelector('.agy-row-actions');
+    const statusWrap = actionsWrap && actionsWrap.nextElementSibling ? actionsWrap.nextElementSibling : null;
+    if (!statusWrap) return;
+
+    const existing = statusWrap.querySelector('[data-agyplus-ext="project-pin-indicator"]');
+    if (isProjPinned) {
+      if (!existing) {
+        const badge = document.createElement('span');
+        badge.setAttribute('data-agyplus-ext', 'project-pin-indicator');
+        badge.className = 'inline-flex items-center text-muted-foreground shrink-0';
+        badge.title = labelText;
+        badge.innerHTML =
+          '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 -960 960 960" fill="currentColor" class="shrink-0"><path d="M620-471.54L691.54-400v60H510v220L480-90l-30-30V-340H268.46v-60L340-471.54V-760H300v-60H660v60H620v288.46Z"/></svg>';
+        statusWrap.insertBefore(badge, statusWrap.firstChild);
+      } else if (existing.title !== labelText) {
+        existing.title = labelText;
+      }
+    } else if (existing) {
+      existing.remove();
+    }
+  });
+};
+
+function buildProjectPinMenuItem(cascadeId, baseItems, opts) {
+  const isProjPinned = ctx.isConvoProjectPinned(cascadeId);
+  const pinIdx = Array.isArray(baseItems) ? baseItems.findIndex((it) => it && it.id === 'pin') : -1;
+  const sampleIcon =
+    (pinIdx !== -1 && baseItems[pinIdx] && baseItems[pinIdx].icon) ||
+    (Array.isArray(baseItems) && baseItems[0] && baseItems[0].icon) ||
+    null;
+  const iconEl =
+    sampleIcon && typeof sampleIcon === 'object'
+      ? {
+          ...sampleIcon,
+          props: {
+            ...(sampleIcon.props || {}),
+            name: isProjPinned ? 'keep_off' : 'keep'
+          }
+        }
+      : undefined;
+
+  const globalPinItem = pinIdx !== -1 ? baseItems[pinIdx] : null;
+  const isGlobalPinned = Boolean(
+    globalPinItem && /^unpin$/i.test(String(globalPinItem.label || '').trim())
+  );
+
+  return {
+    id: 'agyplus-project-pin',
+    cascadeId,
+    label:
+      ctx.state && ctx.state.language === 'en-US'
+        ? isProjPinned
+          ? 'Unpin in Project'
+          : 'Pin in Project'
+        : isProjPinned
+        ? '取消项目置顶'
+        : '项目置顶',
+    icon: iconEl,
+    testId: 'conversation-project-pin-menu-item',
+    onClick: (ev) => {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      const globalToggleFn =
+        (opts && typeof opts.onPinClick === 'function' && opts.onPinClick) ||
+        (globalPinItem && typeof globalPinItem.onClick === 'function' && globalPinItem.onClick) ||
+        null;
+      ctx.toggleConvoProjectPin(cascadeId, {
+        isGlobalPinned,
+        onGlobalPinToggle: isGlobalPinned && globalToggleFn ? () => globalToggleFn(ev) : null
+      });
+    }
+  };
+}
+
+function refreshProjectPinItemsInList(items, fallbackCascadeId) {
+  if (!Array.isArray(items)) return items;
+  if (ctx.state && ctx.state.nativePreviewMode) {
+    return items.filter((it) => !it || it.id !== 'agyplus-project-pin');
+  }
+  const hasRename = items.some((it) => it && it.testId === 'conversation-rename-menu-item');
+  let list = items.slice();
+
+  if (hasRename && fallbackCascadeId && !list.some((it) => it && it.id === 'agyplus-project-pin')) {
+    const pinIdx = list.findIndex((it) => it && it.id === 'pin');
+    const renameIdx = list.findIndex((it) => it && it.id === 'rename');
+    const insertIdx = (pinIdx !== -1 ? pinIdx : renameIdx !== -1 ? renameIdx : 0) + 1;
+    list.splice(insertIdx, 0, buildProjectPinMenuItem(fallbackCascadeId, list, null));
+  }
+
+  return list.map((it) => {
+    if (!it || typeof it !== 'object') return it;
+    if (it.id === 'agyplus-project-pin' && it.cascadeId) {
+      const isProjPinned = ctx.isConvoProjectPinned(it.cascadeId);
+      const nextLabel =
+        ctx.state && ctx.state.language === 'en-US'
+          ? isProjPinned
+            ? 'Unpin in Project'
+            : 'Pin in Project'
+          : isProjPinned
+          ? '取消项目置顶'
+          : '项目置顶';
+      const nextIcon =
+        it.icon && typeof it.icon === 'object'
+          ? {
+              ...it.icon,
+              props: {
+                ...(it.icon.props || {}),
+                name: isProjPinned ? 'keep_off' : 'keep'
+              }
+            }
+          : it.icon;
+      return { ...it, label: nextLabel, icon: nextIcon };
+    }
+    return it;
+  });
+}
+
+const MINIFIED_HOOK_KEY_RE = /^[A-Za-z_$][A-Za-z0-9_$]{0,4}$/;
+
+ctx.resolveHostHooks = function resolveHostHooks(forceRescan = false) {
+  const cache =
+    !forceRescan && window.__AGYPLUS_HOST_HOOKS__ && typeof window.__AGYPLUS_HOST_HOOKS__ === 'object'
+      ? window.__AGYPLUS_HOST_HOOKS__
+      : { RYa: null, Qcb: null, Pcb: null, IDc: null, gEc: null, scannedAt: 0 };
+
+  const fnSrc = (fn) => {
+    try {
+      return typeof fn === 'function' ? Function.prototype.toString.call(fn) : '';
+    } catch {
+      return '';
+    }
+  };
+
+  // Fast-path checks on canonical minified identifiers first
+  if (!cache.RYa && typeof window.RYa === 'function') {
+    const s = fnSrc(window.__AGYPLUS_ORIG_CTX_MENU_BUILDER__ || window.RYa);
+    if (window.RYa.__agyplusWrapped || s.includes('-sub')) {
+      cache.RYa = { name: 'RYa', fn: window.__AGYPLUS_ORIG_CTX_MENU_BUILDER__ || window.RYa };
+    }
+  }
+  if (!cache.Qcb && typeof window.Qcb === 'function') {
+    const s = fnSrc(window.Qcb);
+    if (s.includes('markedAsUnread') || s.includes('serverUnread')) {
+      cache.Qcb = { name: 'Qcb', fn: window.Qcb };
+    }
+  }
+  if (!cache.Pcb && typeof window.Pcb === 'function') {
+    const s = fnSrc(window.Pcb);
+    if (s.length < 1600 && (s.includes('lastModifiedTime') || s.includes('seconds'))) {
+      cache.Pcb = { name: 'Pcb', fn: window.Pcb };
+    }
+  }
+  if (!cache.IDc && typeof window.IDc === 'function') {
+    const s = fnSrc(window.__AGYPLUS_ORIG_CONVO_MENU_FN__ || window.IDc);
+    if (window.IDc.__agyplusWrapped || s.includes('conversation-rename-menu-item')) {
+      cache.IDc = { name: 'IDc', fn: window.__AGYPLUS_ORIG_CONVO_MENU_FN__ || window.IDc };
+    }
+  }
+  if (!cache.gEc && typeof window.gEc === 'function') {
+    const s = fnSrc(window.gEc);
+    if (
+      window.gEc.__agyplusWrapped ||
+      s.includes('conversation-row-sidebar') ||
+      s.includes('data-cascade-id')
+    ) {
+      cache.gEc = { name: 'gEc', fn: window.gEc };
+    }
+  }
+
+  const allResolved = cache.RYa && cache.Qcb && cache.Pcb && cache.IDc && cache.gEc;
+  const now = Date.now();
+  if (!allResolved && (forceRescan || now - (cache.scannedAt || 0) > 4000)) {
+    cache.scannedAt = now;
+    try {
+      for (const k of Object.getOwnPropertyNames(window)) {
+        if (!MINIFIED_HOOK_KEY_RE.test(k)) continue;
+        let v;
+        try {
+          v = window[k];
+        } catch {
+          continue;
+        }
+        if (typeof v !== 'function' || v.__agyplusWrapped) continue;
+        const s = fnSrc(v);
+        if (!s || s.length > 8500) continue;
+
+        if (
+          !cache.RYa &&
+          v.length >= 2 &&
+          s.length < 2400 &&
+          s.includes('-sub') &&
+          (s.includes('submenu') || s.includes('.items'))
+        ) {
+          cache.RYa = { name: k, fn: v };
+        } else if (
+          !cache.Qcb &&
+          v.length >= 3 &&
+          v.length <= 6 &&
+          s.length < 1800 &&
+          s.includes('markedAsUnread') &&
+          (s.includes('serverUnread') || s.includes('archived'))
+        ) {
+          cache.Qcb = { name: k, fn: v };
+        } else if (
+          !cache.Pcb &&
+          v.length === 2 &&
+          s.length < 1500 &&
+          !s.includes('serverUnread') &&
+          (s.includes('lastModifiedTime') || s.includes('lastUserInputTime')) &&
+          (s.includes('seconds') || s.includes('nanos'))
+        ) {
+          cache.Pcb = { name: k, fn: v };
+        } else if (
+          !cache.IDc &&
+          s.includes('conversation-rename-menu-item') &&
+          (s.includes('conversation-pin-menu-item') || s.includes('conversation-delete-menu-item'))
+        ) {
+          cache.IDc = { name: k, fn: v };
+        } else if (
+          !cache.gEc &&
+          v.length <= 2 &&
+          s.includes('conversation-row-sidebar') &&
+          s.includes('data-cascade-id')
+        ) {
+          cache.gEc = { name: k, fn: v };
+        }
+
+        if (cache.RYa && cache.Qcb && cache.Pcb && cache.IDc && cache.gEc) break;
+      }
+    } catch {}
+  }
+
+  window.__AGYPLUS_HOST_HOOKS__ = cache;
+  return cache;
+};
+
+ctx.installConvoProjectPinMenuHook = function installConvoProjectPinMenuHook() {
+  try {
+    const resolvedHooks = ctx.resolveHostHooks();
+    let idcName = window.__AGYPLUS_CONVO_MENU_FN_NAME__;
+    let origIdc = window.__AGYPLUS_ORIG_CONVO_MENU_FN__;
+    if (!origIdc || !idcName) {
+      if (resolvedHooks.IDc && typeof resolvedHooks.IDc.fn === 'function') {
+        idcName = resolvedHooks.IDc.name;
+        origIdc = resolvedHooks.IDc.fn;
+      }
+      if (idcName && origIdc) {
+        window.__AGYPLUS_CONVO_MENU_FN_NAME__ = idcName;
+        window.__AGYPLUS_ORIG_CONVO_MENU_FN__ = origIdc;
+      }
+    }
+
+    if (idcName && typeof origIdc === 'function') {
+      const wrappedIdc = function agyplusConvoMenuHookWrapper(cascadeId, opts) {
+        const baseItems = origIdc.call(this, cascadeId, opts);
+        if (
+          (ctx.state && ctx.state.nativePreviewMode) ||
+          !Array.isArray(baseItems) ||
+          !cascadeId ||
+          (opts && opts.isArchived)
+        ) {
+          return baseItems;
+        }
+        const cloned = baseItems.map((it) => {
+          if (
+            it &&
+            it.id === 'pin' &&
+            typeof it.onClick === 'function' &&
+            !it.onClick.__agyplusPinWrapped
+          ) {
+            const origPinClick = it.onClick;
+            const wrappedPinClick = function (ev) {
+              if (ctx.isConvoProjectPinned(cascadeId)) {
+                const next = (ctx.state.projectPinnedCascadeIds || []).filter(
+                  (id) => id !== cascadeId
+                );
+                ctx.persistState({ projectPinnedCascadeIds: next }, true);
+                setTimeout(() => {
+                  ctx.applySidebarConvoLimit();
+                  ctx.syncProjectPinRowIndicators();
+                }, 0);
+              }
+              return origPinClick.call(this, ev);
+            };
+            wrappedPinClick.__agyplusPinWrapped = true;
+            return { ...it, onClick: wrappedPinClick };
+          }
+          return it;
+        });
+
+        if (!cloned.some((it) => it && it.id === 'agyplus-project-pin')) {
+          const pinIdx = cloned.findIndex((it) => it && it.id === 'pin');
+          const renameIdx = cloned.findIndex((it) => it && it.id === 'rename');
+          const insertIdx = (pinIdx !== -1 ? pinIdx : renameIdx !== -1 ? renameIdx : 0) + 1;
+          cloned.splice(insertIdx, 0, buildProjectPinMenuItem(cascadeId, cloned, opts));
+        }
+        return refreshProjectPinItemsInList(cloned, cascadeId);
+      };
+      wrappedIdc.__agyplusWrapped = true;
+      window[idcName] = wrappedIdc;
+    }
+
+    // Hook Qx (context menu resolver at right-click event time)
+    let qxName = window.__AGYPLUS_QX_FN_NAME__;
+    let origQx = window.__AGYPLUS_ORIG_QX_FN__;
+    if (!origQx || !qxName) {
+      if (
+        typeof window.Qx === 'function' &&
+        !window.Qx.__agyplusWrapped &&
+        Function.prototype.toString.call(window.Qx).includes('.onClick??')
+      ) {
+        qxName = 'Qx';
+        origQx = window.Qx;
+      } else {
+        for (const k of Object.getOwnPropertyNames(window)) {
+          try {
+            const v = window[k];
+            if (typeof v === 'function' && !v.__agyplusWrapped) {
+              const s = Function.prototype.toString.call(v);
+              if (s.includes('.onClick??') && s.includes('.disabled??')) {
+                qxName = k;
+                origQx = v;
+                break;
+              }
+            }
+          } catch {}
+        }
+      }
+      if (qxName && origQx) {
+        window.__AGYPLUS_QX_FN_NAME__ = qxName;
+        window.__AGYPLUS_ORIG_QX_FN__ = origQx;
+      }
+    }
+    if (qxName && typeof origQx === 'function') {
+      const wrappedQx = function agyplusQxWrapper(a, b) {
+        const res = origQx.call(this, a, b);
+        if (!Array.isArray(res)) return res;
+        if (ctx.state && ctx.state.nativePreviewMode) {
+          return res.filter((it) => !it || it.id !== 'agyplus-project-pin');
+        }
+        let fallbackCid = null;
+        try {
+          const targetEl = b && b.target && b.target.nodeType === 1 ? b.target : null;
+          const rowEl = targetEl && targetEl.closest ? targetEl.closest('[data-cascade-id]') : null;
+          if (rowEl) fallbackCid = rowEl.getAttribute('data-cascade-id');
+        } catch {}
+        return refreshProjectPinItemsInList(res, fallbackCid);
+      };
+      wrappedQx.__agyplusWrapped = true;
+      window[qxName] = wrappedQx;
+    }
+
+    // Hook p4 (kebab dropdown menu item renderer)
+    let p4Name = window.__AGYPLUS_P4_FN_NAME__;
+    let origP4 = window.__AGYPLUS_ORIG_P4_FN__;
+    if (!origP4 || !p4Name) {
+      if (
+        typeof window.p4 === 'function' &&
+        !window.p4.__agyplusWrapped &&
+        Function.prototype.toString.call(window.p4).includes('min-w-[180px]')
+      ) {
+        p4Name = 'p4';
+        origP4 = window.p4;
+      } else {
+        for (const k of Object.getOwnPropertyNames(window)) {
+          if (!MINIFIED_HOOK_KEY_RE.test(k)) continue;
+          try {
+            const v = window[k];
+            if (typeof v === 'function' && v.length === 1 && !v.__agyplusWrapped) {
+              const s = Function.prototype.toString.call(v);
+              if (s.length < 3500 && s.includes('min-w-[180px]') && s.includes('.items')) {
+                p4Name = k;
+                origP4 = v;
+                break;
+              }
+            }
+          } catch {}
+        }
+      }
+      if (p4Name && origP4) {
+        window.__AGYPLUS_P4_FN_NAME__ = p4Name;
+        window.__AGYPLUS_ORIG_P4_FN__ = origP4;
+      }
+    }
+    if (p4Name && typeof origP4 === 'function') {
+      const wrappedP4 = function agyplusP4Wrapper(props) {
+        if (props && Array.isArray(props.items)) {
+          return origP4.call(this, {
+            ...props,
+            items: refreshProjectPinItemsInList(props.items, null)
+          });
+        }
+        return origP4.call(this, props);
+      };
+      wrappedP4.__agyplusWrapped = true;
+      window[p4Name] = wrappedP4;
+    }
+  } catch {}
+};
+
+ctx.collectUnreadConversations = function collectUnreadConversations(groups) {
+  const unreadSet = new Set();
+  const unreadItems = [];
+  if (!ctx.state || ctx.state.unreadSectionTopEnabled === false) {
+    return { unreadSet, unreadItems };
+  }
+  let st = null;
+  try {
+    const { store } = typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : {};
+    if (store && typeof store.getState === 'function') st = store.getState();
+  } catch {}
+  const summaries = (st && st.trajectorySummaries && st.trajectorySummaries.summaries) || {};
+  const localTimes = (st && st.conversation && st.conversation.localLastViewedTimes) || {};
+  const activeCid =
+    typeof window.yn === 'function' && st
+      ? window.yn(st)
+      : st && st.conversation && st.conversation.convoState
+      ? st.conversation.convoState.cascadeId
+      : null;
+  const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+
+  const hostHooks = ctx.resolveHostHooks();
+  const qcbFn = (hostHooks.Qcb && hostHooks.Qcb.fn) || window.Qcb;
+  const pcbFn = (hostHooks.Pcb && hostHooks.Pcb.fn) || window.Pcb;
+
+  const checkCidUnread = (cid, fallbackSummary) => {
+    if (!cid) return false;
+    const sum = summaries[cid] || fallbackSummary;
+    if (!sum || (sum.annotations && sum.annotations.archived)) return false;
+    if (typeof qcbFn === 'function' && st && st.trajectorySummaries) {
+      try {
+        return Boolean(
+          qcbFn(st.trajectorySummaries, cid, cid === activeCid, localTimes[cid], hasFocus)
+        );
+      } catch {}
+    }
+    if (sum.annotations && sum.annotations.markedAsUnread) return true;
+    const serverUnread =
+      st &&
+      st.trajectorySummaries &&
+      st.trajectorySummaries.indexes &&
+      st.trajectorySummaries.indexes.serverUnread;
+    if (serverUnread && !serverUnread[cid]) return false;
+    if (typeof pcbFn === 'function') {
+      try {
+        if (cid === activeCid && hasFocus) return false;
+        return Boolean(pcbFn(sum, localTimes[cid]));
+      } catch {}
+    }
+    return false;
+  };
+
+  if (Array.isArray(groups)) {
+    for (const g of groups) {
+      if (!g || g.id !== 'standalone' || !Array.isArray(g.items)) continue;
+      for (const item of g.items) {
+        if (!item || !item.cascadeId || unreadSet.has(item.cascadeId)) continue;
+        if (checkCidUnread(item.cascadeId, item.summary)) {
+          unreadSet.add(item.cascadeId);
+          unreadItems.push(item);
+        }
+      }
+    }
+  }
+
+  unreadItems.sort((x, y) => {
+    const sx = Number((summaries[x.cascadeId] || x.summary)?.lastModifiedTime?.seconds || 0);
+    const sy = Number((summaries[y.cascadeId] || y.summary)?.lastModifiedTime?.seconds || 0);
+    return sy - sx;
+  });
+
+  return { unreadSet, unreadItems };
+};
+
+ctx.ensureUnreadStoreSubscription = function ensureUnreadStoreSubscription() {
+  if (ctx._unreadStoreSubscribed) return;
+  const { store } = typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : {};
+  if (!store || typeof store.subscribe !== 'function') return;
+  ctx._unreadStoreSubscribed = true;
+
+  if (typeof window.__AGYPLUS_UNREAD_STORE_UNSUB__ === 'function') {
+    try {
+      window.__AGYPLUS_UNREAD_STORE_UNSUB__();
+    } catch {}
+  }
+  if (typeof window.__AGYPLUS_UNREAD_FOCUS_HANDLER__ === 'function') {
+    window.removeEventListener('focus', window.__AGYPLUS_UNREAD_FOCUS_HANDLER__);
+  }
+
+  let lastUnreadSig = null;
+  let debounceTimer = null;
+
+  const computeSig = () => {
+    try {
+      const st = store.getState();
+      if (!st || !st.trajectorySummaries || !st.trajectorySummaries.summaries) return '';
+      const summaries = st.trajectorySummaries.summaries;
+      const localTimes = (st.conversation && st.conversation.localLastViewedTimes) || {};
+      const activeCid =
+        typeof window.yn === 'function'
+          ? window.yn(st)
+          : st.conversation && st.conversation.convoState
+          ? st.conversation.convoState.cascadeId
+          : null;
+      const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+      const hooks = ctx.resolveHostHooks();
+      const qcbFn = (hooks.Qcb && hooks.Qcb.fn) || window.Qcb;
+      const indexes = st.trajectorySummaries.indexes || {};
+      const ids = [];
+      for (const cid of Object.keys(summaries)) {
+        const sum = summaries[cid];
+        if (!sum || (sum.annotations && sum.annotations.archived)) continue;
+        let isU = false;
+        if (typeof qcbFn === 'function') {
+          try {
+            isU = Boolean(
+              qcbFn(st.trajectorySummaries, cid, cid === activeCid, localTimes[cid], hasFocus)
+            );
+          } catch {}
+        } else if (sum.annotations && sum.annotations.markedAsUnread) {
+          isU = true;
+        }
+        if (isU) ids.push(`u:${cid}`);
+        if (!sum.killed) {
+          const wLen = Array.isArray(sum.waitingSteps) ? sum.waitingSteps.length : 0;
+          if (wLen > 0 || (indexes.hasWaitingSteps && indexes.hasWaitingSteps[cid])) {
+            const firstTool =
+              (wLen > 0 &&
+                sum.waitingSteps[0] &&
+                sum.waitingSteps[0].step &&
+                sum.waitingSteps[0].step.metadata &&
+                sum.waitingSteps[0].step.metadata.toolCall &&
+                sum.waitingSteps[0].step.metadata.toolCall.name) ||
+              '';
+            ids.push(`w:${cid}:${wLen}:${firstTool}`);
+          }
+          if (sum.status === 2 || sum.status === 3 || sum.status === 4 || sum.notFullyIdle) {
+            ids.push(
+              `s:${cid}:${sum.status || 0}:${sum.notFullyIdle ? 1 : 0}:${sum.backgroundTaskCount || 0}`
+            );
+          }
+        }
+      }
+      ids.sort();
+      return ids.join(',');
+    } catch {
+      return '';
+    }
+  };
+
+  lastUnreadSig = computeSig();
+
+  const checkAndRefresh = () => {
+    const nextSig = computeSig();
+    if (nextSig !== lastUnreadSig) {
+      lastUnreadSig = nextSig;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        if (typeof ctx.refreshSidebarConvoList === 'function') {
+          ctx.refreshSidebarConvoList();
+        }
+        if (typeof ctx.syncSidebarStatusMonitorBar === 'function') {
+          ctx.syncSidebarStatusMonitorBar();
+        }
+      }, 120);
+    }
+  };
+
+  window.__AGYPLUS_UNREAD_STORE_UNSUB__ = store.subscribe(checkAndRefresh);
+  window.__AGYPLUS_UNREAD_FOCUS_HANDLER__ = checkAndRefresh;
+  window.addEventListener('focus', checkAndRefresh);
 };
 
 ctx.installSidebarConvoLimitHook = function installSidebarConvoLimitHook() {
@@ -707,9 +1741,8 @@ ctx.installSidebarConvoLimitHook = function installSidebarConvoLimitHook() {
 
   const wrapped = function agyplusSidebarFlatItemsWrapper(a) {
     const r = origFn.call(this, a);
-    const limit = clampInt(ctx.state && ctx.state.sidebarProjectMaxConvos, 1, 10, 6);
+    if (ctx.state && ctx.state.nativePreviewMode) return r;
     if (
-      limit === 6 ||
       !a ||
       a.variant === 'history' ||
       a.groupBy === 'none' ||
@@ -718,29 +1751,200 @@ ctx.installSidebarConvoLimitHook = function installSidebarConvoLimitHook() {
     ) {
       return r;
     }
+    const limit = clampInt(ctx.state && ctx.state.sidebarProjectMaxConvos, 1, 10, 6);
+    const stepwiseExpand = !ctx.state || ctx.state.projectStepwiseExpandEnabled !== false;
+    const projPinnedList = Array.isArray(ctx.state && ctx.state.projectPinnedCascadeIds)
+      ? ctx.state.projectPinnedCascadeIds
+      : [];
+    const pinnedRank = new Map();
+    for (let idx = 0; idx < projPinnedList.length; idx++) {
+      const id = projPinnedList[idx];
+      if (id && !pinnedRank.has(id)) pinnedRank.set(id, idx);
+    }
+    const { unreadSet, unreadItems } =
+      typeof ctx.collectUnreadConversations === 'function'
+        ? ctx.collectUnreadConversations(a.groups)
+        : { unreadSet: new Set(), unreadItems: [] };
+
+    if (!stepwiseExpand && limit === 6 && pinnedRank.size === 0 && unreadSet.size === 0) {
+      return r;
+    }
+
+    const paginationStateMap =
+      window.__AGYPLUS_PROJECT_PAGINATION__ instanceof Map
+        ? window.__AGYPLUS_PROJECT_PAGINATION__
+        : (window.__AGYPLUS_PROJECT_PAGINATION__ = new Map());
+    const paginationModeSig = `${limit}:${stepwiseExpand ? 1 : 0}`;
+    if (window.__AGYPLUS_PROJECT_PAGINATION_LIMIT__ !== paginationModeSig) {
+      window.__AGYPLUS_PROJECT_PAGINATION_LIMIT__ = paginationModeSig;
+      paginationStateMap.clear();
+    }
+
     const groupMap = new Map();
     for (const g of a.groups) {
-      if (g && g.id && g.id !== 'standalone' && Array.isArray(g.items) && g.items.length > 0) {
+      if (g && g.id && Array.isArray(g.items) && g.items.length > 0) {
         groupMap.set(g.id, g);
       }
     }
     if (groupMap.size === 0) return r;
+
+    const standaloneGroup = groupMap.get('standalone');
+    const standaloneRemainingCount = standaloneGroup
+      ? standaloneGroup.items.filter((G) => G && !unreadSet.has(G.cascadeId)).length
+      : 0;
 
     const out = [];
     const handled = new Set();
     const m = a.onlyShowFirstFewConvos || {};
     const isIndented = a.groupBy !== 'none';
 
+    let unreadSectionInserted = unreadItems.length === 0;
+    const hasMainSectionHeader = r.some((it) => it && it.id === 'main-section-header');
+    const hasProjectGroups = a.groups.some((g) => g && g.id && g.id !== 'standalone');
+    const insertUnreadSectionIfNeeded = () => {
+      if (unreadSectionInserted) return;
+      unreadSectionInserted = true;
+      const collapsedSet =
+        a.collapsedSections && typeof a.collapsedSections.has === 'function'
+          ? a.collapsedSections
+          : new Set();
+      const isUnreadCollapsed = collapsedSet.has('unread');
+      out.push({
+        type: 'section-header',
+        id: 'section-unread',
+        title: 'Unread Conversations',
+        isCollapsible: true,
+        isCollapsed: isUnreadCollapsed,
+        collapseId: 'unread'
+      });
+      if (!isUnreadCollapsed) {
+        for (const G of unreadItems) {
+          out.push({
+            type: 'row',
+            id: G.cascadeId,
+            cascadeId: G.cascadeId,
+            isIndented: false,
+            groupId: 'unread'
+          });
+        }
+      }
+      out.push({
+        type: 'spacer',
+        id: 'spacer-section-unread',
+        height: a.isMobile ? 18 : 16
+      });
+      if (!hasMainSectionHeader && hasProjectGroups) {
+        out.push({
+          type: 'section-header',
+          id: 'main-section-header',
+          title: 'Projects',
+          isCollapsible: false
+        });
+        out.push({
+          type: 'spacer',
+          id: 'spacer-main-section',
+          height: 4
+        });
+      }
+    };
+
     for (let i = 0; i < r.length; i++) {
       const item = r[i];
-      const gid = item && (item.type === 'row' || item.type === 'show-more') ? item.groupId : null;
+      if (!item) continue;
+      if (
+        item.id === 'main-section-header' ||
+        item.id === 'spacer-section-standalone' ||
+        item.id === 'section-standalone' ||
+        (item.type === 'header' && typeof item.id === 'string' && item.id.startsWith('header-'))
+      ) {
+        insertUnreadSectionIfNeeded();
+      }
+      if (
+        standaloneRemainingCount === 0 &&
+        (item.id === 'spacer-section-standalone' ||
+          item.id === 'section-standalone' ||
+          item.id === 'spacer-standalone-header')
+      ) {
+        continue;
+      }
+      const gid = item.type === 'row' || item.type === 'show-more' ? item.groupId : null;
       if (gid && groupMap.has(gid)) {
+        insertUnreadSectionIfNeeded();
         if (handled.has(gid)) continue;
         handled.add(gid);
         const z = groupMap.get(gid);
-        const isPaginated = m[z.id] ?? true;
-        const hasMore = z.items.length > limit;
-        const visible = isPaginated ? z.items.slice(0, limit) : z.items;
+
+        if (z.id === 'standalone') {
+          const pinnedInStandalone = [];
+          const normalInStandalone = [];
+          for (const G of z.items) {
+            if (!G || unreadSet.has(G.cascadeId)) continue;
+            if (pinnedRank.has(G.cascadeId)) pinnedInStandalone.push(G);
+            else normalInStandalone.push(G);
+          }
+          pinnedInStandalone.sort(
+            (x, y) => pinnedRank.get(x.cascadeId) - pinnedRank.get(y.cascadeId)
+          );
+          for (const G of [...pinnedInStandalone, ...normalInStandalone]) {
+            out.push({
+              type: 'row',
+              id: G.cascadeId,
+              cascadeId: G.cascadeId,
+              isIndented: false,
+              groupId: z.id
+            });
+          }
+          continue;
+        }
+
+        const pinnedInProject = [];
+        const normalInProject = [];
+        for (const G of z.items) {
+          if (!G) continue;
+          if (pinnedRank.has(G.cascadeId)) pinnedInProject.push(G);
+          else normalInProject.push(G);
+        }
+        pinnedInProject.sort((x, y) => pinnedRank.get(x.cascadeId) - pinnedRank.get(y.cascadeId));
+
+        const hasMore = normalInProject.length > limit;
+        let visibleNormals;
+        let showMoreLabel;
+        if (stepwiseExpand) {
+          const rawFlag = Boolean(m[z.id] ?? true);
+          const maxSteps = Math.max(1, Math.ceil(normalInProject.length / limit));
+          let pgState = paginationStateMap.get(z.id);
+          if (!pgState) {
+            pgState = { lastRawFlag: rawFlag, steps: 1 };
+            paginationStateMap.set(z.id, pgState);
+          } else {
+            pgState.steps = Math.min(Math.max(1, pgState.steps || 1), maxSteps);
+            if (pgState.lastRawFlag !== rawFlag) {
+              pgState.lastRawFlag = rawFlag;
+              const forceCollapse = Boolean(window.__AGYPLUS_FORCE_COLLAPSE_PAGINATION__);
+              window.__AGYPLUS_FORCE_COLLAPSE_PAGINATION__ = false;
+              if (!forceCollapse && pgState.steps < maxSteps) {
+                pgState.steps += 1;
+              } else {
+                pgState.steps = 1;
+              }
+            }
+          }
+          const visibleCount = Math.min(normalInProject.length, pgState.steps * limit);
+          visibleNormals = normalInProject.slice(0, visibleCount);
+          const expandLabel = 'Expand (' + normalInProject.length + ')';
+          showMoreLabel =
+            visibleCount < normalInProject.length
+              ? pgState.steps > 1
+                ? expandLabel + '\u200B'
+                : expandLabel
+              : 'See less';
+        } else {
+          const isPaginated = m[z.id] ?? true;
+          visibleNormals = isPaginated ? normalInProject.slice(0, limit) : normalInProject;
+          showMoreLabel = isPaginated ? 'See all (' + normalInProject.length + ')' : 'See less';
+        }
+        const visible = [...pinnedInProject, ...visibleNormals];
+
         for (const G of visible) {
           out.push({
             type: 'row',
@@ -754,23 +1958,138 @@ ctx.installSidebarConvoLimitHook = function installSidebarConvoLimitHook() {
           out.push({
             type: 'show-more',
             id: 'show-more-' + z.id,
-            label: isPaginated ? 'See all (' + z.items.length + ')' : 'See less',
+            label: showMoreLabel,
             groupId: z.id,
             isIndented
           });
+        }
+      } else if (
+        item.type === 'header' &&
+        typeof item.id === 'string' &&
+        item.id.startsWith('header-')
+      ) {
+        const hGid = item.id.slice(7);
+        if (item.isCollapsed && paginationStateMap.has(hGid)) {
+          paginationStateMap.set(hGid, {
+            lastRawFlag: Boolean(m[hGid] ?? true),
+            steps: 1
+          });
+        }
+        if (groupMap.has(hGid) && hGid !== 'standalone' && pinnedRank.size > 0) {
+          const z = groupMap.get(hGid);
+          const normalCount = z.items.filter((G) => !G || !pinnedRank.has(G.cascadeId)).length;
+          out.push({ ...item, count: normalCount });
+        } else {
+          out.push(item);
         }
       } else {
         out.push(item);
       }
     }
+    insertUnreadSectionIfNeeded();
     return out;
   };
   wrapped.__agyplusWrapped = true;
   window[fnName] = wrapped;
+
+  let showMoreCompName = window.__AGYPLUS_SHOW_MORE_COMP_NAME__;
+  let origShowMoreComp = window.__AGYPLUS_ORIG_SHOW_MORE_COMP__;
+  if (!origShowMoreComp || !showMoreCompName) {
+    if (
+      typeof window.eEc === 'function' &&
+      !window.eEc.__agyplusWrapped &&
+      Function.prototype.toString.call(window.eEc).includes('pl-[22px]')
+    ) {
+      showMoreCompName = 'eEc';
+      origShowMoreComp = window.eEc;
+    } else {
+      for (const k of Object.getOwnPropertyNames(window)) {
+        try {
+          const v = window[k];
+          if (typeof v === 'function' && v.length === 1 && !v.__agyplusWrapped) {
+            const s = Function.prototype.toString.call(v);
+            if (s.includes('pl-[22px]') && s.includes('hover:bg-muted') && s.includes('isIndented')) {
+              showMoreCompName = k;
+              origShowMoreComp = v;
+              break;
+            }
+          }
+        } catch {}
+      }
+    }
+    if (showMoreCompName && origShowMoreComp) {
+      window.__AGYPLUS_SHOW_MORE_COMP_NAME__ = showMoreCompName;
+      window.__AGYPLUS_ORIG_SHOW_MORE_COMP__ = origShowMoreComp;
+    }
+  }
+  if (showMoreCompName && typeof origShowMoreComp === 'function') {
+    const wrappedShowMore = function agyplusShowMoreRowWrapper(props) {
+      if (!props || typeof props !== 'object') {
+        return origShowMoreComp.call(this, props);
+      }
+      const rawChildren = props.children;
+      const hasDualButtons = typeof rawChildren === 'string' && rawChildren.endsWith('\u200B');
+      const cleanLabel = hasDualButtons ? rawChildren.slice(0, -1) : rawChildren;
+      const baseEl = origShowMoreComp.call(this, { ...props, children: cleanLabel });
+      const stepwiseActive =
+        !(ctx.state && ctx.state.nativePreviewMode) &&
+        (!ctx.state || ctx.state.projectStepwiseExpandEnabled !== false);
+      if (
+        !hasDualButtons ||
+        !stepwiseActive ||
+        !baseEl ||
+        !baseEl.props ||
+        !baseEl.props.children
+      ) {
+        return baseEl;
+      }
+      const btnEl = baseEl.props.children;
+      if (!btnEl || !btnEl.props) return baseEl;
+      const dualBtnCls =
+        'px-2 select-none text-sm text-muted-foreground opacity-75 hover:opacity-100 hover:bg-muted cursor-pointer rounded-lg h-8 inline-flex items-center shrink-0 border-none bg-transparent';
+      const expandBtn = {
+        ...btnEl,
+        key: 'expand',
+        props: {
+          ...btnEl.props,
+          className: dualBtnCls,
+          children: cleanLabel
+        }
+      };
+      const collapseBtn = {
+        ...btnEl,
+        key: 'collapse',
+        props: {
+          ...btnEl.props,
+          className: dualBtnCls,
+          onClick: (ev) => {
+            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            window.__AGYPLUS_FORCE_COLLAPSE_PAGINATION__ = true;
+            if (typeof props.onClick === 'function') props.onClick(ev);
+          },
+          children: 'See less'
+        }
+      };
+      return {
+        ...baseEl,
+        props: {
+          ...baseEl.props,
+          className: `${baseEl.props.className || ''} flex items-center gap-1`,
+          children: [expandBtn, collapseBtn]
+        }
+      };
+    };
+    wrappedShowMore.__agyplusWrapped = true;
+    window[showMoreCompName] = wrappedShowMore;
+  }
+
   return true;
 };
 
-ctx.refreshSidebarConvoList = function refreshSidebarConvoList() {
+ctx.refreshSidebarConvoList = function refreshSidebarConvoList(resetAllPagination = false) {
+  if (resetAllPagination && window.__AGYPLUS_PROJECT_PAGINATION__ instanceof Map) {
+    window.__AGYPLUS_PROJECT_PAGINATION__.clear();
+  }
   const roots = document.querySelectorAll(
     '[data-testid^="conversation-list-"], [role="navigation"].bg-sidebar'
   );
@@ -818,7 +2137,9 @@ ctx.refreshSidebarConvoList = function refreshSidebarConvoList() {
               try {
                 h.queue.dispatch((prev) => ({
                   ...prev,
-                  onlyShowFirstFewConvos: { ...(prev?.onlyShowFirstFewConvos || {}) }
+                  onlyShowFirstFewConvos: resetAllPagination
+                    ? {}
+                    : { ...(prev?.onlyShowFirstFewConvos || {}) }
                 }));
               } catch {}
             }
@@ -831,16 +2152,39 @@ ctx.refreshSidebarConvoList = function refreshSidebarConvoList() {
   });
 };
 
-ctx.applySidebarConvoLimit = function applySidebarConvoLimit() {
+ctx.applySidebarConvoLimit = function applySidebarConvoLimit(resetAllPagination = false) {
   ctx.installSidebarConvoLimitHook();
-  ctx.refreshSidebarConvoList();
+  if (typeof ctx.ensureUnreadStoreSubscription === 'function') {
+    ctx.ensureUnreadStoreSubscription();
+  }
+  if (typeof ctx.installConvoProjectPinMenuHook === 'function') {
+    ctx.installConvoProjectPinMenuHook();
+  }
+  ctx.refreshSidebarConvoList(resetAllPagination);
+  setTimeout(() => {
+    if (typeof ctx.syncProjectPinRowIndicators === 'function') {
+      ctx.syncProjectPinRowIndicators();
+    }
+  }, 60);
 };
 
 ctx.updateSetting = function updateSetting(patch, notifyBridge = true) {
   ctx.persistState(patch, notifyBridge);
   ctx.applyTypographyStyles();
-  if (patch && 'sidebarProjectMaxConvos' in patch) {
-    ctx.applySidebarConvoLimit();
+  if (
+    patch &&
+    ('sidebarProjectMaxConvos' in patch ||
+      'projectStepwiseExpandEnabled' in patch ||
+      'unreadSectionTopEnabled' in patch)
+  ) {
+    ctx.applySidebarConvoLimit('projectStepwiseExpandEnabled' in patch);
+  }
+  if (
+    patch &&
+    'sharedBrowserSessionEnabled' in patch &&
+    typeof ctx.syncSharedBrowserPartition === 'function'
+  ) {
+    ctx.syncSharedBrowserPartition();
   }
   if (typeof ctx.ensurePromptOptimizerButtons === 'function') {
     ctx.ensurePromptOptimizerButtons();
@@ -854,8 +2198,17 @@ ctx.updateSetting = function updateSetting(patch, notifyBridge = true) {
   if (typeof ctx.syncConvoQuickTools === 'function') {
     ctx.syncConvoQuickTools();
   }
+  if (typeof ctx.syncSidebarStatusMonitorBar === 'function') {
+    ctx.syncSidebarStatusMonitorBar();
+  }
+  if (typeof ctx.syncCodeBlockActionBars === 'function') {
+    ctx.syncCodeBlockActionBars();
+  }
   if (typeof ctx.syncComposerTelemetryPill === 'function') {
     ctx.syncComposerTelemetryPill();
+  }
+  if (typeof ctx.syncTurnTelemetryBadges === 'function') {
+    ctx.syncTurnTelemetryBadges();
   }
   if (typeof ctx.syncPromptSnippetsButtons === 'function') {
     ctx.syncPromptSnippetsButtons();

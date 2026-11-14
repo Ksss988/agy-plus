@@ -1,0 +1,34 @@
+# Changelog
+
+All notable changes to `agy-plus` will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-11-13
+
+### Added
+- **Zero-Invasion Loopback CDP Companion & Native Launcher**:
+  - Automatic `DevToolsActivePort` discovery for instant zero-flag attachment to running Google Antigravity 2.0 windows without modifying `app.asar`.
+  - Standard Inno Setup 6 Windows Setup installer (`AGYPlus-Setup-v0.1.0.exe`) with bundled official `Node.js` 22 LTS runtime (zero Node pre-install needed for end users), PE x64 + version metadata (`VersionInfoVersion`), bilingual `zh-CN`/`en-US` wizard, Desktop/Start Menu shortcuts, optional silent login auto-start (preserving `autostart` state on upgrades and cleaning `AGYPlus.exe.old*`), standard `HKCU` Installed Apps uninstall, and `config/` preservation on upgrades.
+  - Native zero-console Windows GUI launcher (`AGYPlus.exe`, bundled in the Setup installer and portable ZIP) with automatic `Node.js >= 18` discovery (`PATH`, `nvm`, `fnm`, `Volta`, `Scoop`), automatic Antigravity discovery across Windows Registry Uninstall/App Paths and non-C drives (`D:\`, `E:\`, `F:\`), interactive `Antigravity.exe` file picker (`--exe=<path>`) when not found, `--doctor` / `--status` native dialogs, and foreground window activation when double-clicked.
+  - Cross-platform CLI (`start`, `stop`, `reload`, `off`, `on`, `autostart`, `update`, `recover`, `status`, `doctor`, `--version`, `--help`) with early `Node.js >= 18` version guard (`Node 22 LTS` recommended) and macOS `start-agy-plus.command` launcher (`Homebrew`, `nvm`, `fnm`, `Volta` discovery).
+  - Silent OS login auto-start (`autostart.js`) across Windows (`HKCU\...\Run` preferring `AGYPlus.exe spawn-daemon --no-dialog` to survive Node upgrades, with `conhost.exe --headless` fallback), macOS (`LaunchAgents`), and Linux (`~/.config/autostart`).
+  - Orphan headless client cleanup (`agy-plus recover` / `/api/host/recover`), isolated subprocess proxy pass-through, blank-window (`ERR_TIMED_OUT`) CDP recovery watchdog, atomic `settings.json` writes with Windows lock retries, automatic `settings.corrupt-*.json` backup (retaining newest 3) on malformed config, and global daemon crash guards with redacted rolling `bridge.log` (`256 KB` rotation to `bridge.log.1`).
+- **Dual-Channel Self-Updater**:
+  - Automatic update checks across npm (`registry.npmjs.org` / `registry.npmmirror.com`) and GitHub Releases (`SHA256SUMS.txt` verification), supporting in-place portable ZIP hot-updates with obsolete `.js` module pruning (`config/` preserved), npm-global CLI updates with daemon respawn, and opt-in background auto-install for portable installs.
+- **Lossless Bilingual Engine (`4,400+` Entries)**:
+  - Instant `< 16ms` reversible switching between `简体中文` and `English` backed by `WeakMap` text snapshots, first-run locale auto-detection, native Electron context menu localization, and one-key **Native Comparison Mode** (`Alt+N` / `⌥N`).
+- **8-Module Native `AGY+` Control Center (`Alt+P` / `⌥P`)**:
+  - **Appearance**: Independent UI (`12–20px`) & code (`11–19px`) font controls (emitting zero `!important` overrides at default `14px`/`13px`), custom chat width, Aurora accents, syntax themes, sticky code headers, code block save/fold/line-count action bar, and streamer privacy blur.
+  - **Composer**: Pill-preserving dual-channel `✨` Prompt Optimizer (`Alt+O`) supporting Built-in or Custom API (`OpenAI`, `Responses`, `Anthropic`, `Gemini`) with in-place Restore, `⚡` Quick Prompt Snippets (`Alt+S`), prompt history popover (`Alt+H` / `⌥H`), `Enter` vs `Ctrl/⌘+Enter` send mode, and plain-text paste sanitizer.
+  - **Conversations**: Top-left **Running / Background / Unread** live sidebar bar, `waitingSteps` golden-dot unread promotion, top-bar `>_` workspace CLI launcher, per-project visible limit, **Pin in Project**, Turn Outline jumper, and Markdown export.
+  - **Status Monitor & Ledger**: Real-time `Gemini` & `Claude / GPT` 5-hour + weekly quota pill, `256k` context ring with `/compact`, per-turn `[ Duration | Output | tok/s ]` badge, 52-week `usage-ledger` activity heatmap & API-equivalent ROI multiplier, multimodal attachment token & blind-spot inspector, and local `cache-manager`.
+  - **Autopilot**: Multi-prompt **Draft Queue** (`Alt+Q`), safe tool auto-approval with destructive-command guardrails, 8-class conversation error classifier (`canceled`, `timeout`, `context_overflow`, `tos_restricted`, `auth_error`, `quota_exhausted`, `rate_limited`, `network_error`) with adaptive retry & recovery banners, keep-awake toggle, and opt-in completion chimes.
+  - **Account Manager**: Local `AES-256-GCM` encrypted multi-account vault, dual-stack loopback OAuth 2.0 sign-in, token/JSON import & export, smart account recommendation, and instant hot-switching (`Desktop + CLI` / `Desktop Only` / `CLI Only`).
+  - **Web & Mobile**: Zero-dependency builders for Chrome/Edge MV3 extension (`agy-plus-extension-v0.1.0.zip`) and Tampermonkey userscript (`agy-plus.user.js`), published alongside `AGYPlus-Setup-v0.1.0.exe`, `agy-plus-v0.1.0-portable.zip`, and `SHA256SUMS.txt` on GitHub Releases, plus an opt-in LAN Web Gateway with SVG QR code.
+  - **System, Backup & Labs**: Conservative opt-in defaults (`DEFAULT_LABS` all `false`, `taskCompleteNotify: false`, `autoCheckUpdate: true`, `autoInstallUpdate: false`), clean flag override removal when disabled, one-click **Recommended** Labs preset, and **Backup & Diagnostics (`配置备份与诊断`)** tools in System & Updates (Export Config, Restore Config, two-step inline Reset Defaults, and Copy Diagnostics).
+
+### Security
+- Enforced strict loopback `Origin` validation, per-daemon constant-time `X-AGYPlus-Token` auth on `127.0.0.1:47835`, and strict host allowlists (`registry.npmjs.org`, `registry.npmmirror.com` for metadata; `github.com` / `*.githubusercontent.com` for release downloads).
+- Set LAN Web Gateway to **disabled by default** (`lanGatewayEnabled: false`) with mandatory `HttpOnly` cookie session auth and vault/control endpoint isolation.
+- Added `http:` / `https:` URL validation without shell interpolation, secret masking in diagnostics, updater-protected cache cleanup, and automated packaging hygiene checks in `npm test`.

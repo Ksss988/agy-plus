@@ -1,18 +1,415 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
-const { readConfig, updateConfig } = require('../core/config-store');
-const { executeCdpBatch, discoverInspectablePages } = require('../core/cdp-client');
+const { pathToFileURL } = require('url');
+const { spawn, execFileSync } = require('child_process');
+const {
+  PROJECT_ROOT,
+  CONFIG_DIR,
+  SETTINGS_PATH,
+  DEFAULT_CONFIG,
+  PORTABLE_EXCLUDED_KEYS,
+  readConfig,
+  updateConfig,
+  exportPortableSettings,
+  resetConfigToDefaults,
+  writeBridgeToken,
+  readBridgeToken,
+  maskSensitiveConfig,
+  rotateGatewayToken,
+  normalizeOptimizerApiType
+} = require('../core/config-store');
+const { getAutoStartStatus, setAutoStart } = require('../core/autostart');
+const {
+  scanAntigravityCache,
+  cleanAntigravityCache,
+  revealBrainTaskFolder
+} = require('../core/cache-manager');
+const {
+  setKeepAwakeState,
+  getKeepAwakeStatus,
+  stopInhibitorProcess
+} = require('../core/keep-awake');
+const {
+  syncActiveSystemAccountIntoVault,
+  listVaultAccounts,
+  startOAuthLoginSession,
+  getOAuthSessionStatus,
+  completeManualOAuthOrImport,
+  refreshAccountsQuota,
+  switchActiveAccount,
+  updateAccountMetadata,
+  deleteVaultAccount,
+  exportVaultBackup,
+  requestHttpsViaHttpConnectProxy
+} = require('../core/account-vault');
+const {
+  executeCdpBatch,
+  discoverInspectablePages,
+  getDevToolsActivePortFiles
+} = require('../core/cdp-client');
+const { listRunningAgyCliProcesses } = require('../core/credential-store');
+const processLauncher = require('../core/process-launcher');
+const { detectInstallMode, checkForUpdates, applyUpdate } = require('../core/updater');
+const { syncUsageLedger, inspectAttachments } = require('../core/usage-ledger');
 const { MODULES_DIR, readModuleBundle, buildRuntimePayload } = require('../injector/runtime-payload');
+const {
+  startGatewayServer,
+  stopGatewayServer,
+  revokeGatewaySessions,
+  getBoundGatewayPorts,
+  getGatewayInfo,
+  buildUserscript,
+  buildExtension
+} = require('../../scripts/serve-userscript');
+const { renderInstallGuideHtml } = require('./install-guide-page');
 
-const BRIDGE_PROTOCOL_VERSION = 4;
+const BRIDGE_PROTOCOL_VERSION = 30;
+const BRIDGE_LOG_PATH = path.join(CONFIG_DIR, 'bridge.log');
+const BRIDGE_LOG_BACKUP_PATH = path.join(CONFIG_DIR, 'bridge.log.1');
+const BRIDGE_LOG_MAX_BYTES = 256 * 1024;
 const PAYLOAD_ENTRY = path.resolve(__dirname, '..', 'injector', 'runtime-payload.js');
 const activeTargets = new Map();
+const lastHealAttempt = new Map();
 let latestRevision = '';
 let lastConnectedPort = null;
 let syncInFlight = null;
+let daemonApplyPromise = null;
+let daemonBridgeToken = '';
+let crashGuardsRegistered = false;
+
+async function runSharedApplyUpdate(server) {
+  if (daemonApplyPromise) return daemonApplyPromise;
+  let keepLockedForRespawn = false;
+  daemonApplyPromise = (async () => {
+    const result = await applyUpdate({ force: true, allowCustomRepo: false });
+    const command = result.command || '';
+    const manualCommand = result.manualCommand || command;
+    const shouldRespawn = Boolean(
+      result.ok &&
+        result.updated &&
+        (result.installMode === 'portable' || result.installMode === 'npm-global')
+    );
+    if (shouldRespawn) {
+      keepLockedForRespawn = true;
+      await syncRendererTargets(true).catch(() => {});
+      setTimeout(() => {
+        try {
+          stopInhibitorProcess();
+          stopGatewayServer();
+          server?.closeAllConnections?.();
+          server?.close?.();
+        } catch {}
+        try {
+          spawnDetachedDaemonRespawn();
+        } catch {}
+        setTimeout(() => process.exit(0), 150);
+      }, 150);
+    }
+    return {
+      ...result,
+      command,
+      manualCommand,
+      restarting: shouldRespawn ? true : Boolean(result.restarting)
+    };
+  })().finally(() => {
+    if (!keepLockedForRespawn) {
+      daemonApplyPromise = null;
+    }
+  });
+  return daemonApplyPromise;
+}
+
+function getActiveBridgeToken() {
+  return daemonBridgeToken || readBridgeToken();
+}
+
+function escapeRegExp(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function redactBridgeLogText(input, extraSecrets = []) {
+  let text =
+    input instanceof Error
+      ? input.stack || input.message || String(input)
+      : String(input == null ? '' : input);
+  if (!text) return '';
+
+  const home = os.homedir();
+  if (home) {
+    const homeVariants = [
+      home,
+      home.replace(/\\/g, '/'),
+      home.replace(/\\/g, '\\\\')
+    ];
+    for (const variant of [...new Set(homeVariants)]) {
+      if (!variant) continue;
+      const flags = process.platform === 'win32' ? 'gi' : 'g';
+      text = text.replace(new RegExp(escapeRegExp(variant), flags), '~');
+    }
+  }
+
+  const activeSecrets = [getActiveBridgeToken(), ...(Array.isArray(extraSecrets) ? extraSecrets : [])];
+  try {
+    if (fs.existsSync(SETTINGS_PATH)) {
+      const rawCfg = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8'));
+      if (rawCfg && typeof rawCfg === 'object') {
+        if (rawCfg.lanGatewayToken) activeSecrets.push(rawCfg.lanGatewayToken);
+        if (rawCfg.promptOptimizerApiKey) activeSecrets.push(rawCfg.promptOptimizerApiKey);
+      }
+    }
+  } catch {}
+  for (const secret of activeSecrets) {
+    const s = String(secret || '').trim();
+    if (s && s.length >= 6) {
+      text = text.split(s).join('[REDACTED]');
+    }
+  }
+
+  const oauthClientSecretPrefix = ['GOCS', 'PX-'].join('');
+  text = text
+    .replace(new RegExp(`${oauthClientSecretPrefix}[A-Za-z0-9_-]+`, 'g'), `${oauthClientSecretPrefix}[REDACTED]`)
+    .replace(/ya29\.[A-Za-z0-9._-]+/g, 'ya29.[REDACTED]')
+    .replace(/1\/\/[A-Za-z0-9._-]+/g, '1//[REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-[REDACTED]')
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[REDACTED]')
+    .replace(
+      /((?:x-agyplus-token|authorization|apikey|api_key|promptoptimizerapikey|langatewaytoken|bridgetoken|refresh_token|access_token|client_secret)\s*[:=]\s*["']?)([^\s"',;}{]+)(["']?)/gi,
+      '$1[REDACTED]$3'
+    )
+    .replace(/([?&]token=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/(\/install\/)[^/\s"']+(\/agy-plus\.user\.js)/gi, '$1[REDACTED]$2');
+
+  return text;
+}
+
+function appendBridgeLog(level, message, err) {
+  try {
+    if (!fs.existsSync(CONFIG_DIR)) {
+      fs.mkdirSync(CONFIG_DIR, { recursive: true });
+    }
+    try {
+      if (fs.existsSync(BRIDGE_LOG_PATH)) {
+        const stat = fs.statSync(BRIDGE_LOG_PATH);
+        if (stat.size > BRIDGE_LOG_MAX_BYTES) {
+          try {
+            if (fs.existsSync(BRIDGE_LOG_BACKUP_PATH)) {
+              fs.unlinkSync(BRIDGE_LOG_BACKUP_PATH);
+            }
+          } catch {}
+          fs.renameSync(BRIDGE_LOG_PATH, BRIDGE_LOG_BACKUP_PATH);
+        }
+      }
+    } catch {}
+
+    const parts = [String(message || '').trim()];
+    if (err !== undefined) {
+      parts.push(err instanceof Error ? err.stack || err.message : String(err));
+    }
+    const redacted = redactBridgeLogText(parts.filter(Boolean).join(' | ')).replace(/\r?\n/g, ' \\n ');
+    const line = `[${new Date().toISOString()}] [${String(level || 'INFO').toUpperCase()}] ${redacted}\n`;
+    fs.appendFileSync(BRIDGE_LOG_PATH, line, 'utf8');
+  } catch {}
+}
+
+function readBridgeLogTail(maxLines = 25) {
+  const limit = Math.max(1, Math.min(200, Number(maxLines) || 25));
+  const result = {
+    path: BRIDGE_LOG_PATH,
+    exists: false,
+    sizeBytes: 0,
+    lines: []
+  };
+  try {
+    if (!fs.existsSync(BRIDGE_LOG_PATH)) {
+      return result;
+    }
+    const stat = fs.statSync(BRIDGE_LOG_PATH);
+    result.exists = true;
+    result.sizeBytes = stat.size;
+    const raw = fs.readFileSync(BRIDGE_LOG_PATH, 'utf8');
+    const split = raw.split(/\r?\n/).filter((l) => l.length > 0);
+    result.lines = split.slice(-limit).map((l) => redactBridgeLogText(l));
+  } catch {}
+  return result;
+}
+
+function registerBridgeCrashGuards() {
+  if (crashGuardsRegistered || process.__AGYPLUS_BRIDGE_CRASH_GUARDS__) {
+    return false;
+  }
+  crashGuardsRegistered = true;
+  process.__AGYPLUS_BRIDGE_CRASH_GUARDS__ = true;
+
+  process.on('unhandledRejection', (reason) => {
+    const safeMsg = redactBridgeLogText(reason);
+    appendBridgeLog('ERROR', 'unhandledRejection', reason);
+    try {
+      console.error('[agy-plus] Unhandled rejection:', safeMsg);
+    } catch {}
+  });
+
+  process.on('uncaughtException', (err) => {
+    const safeMsg = redactBridgeLogText(err);
+    appendBridgeLog('FATAL', 'uncaughtException', err);
+    try {
+      console.error('[agy-plus] Uncaught exception:', safeMsg);
+    } catch {}
+  });
+
+  return true;
+}
+
+function safeEqualToken(provided, expected) {
+  const a = String(provided || '').trim();
+  const b = String(expected || '').trim();
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function isAllowedLoopbackOrigin(origin) {
+  if (!origin) return true;
+  const o = String(origin).trim();
+  return (
+    /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(o) ||
+    /^vscode-file:\/\//i.test(o) ||
+    /^app:\/\//i.test(o)
+  );
+}
+
+function readCurrentPkgVersion() {
+  try {
+    const pkgPath = path.resolve(__dirname, '..', '..', 'package.json');
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    return String(parsed.version || '0.1.0').trim() || '0.1.0';
+  } catch {
+    return '0.1.0';
+  }
+}
+
+function isLoopbackRemoteAddress(addr) {
+  if (!addr) return true;
+  const s = String(addr).trim();
+  return s === '127.0.0.1' || s === '::1' || s === '::ffff:127.0.0.1';
+}
+
+function isStrictDesktopHostRequest(req) {
+  if (!req) return false;
+  if (!isLoopbackRemoteAddress(req.socket && req.socket.remoteAddress)) return false;
+  if (!isAllowedLoopbackOrigin(req.headers && req.headers.origin)) return false;
+  if (
+    req.headers &&
+    (req.headers['x-forwarded-for'] ||
+      req.headers['x-forwarded-host'] ||
+      req.headers['x-agyplus-gateway-client'])
+  ) {
+    return false;
+  }
+  const cookieHeader = String((req.headers && req.headers.cookie) || '');
+  if (cookieHeader.includes('agyplus_gw_session=')) {
+    return false;
+  }
+  const expected = getActiveBridgeToken();
+  if (!expected) return false;
+  const headerToken = req.headers && req.headers['x-agyplus-token'];
+  return Boolean(headerToken && safeEqualToken(headerToken, expected));
+}
+
+function spawnDetachedDaemonRespawn() {
+  const selfScript = path.resolve(__dirname, 'bridge-server.js');
+  if (process.platform === 'win32') {
+    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+    const conhost = path.join(sysRoot, 'System32', 'conhost.exe');
+    const hasConhost = fs.existsSync(conhost);
+    try {
+      const psCmd = hasConhost
+        ? '$cmd = """$env:AGYPLUS_CONHOST"" --headless ""$env:AGYPLUS_NODE"" ""$env:AGYPLUS_BRIDGE"" --respawn"; Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd } | Out-Null'
+        : '$cmd = """$env:AGYPLUS_NODE"" ""$env:AGYPLUS_BRIDGE"" --respawn"; Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd } | Out-Null';
+      execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psCmd],
+        {
+          env: {
+            ...process.env,
+            AGYPLUS_CONHOST: conhost,
+            AGYPLUS_NODE: process.execPath,
+            AGYPLUS_BRIDGE: selfScript
+          },
+          windowsHide: true,
+          timeout: 6000,
+          stdio: 'ignore'
+        }
+      );
+      return;
+    } catch {
+      // Fallback to direct detached spawn if WMI is unavailable
+    }
+    if (hasConhost) {
+      const child = spawn(conhost, ['--headless', process.execPath, selfScript, '--respawn'], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      });
+      child.unref();
+      return;
+    }
+  }
+  const child = spawn(process.execPath, [selfScript, '--respawn'], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true
+  });
+  child.unref();
+}
+
+function isValidBridgeRequestToken(req) {
+  const expected = getActiveBridgeToken();
+  if (!expected) return false;
+  const headerToken = req.headers['x-agyplus-token'];
+  if (headerToken && safeEqualToken(headerToken, expected)) return true;
+  if ((req.method === 'GET' || req.method === 'HEAD') && req.url) {
+    try {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      const qToken = u.searchParams.get('token');
+      if (qToken && safeEqualToken(qToken, expected)) return true;
+      const pathMatch = u.pathname.match(/^\/install\/([^/]+)\/agy-plus\.user\.js$/);
+      if (pathMatch) {
+        const pToken = decodeURIComponent(pathMatch[1]);
+        if (pToken && safeEqualToken(pToken, expected)) return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
+function openLocalBrowserUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) {
+    throw new Error('Invalid URL');
+  }
+  const parsed = new URL(trimmed);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Only http:// and https:// URLs are permitted');
+  }
+  const safeHref = parsed.href;
+  if (process.platform === 'win32') {
+    spawn('rundll32.exe', ['url.dll,FileProtocolHandler', safeHref], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true
+    }).unref();
+  } else if (process.platform === 'darwin') {
+    spawn('open', [safeHref], { detached: true, stdio: 'ignore' }).unref();
+  } else {
+    spawn('xdg-open', [safeHref], { detached: true, stdio: 'ignore' }).unref();
+  }
+}
 
 function computePayloadRevision() {
   try {
@@ -31,9 +428,14 @@ function computePayloadRevision() {
 function composeRuntimeScript(config, revision, activePort) {
   return buildRuntimePayload({
     ...config,
+    appVersion: readCurrentPkgVersion(),
+    installMode: detectInstallMode(),
     cdpPort: activePort || config.cdpPort,
     updatedAt: config.updatedAt || 0,
-    revision
+    revision,
+    bridgeToken: getActiveBridgeToken(),
+    autoStart: getAutoStartStatus(),
+    gateway: getGatewayInfo(undefined, { includeToken: true })
   });
 }
 
@@ -46,16 +448,26 @@ async function syncRendererTargets(forceUpdate = false) {
   return syncInFlight;
 }
 
+let consecutiveDiscoveryMisses = 0;
+
 async function syncRendererTargetsImpl(forceUpdate = false) {
   const config = readConfig();
   const revision = computePayloadRevision();
+  const activeBridgeToken = getActiveBridgeToken();
   latestRevision = revision;
 
-  const discovery = await discoverInspectablePages(config.cdpPort);
+  const excludePorts = [Number(config.bridgePort) || 47835, ...getBoundGatewayPorts()];
+  const discovery = await discoverInspectablePages(config.cdpPort, { excludePorts });
   if (!discovery.connected) {
-    lastConnectedPort = null;
+    consecutiveDiscoveryMisses += 1;
+    if (consecutiveDiscoveryMisses >= 4) {
+      lastConnectedPort = null;
+      if (activeTargets.size > 0) activeTargets.clear();
+      if (lastHealAttempt.size > 0) lastHealAttempt.clear();
+    }
     return { connected: false, activePort: null, injectedCount: 0, revision };
   }
+  consecutiveDiscoveryMisses = 0;
 
   const { activePort, pages } = discovery;
   lastConnectedPort = activePort;
@@ -64,23 +476,77 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
   for (const page of pages) {
     const targetKey = `${activePort}:${page.id}`;
     const prevRecord = activeTargets.get(targetKey);
-    if (!forceUpdate && prevRecord && prevRecord.revision === revision) {
-      try {
-        const probe = await executeCdpBatch(page.webSocketDebuggerUrl, [
+    try {
+      const pageProbe = await executeCdpBatch(
+        page.webSocketDebuggerUrl,
+        [
           {
             method: 'Runtime.evaluate',
             params: {
-              expression: `Boolean(window.__AGYPLUS_REVISION__ === "${revision}" && document.getElementById("agyplus-theme-patch"))`,
+              expression: `(() => {
+                const url = location.href || '';
+                const title = document.title || '';
+                const bodyText = (document.body && document.body.innerText) || '';
+                const isErrorOrBlank = (
+                  url.startsWith('chrome-error://') ||
+                  title.includes('Error') ||
+                  title.includes('ERR_') ||
+                  bodyText.includes('ERR_TIMED_OUT') ||
+                  bodyText.includes('ERR_CONNECTION_REFUSED') ||
+                  (document.body && document.body.children.length === 0 && !url.includes('/c/'))
+                );
+                return {
+                  url,
+                  isErrorOrBlank,
+                  hasAgyPlus: Boolean(
+                    window.__AGYPLUS_REVISION__ === ${JSON.stringify(revision)} &&
+                    (!${JSON.stringify(activeBridgeToken)} || window.__AGYPLUS_BRIDGE_TOKEN__ === ${JSON.stringify(activeBridgeToken)}) &&
+                    document.getElementById("agyplus-theme-patch")
+                  )
+                };
+              })()`,
               returnByValue: true
             }
           }
-        ]);
-        if (probe[1]?.result?.result?.value === true) {
-          injectedCount++;
+        ],
+        1200
+      );
+
+      const probeVal = pageProbe[1]?.result?.result?.value;
+      if (probeVal && probeVal.isErrorOrBlank) {
+        const now = Date.now();
+        const lastAttempt = lastHealAttempt.get(targetKey) || 0;
+        if (now - lastAttempt > 3500) {
+          lastHealAttempt.set(targetKey, now);
+          console.log(`[agy-plus Watchdog] Detected blank/error window on ${targetKey} (${probeVal.url}), triggering self-healing reload...`);
+          await executeCdpBatch(page.webSocketDebuggerUrl, [
+            { method: 'Page.reload', params: { ignoreCache: true } }
+          ], 1500).catch(() => {});
           continue;
         }
-      } catch {
-        // Re-inject when target inspection fails
+      }
+
+      if (page.isVerifiedWorkbench === false) {
+        continue;
+      }
+
+      if (!forceUpdate && probeVal && probeVal.hasAgyPlus) {
+        if (!prevRecord || prevRecord.revision !== revision) {
+          activeTargets.set(targetKey, {
+            revision,
+            scriptId: prevRecord ? prevRecord.scriptId : null
+          });
+        }
+        injectedCount++;
+        continue;
+      }
+      if (!forceUpdate && !probeVal && prevRecord && prevRecord.revision === revision) {
+        injectedCount++;
+        continue;
+      }
+    } catch {
+      if (!forceUpdate && prevRecord && prevRecord.revision === revision) {
+        continue;
       }
     }
 
@@ -142,16 +608,110 @@ function attachHotReloadWatcher() {
   }
 }
 
-function resolveChatCompletionsUrl(rawBaseUrl) {
-  const trimmed = String(rawBaseUrl || 'https://api.openai.com/v1')
+function attachHostPortWatcher() {
+  const candidates = typeof getDevToolsActivePortFiles === 'function' ? getDevToolsActivePortFiles() : [];
+  for (const portFile of candidates) {
+    const parentDir = path.dirname(portFile);
+    if (!fs.existsSync(parentDir)) continue;
+    try {
+      let burstTimer = null;
+      fs.watch(parentDir, (_event, filename) => {
+        if (filename && String(filename) !== 'DevToolsActivePort') return;
+        clearTimeout(burstTimer);
+        burstTimer = setTimeout(() => {
+          [0, 350, 900, 1600, 2600].forEach((delay) => {
+            setTimeout(() => {
+              syncRendererTargets(false).catch(() => {});
+            }, delay);
+          });
+        }, 80);
+      });
+    } catch {}
+  }
+}
+
+function resolveOptimizerEndpointUrl(apiType, rawBaseUrl, model) {
+  const type = normalizeOptimizerApiType(apiType);
+  const defaultRoots = {
+    openai: 'https://api.openai.com/v1',
+    'openai-responses': 'https://api.openai.com/v1',
+    anthropic: 'https://api.anthropic.com',
+    gemini: 'https://generativelanguage.googleapis.com'
+  };
+  const trimmed = String(rawBaseUrl || defaultRoots[type] || 'https://api.openai.com/v1')
     .trim()
     .replace(/\/+$/, '');
+  if (type === 'gemini') {
+    const cleanModel =
+      String(model || 'gemini-2.5-flash')
+        .trim()
+        .replace(/^models\//i, '') || 'gemini-2.5-flash';
+    const encodedModel = encodeURIComponent(cleanModel);
+    if (!trimmed) {
+      return `https://generativelanguage.googleapis.com/v1beta/models/${encodedModel}:generateContent`;
+    }
+    if (/:(?:stream)?generateContent(?:\?.*)?$/i.test(trimmed)) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      const p = parsed.pathname.replace(/\/+$/, '');
+      if (!p) {
+        parsed.pathname = `/v1beta/models/${encodedModel}:generateContent`;
+      } else if (/\/models\/[^/]+$/i.test(p)) {
+        parsed.pathname = `${p}:generateContent`;
+      } else if (/\/models$/i.test(p)) {
+        parsed.pathname = `${p}/${encodedModel}:generateContent`;
+      } else if (/\/v\d+(?:beta\d*)?$/i.test(p)) {
+        parsed.pathname = `${p}/models/${encodedModel}:generateContent`;
+      } else {
+        parsed.pathname = `${p}/v1beta/models/${encodedModel}:generateContent`;
+      }
+      return parsed.toString();
+    } catch {
+      return `${trimmed}/v1beta/models/${encodedModel}:generateContent`;
+    }
+  }
+  if (type === 'anthropic') {
+    if (!trimmed) return 'https://api.anthropic.com/v1/messages';
+    if (/\/messages(?:\?.*)?$/i.test(trimmed)) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      const p = parsed.pathname.replace(/\/+$/, '');
+      if (!p) {
+        parsed.pathname = '/v1/messages';
+      } else if (/\/v\d+(?:beta\d*)?$/i.test(p)) {
+        parsed.pathname = `${p}/messages`;
+      } else {
+        parsed.pathname = `${p}/v1/messages`;
+      }
+      return parsed.toString();
+    } catch {
+      return `${trimmed}/v1/messages`;
+    }
+  }
+  if (type === 'openai-responses') {
+    if (!trimmed) return 'https://api.openai.com/v1/responses';
+    if (/\/responses(?:\?.*)?$/i.test(trimmed)) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      const p = parsed.pathname.replace(/\/+$/, '');
+      if (!p) {
+        parsed.pathname = '/v1/responses';
+      } else if (/\/(v\d+(?:beta\d*)?|openai|backend-api\/codex)$/i.test(p)) {
+        parsed.pathname = `${p}/responses`;
+      } else {
+        parsed.pathname = `${p}/v1/responses`;
+      }
+      return parsed.toString();
+    } catch {
+      return `${trimmed}/v1/responses`;
+    }
+  }
   if (!trimmed) return 'https://api.openai.com/v1/chat/completions';
-  if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
+  if (/\/chat\/completions(?:\?.*)?$/i.test(trimmed)) return trimmed;
   try {
     const parsed = new URL(trimmed);
     const p = parsed.pathname.replace(/\/+$/, '');
-    if (!p || p === '') {
+    if (!p) {
       parsed.pathname = '/v1/chat/completions';
       return parsed.toString();
     }
@@ -164,6 +724,218 @@ function resolveChatCompletionsUrl(rawBaseUrl) {
   } catch {
     return `${trimmed}/chat/completions`;
   }
+}
+
+function resolveChatCompletionsUrl(rawBaseUrl) {
+  return resolveOptimizerEndpointUrl('openai', rawBaseUrl);
+}
+
+function buildCustomOptimizerRequestSpec({
+  apiType,
+  baseUrl,
+  apiKey,
+  model,
+  systemPrompt,
+  userContent
+}) {
+  const type = normalizeOptimizerApiType(apiType);
+  const key = String(apiKey || '').trim();
+  const rawKey = key.replace(/^Bearer\s+/i, '').trim();
+  const sys = String(systemPrompt || '');
+  const usr = String(userContent || '');
+  const defaultModels = {
+    openai: 'gpt-4o-mini',
+    'openai-responses': 'gpt-4o-mini',
+    anthropic: 'claude-haiku-4-5',
+    gemini: 'gemini-2.5-flash'
+  };
+  const resolvedModel = String(model || '').trim() || defaultModels[type] || 'gpt-4o-mini';
+  const endpoint = resolveOptimizerEndpointUrl(type, baseUrl, resolvedModel);
+  const headers = { 'Content-Type': 'application/json' };
+
+  if (type === 'anthropic') {
+    headers['anthropic-version'] = '2023-06-01';
+    if (rawKey) headers['x-api-key'] = rawKey;
+    return {
+      apiType: type,
+      endpoint,
+      headers,
+      bodyObj: {
+        model: resolvedModel,
+        max_tokens: 4096,
+        temperature: 0.3,
+        stream: false,
+        system: sys,
+        messages: [{ role: 'user', content: usr }]
+      }
+    };
+  }
+
+  if (type === 'gemini') {
+    if (rawKey) headers['x-goog-api-key'] = rawKey;
+    return {
+      apiType: type,
+      endpoint,
+      headers,
+      bodyObj: {
+        systemInstruction: { parts: [{ text: sys }] },
+        contents: [{ role: 'user', parts: [{ text: usr }] }],
+        generationConfig: { temperature: 0.3 }
+      }
+    };
+  }
+
+  if (type === 'openai-responses') {
+    if (rawKey) headers.Authorization = `Bearer ${rawKey}`;
+    return {
+      apiType: type,
+      endpoint,
+      headers,
+      bodyObj: {
+        model: resolvedModel,
+        instructions: sys,
+        input: [{ role: 'user', content: [{ type: 'input_text', text: usr }] }],
+        stream: false
+      }
+    };
+  }
+
+  if (rawKey) headers.Authorization = `Bearer ${rawKey}`;
+  return {
+    apiType: type,
+    endpoint,
+    headers,
+    bodyObj: {
+      model: resolvedModel,
+      temperature: 0.3,
+      stream: false,
+      messages: [
+        { role: 'system', content: sys },
+        { role: 'user', content: usr }
+      ]
+    }
+  };
+}
+
+function extractResponseFromJsonObj(type, data) {
+  if (!data || typeof data !== 'object') return '';
+  if (type === 'anthropic') {
+    if (Array.isArray(data.content)) {
+      return data.content
+        .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+        .map((b) => b.text)
+        .join('\n');
+    }
+    return typeof data.completion === 'string' ? data.completion : '';
+  }
+  if (type === 'gemini') {
+    if (!data.candidates?.length && data.promptFeedback?.blockReason) {
+      throw new Error(`Gemini blocked prompt: ${data.promptFeedback.blockReason}`);
+    }
+    const parts = data.candidates?.[0]?.content?.parts;
+    if (Array.isArray(parts)) {
+      return parts
+        .filter((p) => p && !p.thought && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join('');
+    }
+    return '';
+  }
+  if (type === 'openai-responses') {
+    if (typeof data.output_text === 'string' && data.output_text.trim()) {
+      return data.output_text;
+    }
+    if (Array.isArray(data.output)) {
+      const chunks = [];
+      for (const item of data.output) {
+        if (item && typeof item.text === 'string') chunks.push(item.text);
+        if (item && Array.isArray(item.content)) {
+          for (const part of item.content) {
+            if (
+              part &&
+              (part.type === 'output_text' || part.type === 'text') &&
+              typeof part.text === 'string'
+            ) {
+              chunks.push(part.text);
+            }
+          }
+        }
+      }
+      if (chunks.length > 0) return chunks.join('');
+    }
+    return '';
+  }
+  const msgContent = data.choices?.[0]?.message?.content;
+  if (Array.isArray(msgContent)) {
+    return msgContent
+      .filter((p) => p && p.type !== 'thinking' && typeof p.text === 'string')
+      .map((p) => p.text)
+      .join('');
+  }
+  return msgContent ?? data.choices?.[0]?.text ?? '';
+}
+
+function extractCustomOptimizerResponseText(apiType, rawBodyOrObj) {
+  const type = normalizeOptimizerApiType(apiType);
+  if (rawBodyOrObj && typeof rawBodyOrObj === 'object') {
+    return extractResponseFromJsonObj(type, rawBodyOrObj);
+  }
+  const raw = String(rawBodyOrObj || '');
+  try {
+    return extractResponseFromJsonObj(type, JSON.parse(raw));
+  } catch (jsonErr) {
+    if (!/^\s*(?:event:|data:)/m.test(raw)) {
+      throw new Error(`Invalid JSON response: ${jsonErr.message}`);
+    }
+    const lines = raw.split(/\r?\n/);
+    const chunks = [];
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const payloadStr = line.slice(5).trim();
+      if (!payloadStr || payloadStr === '[DONE]') continue;
+      try {
+        const evt = JSON.parse(payloadStr);
+        if (type === 'openai-responses') {
+          if (evt.type === 'response.output_text.delta' && typeof evt.delta === 'string') {
+            chunks.push(evt.delta);
+          } else if (evt.type === 'response.completed' && evt.response && chunks.length === 0) {
+            const full = extractResponseFromJsonObj(type, evt.response);
+            if (full) chunks.push(full);
+          }
+        } else if (type === 'anthropic') {
+          if (
+            evt.type === 'content_block_delta' &&
+            evt.delta?.type === 'text_delta' &&
+            typeof evt.delta.text === 'string'
+          ) {
+            chunks.push(evt.delta.text);
+          }
+        } else if (type === 'gemini') {
+          const t = extractResponseFromJsonObj(type, evt);
+          if (t) chunks.push(t);
+        } else {
+          const deltaText = evt.choices?.[0]?.delta?.content ?? evt.choices?.[0]?.text;
+          if (typeof deltaText === 'string') chunks.push(deltaText);
+        }
+      } catch {}
+    }
+    return chunks.join('');
+  }
+}
+
+function isDirectLocalHostname(hostname) {
+  const h = String(hostname || '').trim().toLowerCase();
+  if (!h) return false;
+  return (
+    h === 'localhost' ||
+    h === '::1' ||
+    h === '[::1]' ||
+    h.startsWith('127.') ||
+    h.startsWith('10.') ||
+    h.startsWith('192.168.') ||
+    /^172\.(?:1[6-9]|2\d|3[01])\./.test(h) ||
+    h.endsWith('.local')
+  );
 }
 
 function stripMarkdownFormatting(text) {
@@ -201,47 +973,18 @@ const OPTIMIZER_SYSTEM_PROMPT = [
   '5. Match length proportionally to complexity: clarify the objective, expected behavior, and compatibility/verification constraints concisely without inventing unrequested features.'
 ].join('\n');
 
-function requestCustomPromptOptimization({ text, contextHint, baseUrl, apiKey, model }) {
+function postDirectJsonHttp(targetUrl, headers, payload, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
-    const endpoint = resolveChatCompletionsUrl(baseUrl);
-    let targetUrl;
-    try {
-      targetUrl = new URL(endpoint);
-    } catch {
-      reject(new Error(`Invalid API Base URL: ${baseUrl}`));
-      return;
-    }
-
-    const userContent = contextHint
-      ? `<CONVERSATION_CONTEXT>\n${String(contextHint).slice(0, 1200)}\n</CONVERSATION_CONTEXT>\n\n<DRAFT_TO_OPTIMIZE>\n${text}\n</DRAFT_TO_OPTIMIZE>`
-      : `<DRAFT_TO_OPTIMIZE>\n${text}\n</DRAFT_TO_OPTIMIZE>`;
-
-    const payload = JSON.stringify({
-      model: model || 'gpt-4o-mini',
-      temperature: 0.3,
-      stream: false,
-      messages: [
-        { role: 'system', content: OPTIMIZER_SYSTEM_PROMPT },
-        { role: 'user', content: userContent }
-      ]
-    });
-
-    const isHttps = targetUrl.protocol === 'https:';
-    const transport = isHttps ? https : http;
-    const headers = {
-      'Content-Type': 'application/json',
-      'Content-Length': Buffer.byteLength(payload, 'utf8')
-    };
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`;
-    }
-
+    const transport = targetUrl.protocol === 'https:' ? https : http;
     const req = transport.request(
       targetUrl,
       {
         method: 'POST',
-        headers,
-        timeout: 30000
+        headers: {
+          ...headers,
+          'Content-Length': Buffer.byteLength(payload, 'utf8')
+        },
+        timeout: timeoutMs
       },
       (res) => {
         let rx = '';
@@ -250,52 +993,145 @@ function requestCustomPromptOptimization({ text, contextHint, baseUrl, apiKey, m
           rx += chunk;
         });
         res.on('end', () => {
-          if (res.statusCode < 200 || res.statusCode >= 300) {
-            let errMsg = `HTTP ${res.statusCode}`;
-            try {
-              const parsedErr = JSON.parse(rx);
-              errMsg = parsedErr?.error?.message || parsedErr?.message || errMsg;
-            } catch {
-              if (rx) errMsg = `${errMsg}: ${rx.slice(0, 180)}`;
-            }
-            reject(new Error(errMsg));
-            return;
-          }
-          try {
-            const data = JSON.parse(rx);
-            const rawContent =
-              data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
-            const cleaned = cleanOptimizedPromptOutput(rawContent);
-            if (!cleaned) {
-              reject(new Error('Empty response from custom model endpoint'));
-              return;
-            }
-            resolve(cleaned);
-          } catch (err) {
-            reject(new Error(`Invalid JSON response: ${err.message}`));
-          }
+          resolve({ statusCode: res.statusCode || 0, headers: res.headers, body: rx });
         });
+        res.on('aborted', () => reject(new Error('Custom API response aborted')));
+        res.on('error', reject);
       }
     );
-
     req.on('timeout', () => {
       req.destroy();
       reject(new Error('Custom API request timed out (30s)'));
     });
-    req.on('error', (err) => reject(err));
+    req.on('error', reject);
     req.write(payload);
     req.end();
   });
 }
 
+async function requestCustomPromptOptimization({
+  text,
+  contextHint,
+  apiType,
+  baseUrl,
+  apiKey,
+  model,
+  proxyUrl
+}) {
+  const userContent = contextHint
+    ? `<CONVERSATION_CONTEXT>\n${String(contextHint).slice(0, 1200)}\n</CONVERSATION_CONTEXT>\n\n<DRAFT_TO_OPTIMIZE>\n${text}\n</DRAFT_TO_OPTIMIZE>`
+    : `<DRAFT_TO_OPTIMIZE>\n${text}\n</DRAFT_TO_OPTIMIZE>`;
+
+  const spec = buildCustomOptimizerRequestSpec({
+    apiType,
+    baseUrl,
+    apiKey,
+    model,
+    systemPrompt: OPTIMIZER_SYSTEM_PROMPT,
+    userContent
+  });
+
+  let targetUrl;
+  try {
+    targetUrl = new URL(spec.endpoint);
+  } catch {
+    throw new Error(`Invalid API Base URL: ${baseUrl}`);
+  }
+
+  const payload = JSON.stringify(spec.bodyObj);
+  const headers = {
+    ...spec.headers,
+    'Content-Length': Buffer.byteLength(payload, 'utf8')
+  };
+
+  let resObj = null;
+  const activeProxy = processLauncher.resolveActiveProxyUrl(proxyUrl);
+  if (
+    targetUrl.protocol === 'https:' &&
+    !isDirectLocalHostname(targetUrl.hostname) &&
+    activeProxy &&
+    /^http:/i.test(activeProxy)
+  ) {
+    try {
+      resObj = await requestHttpsViaHttpConnectProxy(targetUrl, activeProxy, {
+        method: 'POST',
+        headers,
+        body: payload,
+        timeoutMs: 30000
+      });
+    } catch (proxyErr) {
+      if (proxyErr && (proxyErr.code === 'ECONNREFUSED' || /ECONNREFUSED/i.test(String(proxyErr.message)))) {
+        resObj = await postDirectJsonHttp(targetUrl, headers, payload, 30000);
+      } else {
+        throw proxyErr;
+      }
+    }
+  } else {
+    resObj = await postDirectJsonHttp(targetUrl, headers, payload, 30000);
+  }
+
+  const rx = String((resObj && resObj.body) || '');
+  if (!resObj || resObj.statusCode < 200 || resObj.statusCode >= 300) {
+    let errMsg = `HTTP ${resObj ? resObj.statusCode : 0}`;
+    try {
+      const parsedErr = JSON.parse(rx);
+      errMsg = parsedErr?.error?.message || parsedErr?.message || errMsg;
+    } catch {
+      if (rx) errMsg = `${errMsg}: ${rx.slice(0, 180)}`;
+    }
+    throw new Error(errMsg);
+  }
+
+  const rawContent = extractCustomOptimizerResponseText(spec.apiType, rx);
+  const cleaned = cleanOptimizedPromptOutput(rawContent);
+  if (!cleaned) {
+    throw new Error('Empty response from custom model endpoint');
+  }
+  return cleaned;
+}
+
+function resolveOrCreatePersistentBridgeToken() {
+  const existing = String(readBridgeToken() || '').trim();
+  if (/^[0-9a-f]{32,96}$/i.test(existing)) {
+    return existing;
+  }
+  return crypto.randomBytes(24).toString('hex');
+}
+
 function startBridgeServer() {
+  registerBridgeCrashGuards();
   const config = readConfig();
   const port = config.bridgePort || 47835;
+  const candidateToken = resolveOrCreatePersistentBridgeToken();
 
   const server = http.createServer((req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    const rawUrl = req.url || '/';
+    const pathname = rawUrl.split('?')[0];
+    const reqOrigin = req.headers.origin;
+    const isUserscriptRoute =
+      pathname === '/api/userscript.user.js' ||
+      /^\/install\/[^/]+\/agy-plus\.user\.js$/.test(pathname);
+    const isPublicArtifactGet =
+      (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') &&
+      (isUserscriptRoute || pathname === '/api/extension.zip' || pathname === '/favicon.ico');
+
+    if (!isAllowedLoopbackOrigin(reqOrigin) && !isPublicArtifactGet) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Forbidden cross-origin request' }));
+      return;
+    }
+
+    if (reqOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+    } else if (isPublicArtifactGet) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    }
+    if (req.headers['access-control-request-private-network'] || isPublicArtifactGet) {
+      res.setHeader('Access-Control-Allow-Private-Network', 'true');
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-AGYPlus-Token, Accept');
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
@@ -303,31 +1139,213 @@ function startBridgeServer() {
       return;
     }
 
-    if (req.url === '/api/health' && req.method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          ok: true,
-          service: 'agy-plus',
-          protocolVersion: BRIDGE_PROTOCOL_VERSION,
-          pid: process.pid,
-          activeCdpPort: lastConnectedPort,
-          revision: latestRevision || computePayloadRevision(),
-          bundleHash: latestRevision || computePayloadRevision(),
-          settings: readConfig()
-        })
-      );
+    if (pathname === '/favicon.ico' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const icoPath = path.resolve(__dirname, '..', '..', 'assets', 'agy-plus.ico');
+      if (fs.existsSync(icoPath)) {
+        const icoBuf = fs.readFileSync(icoPath);
+        res.writeHead(200, {
+          'Content-Type': 'image/x-icon',
+          'Content-Length': icoBuf.length,
+          'Cache-Control': 'public, max-age=86400'
+        });
+        res.end(req.method === 'HEAD' ? undefined : icoBuf);
+      } else {
+        res.writeHead(204);
+        res.end();
+      }
       return;
     }
 
-    if (req.url === '/api/shutdown' && req.method === 'POST') {
+    if (pathname === '/api/health' && req.method === 'GET') {
+      const authed = isValidBridgeRequestToken(req);
+      const baseHealth = {
+        ok: true,
+        service: 'agy-plus',
+        version: readCurrentPkgVersion(),
+        protocolVersion: BRIDGE_PROTOCOL_VERSION,
+        pid: process.pid,
+        activeCdpPort: lastConnectedPort,
+        revision: latestRevision || computePayloadRevision(),
+        bundleHash: latestRevision || computePayloadRevision()
+      };
+      if (authed) {
+        baseHealth.settings = maskSensitiveConfig(readConfig());
+        baseHealth.autoStart = getAutoStartStatus();
+        baseHealth.gateway = getGatewayInfo(undefined, { includeToken: true });
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(baseHealth));
+      return;
+    }
+
+    if (!isValidBridgeRequestToken(req)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Unauthorized: invalid or missing X-AGYPlus-Token' }));
+      return;
+    }
+
+    if (pathname === '/api/extension.zip' && req.method === 'GET') {
+      const { zipBuf } = buildExtension();
+      res.writeHead(200, {
+        'Content-Type': 'application/zip',
+        'Content-Disposition': 'attachment; filename="agy-plus-extension.zip"',
+        'Content-Length': zipBuf.length,
+        'Cache-Control': 'no-store'
+      });
+      res.end(zipBuf);
+      return;
+    }
+
+    if (isUserscriptRoute && (req.method === 'GET' || req.method === 'HEAD')) {
+      const { code } = buildUserscript();
+      const isDownload = /[?&]download=1(?:&|$)/.test(rawUrl);
+      const jsHeaders = {
+        'Content-Type': 'text/javascript; charset=utf-8',
+        'Cache-Control': 'no-store'
+      };
+      if (isDownload) {
+        jsHeaders['Content-Disposition'] = 'attachment; filename="agy-plus.user.js"';
+      }
+      res.writeHead(200, jsHeaders);
+      res.end(req.method === 'HEAD' ? undefined : code);
+      return;
+    }
+
+    if (pathname === '/api/userscript-guide' && req.method === 'GET') {
+      const tok = encodeURIComponent(getActiveBridgeToken());
+      const scriptUrl = `http://127.0.0.1:${port}/install/${tok}/agy-plus.user.js`;
+      const downloadScriptUrl = `http://127.0.0.1:${port}/api/userscript.user.js?token=${tok}&download=1`;
+      const zipUrl = `http://127.0.0.1:${port}/api/extension.zip?token=${tok}`;
+      const html = renderInstallGuideHtml({ scriptUrl, downloadScriptUrl, zipUrl });
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store'
+      });
+      res.end(html);
+      return;
+    }
+
+    if (pathname === '/api/autostart' && req.method === 'POST') {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        try {
+          const input = JSON.parse(body || '{}');
+          const status = setAutoStart(Boolean(input.enabled));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, autoStart: status }));
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err.message }));
+        }
+      });
+      return;
+    }
+
+    if (pathname === '/api/web-bundle' && req.method === 'POST') {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        try {
+          const input = JSON.parse(body || '{}');
+          const action = String(input.action || 'rebuild');
+          if (action === 'rebuild') {
+            const us = buildUserscript();
+            const ext = buildExtension();
+            const rev = computePayloadRevision();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                ok: true,
+                revision: rev,
+                builtAt: Date.now(),
+                extDir: ext.dir,
+                userscriptFile: us.file,
+                gateway: getGatewayInfo(undefined, { includeToken: true })
+              })
+            );
+            return;
+          }
+          if (action === 'rotate-gateway-token') {
+            rotateGatewayToken();
+            const revoked = revokeGatewaySessions();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                ok: true,
+                revokedSockets: revoked.closedCount,
+                gateway: getGatewayInfo(undefined, { includeToken: true })
+              })
+            );
+            return;
+          }
+          if (action === 'reveal-extension') {
+            const ext = buildExtension();
+            const manifestFile = path.join(ext.dir, 'manifest.json');
+            const fileUri = pathToFileURL(manifestFile).href;
+            if (!input.skipOsSpawn) {
+              if (process.platform === 'win32') {
+                spawn('explorer.exe', [`/select,"${manifestFile}"`], {
+                  detached: true,
+                  stdio: 'ignore',
+                  windowsVerbatimArguments: true
+                }).unref();
+              } else if (process.platform === 'darwin') {
+                spawn('open', ['-R', manifestFile], { detached: true, stdio: 'ignore' }).unref();
+              } else {
+                spawn('xdg-open', [ext.dir], { detached: true, stdio: 'ignore' }).unref();
+              }
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                ok: true,
+                dir: ext.dir,
+                manifestFile,
+                fileUri,
+                gateway: getGatewayInfo(undefined, { includeToken: true })
+              })
+            );
+            return;
+          }
+          if (action === 'open-url') {
+            try {
+              openLocalBrowserUrl(input.url);
+            } catch (urlErr) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, error: urlErr.message }));
+              return;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true }));
+            return;
+          }
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Unknown action' }));
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err.message }));
+        }
+      });
+      return;
+    }
+
+    if (pathname === '/api/shutdown' && req.method === 'POST') {
+      stopInhibitorProcess();
+      stopGatewayServer();
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
       setTimeout(() => process.exit(0), 50);
       return;
     }
 
-    if (req.url === '/api/reload' && req.method === 'POST') {
+    if (pathname === '/api/reload' && req.method === 'POST') {
       syncRendererTargets(true)
         .then((status) => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -340,25 +1358,60 @@ function startBridgeServer() {
       return;
     }
 
-    if (req.url === '/api/settings' && req.method === 'GET') {
+    if (pathname === '/api/settings' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(readConfig()));
+      res.end(JSON.stringify(maskSensitiveConfig(readConfig())));
       return;
     }
 
-    if (req.url === '/api/settings' && req.method === 'POST') {
+    if (pathname === '/api/settings' && req.method === 'POST') {
       let body = '';
       req.setEncoding('utf8');
       req.on('data', (chunk) => {
         body += chunk;
       });
-      req.on('end', () => {
+      req.on('end', async () => {
         try {
-          const patch = JSON.parse(body || '{}');
+          const rawPatch = JSON.parse(body || '{}');
+          const patch =
+            rawPatch && typeof rawPatch === 'object' && !Array.isArray(rawPatch)
+              ? { ...rawPatch }
+              : {};
+          const isStrictDesktop = isStrictDesktopHostRequest(req);
+          if (!isStrictDesktop) {
+            const hostPrivilegedKeys = [
+              'executablePath',
+              'githubRepo',
+              'cdpPort',
+              'bridgePort',
+              'proxyUrl',
+              'lanGatewayEnabled',
+              'lanGatewayToken',
+              'autoCheckUpdate',
+              'autoInstallUpdate'
+            ];
+            for (const key of hostPrivilegedKeys) {
+              delete patch[key];
+            }
+          }
           const updated = updateConfig(patch);
+          if (isStrictDesktop && 'lanGatewayEnabled' in patch) {
+            if (updated.lanGatewayEnabled) {
+              await startGatewayServer();
+            } else {
+              stopGatewayServer();
+            }
+          }
           latestRevision = computePayloadRevision();
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: true, revision: latestRevision, settings: updated }));
+          res.end(
+            JSON.stringify({
+              ok: true,
+              revision: latestRevision,
+              settings: maskSensitiveConfig(updated),
+              gateway: getGatewayInfo(undefined, { includeToken: isStrictDesktop })
+            })
+          );
         } catch (err) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: err.message }));
@@ -367,7 +1420,7 @@ function startBridgeServer() {
       return;
     }
 
-    if (req.url === '/api/optimize-prompt' && req.method === 'POST') {
+    if (pathname === '/api/optimize-prompt' && req.method === 'POST') {
       let body = '';
       req.setEncoding('utf8');
       req.on('data', (chunk) => {
@@ -383,15 +1436,20 @@ function startBridgeServer() {
             return;
           }
           const latestCfg = readConfig();
-          const baseUrl = String(input.baseUrl ?? latestCfg.promptOptimizerBaseUrl ?? '').trim();
-          const apiKey = String(input.apiKey ?? latestCfg.promptOptimizerApiKey ?? '').trim();
-          const model = String(input.model ?? latestCfg.promptOptimizerModel ?? '').trim();
+          const apiType = normalizeOptimizerApiType(
+            input.apiType || latestCfg.promptOptimizerApiType
+          );
+          const baseUrl = String(input.baseUrl || latestCfg.promptOptimizerBaseUrl || '').trim();
+          const apiKey = String(input.apiKey || latestCfg.promptOptimizerApiKey || '').trim();
+          const model = String(input.model || latestCfg.promptOptimizerModel || '').trim();
           const optimized = await requestCustomPromptOptimization({
             text: draft,
             contextHint: input.contextHint || '',
+            apiType,
             baseUrl,
             apiKey,
-            model
+            model,
+            proxyUrl: latestCfg.proxyUrl
           });
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: true, optimized }));
@@ -403,33 +1461,788 @@ function startBridgeServer() {
       return;
     }
 
+    if (pathname === '/api/accounts' && req.method === 'GET') {
+      listVaultAccounts({ syncCurrent: true })
+        .then((data) => {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: true, ...data }));
+        })
+        .catch((err) => {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+        });
+      return;
+    }
+
+    if (pathname === '/api/accounts/oauth/status' && req.method === 'GET') {
+      try {
+        const u = new URL(rawUrl, 'http://127.0.0.1');
+        const sessionId = u.searchParams.get('sessionId') || '';
+        const st = getOAuthSessionStatus(sessionId);
+        if (st.status === 'completed') {
+          listVaultAccounts({ syncCurrent: false })
+            .then((data) => {
+              res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+              res.end(JSON.stringify({ ok: true, ...st, ...data }));
+            })
+            .catch(() => {
+              res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+              res.end(JSON.stringify({ ok: true, ...st }));
+            });
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, ...st }));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+      }
+      return;
+    }
+
+    if (pathname === '/api/accounts/cli-processes' && req.method === 'GET') {
+      try {
+        const u = new URL(rawUrl, 'http://127.0.0.1');
+        const force = u.searchParams.get('force') === '1';
+        const processes = listRunningAgyCliProcesses({ force });
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, processes }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+      }
+      return;
+    }
+
+    if (pathname.startsWith('/api/accounts/') && req.method === 'POST') {
+      let body = '';
+      let aborted = false;
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => {
+        if (aborted) return;
+        body += chunk;
+        if (body.length > 512 * 1024) {
+          aborted = true;
+          res.writeHead(413, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Payload too large' }));
+          req.destroy();
+        }
+      });
+      req.on('end', async () => {
+        if (aborted) return;
+        try {
+          const input = JSON.parse(body || '{}');
+          if (pathname === '/api/accounts/oauth/start') {
+            const session = await startOAuthLoginSession();
+            if (input.openBrowser !== false) {
+              try {
+                openLocalBrowserUrl(session.authUrl);
+              } catch {}
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: true, ...session }));
+            return;
+          }
+          if (pathname === '/api/accounts/import') {
+            const imported = await completeManualOAuthOrImport(input.payload, input.sessionId || '');
+            const data = await listVaultAccounts({ syncCurrent: false });
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: true, ...imported, ...data }));
+            return;
+          }
+          if (pathname === '/api/accounts/refresh-quota') {
+            const data = await refreshAccountsQuota({ accountId: input.accountId || '' });
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: true, ...data }));
+            return;
+          }
+          if (pathname === '/api/accounts/switch') {
+            const switched = await switchActiveAccount(input.accountId, {
+              target: input.target || 'both',
+              outgoingQuota: input.outgoingQuota || null,
+              closeCliProcesses: Boolean(input.closeCliProcesses),
+              cliPids: Array.isArray(input.cliPids) ? input.cliPids : null
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: true, ...switched }));
+            return;
+          }
+          if (pathname === '/api/accounts/update') {
+            const data = await updateAccountMetadata(input.accountId, input.patch || {});
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: true, ...data }));
+            return;
+          }
+          if (pathname === '/api/accounts/delete') {
+            const data = await deleteVaultAccount(input.accountId);
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: true, ...data }));
+            return;
+          }
+          if (pathname === '/api/accounts/export') {
+            const backup = exportVaultBackup({ includeTokens: Boolean(input.includeTokens) });
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: true, backup }));
+            return;
+          }
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Unknown account endpoint' }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+        }
+      });
+      return;
+    }
+
+    if (pathname === '/api/cache/scan' && req.method === 'GET') {
+      try {
+        const u = new URL(rawUrl, 'http://127.0.0.1');
+        const keep = Number(u.searchParams.get('keep')) || 5;
+        const activeRaw = String(u.searchParams.get('activeIds') || '');
+        const activeIds = activeRaw
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const scan = scanAntigravityCache({ keepRecentCount: keep, activeIds });
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, scan }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+      }
+      return;
+    }
+
+    if ((pathname === '/api/cache/clean' || pathname === '/api/cache/reveal') && req.method === 'POST') {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        try {
+          const input = JSON.parse(body || '{}');
+          if (pathname === '/api/cache/reveal') {
+            const out = revealBrainTaskFolder(input.targetTaskId || '', Boolean(input.skipOsSpawn));
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify(out));
+            return;
+          }
+          const result = cleanAntigravityCache({
+            mode: input.mode || 'smart',
+            targetTaskId: input.targetTaskId || '',
+            keepRecentCount: input.keepRecentCount || 5,
+            activeIds: Array.isArray(input.activeIds) ? input.activeIds : [],
+            includeLogs: input.includeLogs !== false,
+            includeAppCache: input.includeAppCache !== false
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(result));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+        }
+      });
+      return;
+    }
+
+    if (pathname === '/api/keep-awake' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(getKeepAwakeStatus()));
+      return;
+    }
+
+    if (pathname === '/api/keep-awake' && req.method === 'POST') {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        try {
+          const input = JSON.parse(body || '{}');
+          const status = setKeepAwakeState({
+            active: Boolean(input.active),
+            taskCount: Number(input.taskCount) || 1,
+            reason: input.reason || 'running-tasks',
+            dryRun: Boolean(input.dryRun)
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(status));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+        }
+      });
+      return;
+    }
+
+    if (
+      pathname.startsWith('/api/update/') ||
+      pathname.startsWith('/api/host/') ||
+      pathname.startsWith('/api/telemetry/')
+    ) {
+      if (!isStrictDesktopHostRequest(req)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ok: false,
+            error: 'Endpoint restricted to authenticated local desktop host'
+          })
+        );
+        return;
+      }
+
+      if (pathname === '/api/update/check' && req.method === 'GET') {
+        try {
+          const u = new URL(rawUrl, 'http://127.0.0.1');
+          const force =
+            u.searchParams.get('force') === '1' || u.searchParams.get('force') === 'true';
+          checkForUpdates({ force, allowCustomRepo: false })
+            .then((info) => {
+              res.writeHead(200, {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store'
+              });
+              res.end(JSON.stringify(info));
+            })
+            .catch((err) => {
+              res.writeHead(500, { 'Content-Type': 'application/json' });
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  error: err.message || String(err),
+                  message: err.message || String(err)
+                })
+              );
+            });
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+        }
+        return;
+      }
+
+      if (pathname === '/api/update/apply' && req.method === 'POST') {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', (chunk) => {
+          if (body.length < 16384) body += chunk;
+        });
+        req.on('end', async () => {
+          try {
+            if (body) JSON.parse(body);
+            const result = await runSharedApplyUpdate(server);
+            const command = result.command || '';
+            const manualCommand = result.manualCommand || command;
+            if (!result.ok) {
+              res.writeHead(400, {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store'
+              });
+              res.end(
+                JSON.stringify({
+                  ...result,
+                  command,
+                  manualCommand
+                })
+              );
+              return;
+            }
+            if (
+              result.updated &&
+              (result.installMode === 'portable' || result.installMode === 'npm-global')
+            ) {
+              res.writeHead(200, {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store'
+              });
+              res.end(
+                JSON.stringify({
+                  ok: true,
+                  updated: true,
+                  updatedVersion: result.updatedVersion,
+                  installMode: result.installMode,
+                  restarting: true,
+                  command,
+                  manualCommand,
+                  message: result.message
+                })
+              );
+              return;
+            }
+            res.writeHead(200, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store'
+            });
+            res.end(
+              JSON.stringify({
+                ok: true,
+                updated: Boolean(result.updated),
+                alreadyUpToDate: Boolean(result.alreadyUpToDate),
+                updatedVersion: result.updatedVersion,
+                installMode: result.installMode,
+                restarting: Boolean(result.restarting),
+                command,
+                manualCommand,
+                message: result.message
+              })
+            );
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                ok: false,
+                error: err.message || String(err),
+                message: err.message || String(err)
+              })
+            );
+          }
+        });
+        return;
+      }
+
+      if (pathname === '/api/host/recover' && req.method === 'POST') {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', (chunk) => {
+          if (body.length < 16384) body += chunk;
+        });
+        req.on('end', async () => {
+          try {
+            if (typeof processLauncher.cleanupOrphanHostProcesses !== 'function') {
+              res.writeHead(200, {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store'
+              });
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  supported: false,
+                  terminatedCount: 0,
+                  error: 'cleanupOrphanHostProcesses is not available yet'
+                })
+              );
+              return;
+            }
+            const input = body ? JSON.parse(body) : {};
+            const latestCfg = readConfig();
+            const binaryPath = processLauncher.resolveAntigravityBinary(latestCfg.executablePath);
+            const outcome = await Promise.resolve(
+              processLauncher.cleanupOrphanHostProcesses(binaryPath, {
+                cdpPort: latestCfg.cdpPort,
+                dryRun: Boolean(input.dryRun)
+              })
+            );
+            const payload =
+              outcome && typeof outcome === 'object' ? { ok: true, ...outcome } : { ok: true, outcome };
+            res.writeHead(200, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store'
+            });
+            res.end(JSON.stringify(payload));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+          }
+        });
+        return;
+      }
+
+      if (pathname === '/api/host/launch-cli' && req.method === 'POST') {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', (chunk) => {
+          if (body.length < 16384) body += chunk;
+        });
+        req.on('end', () => {
+          try {
+            const input = body ? JSON.parse(body) : {};
+            const curCfg = readConfig();
+            const outcome = processLauncher.launchAgyCliTerminal({
+              workspacePath: String(input.workspacePath || '').trim(),
+              workspaceUri: String(input.workspaceUri || '').trim(),
+              cascadeId: String(input.cascadeId || '').trim(),
+              proxyUrl: curCfg.proxyUrl || '',
+              executablePath: curCfg.executablePath || '',
+              dryRun: Boolean(input.dryRun)
+            });
+            const statusCode = outcome && outcome.ok ? 200 : 400;
+            res.writeHead(statusCode, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store'
+            });
+            res.end(JSON.stringify(outcome));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+          }
+        });
+        return;
+      }
+
+      if (pathname === '/api/host/diagnostics' && req.method === 'GET') {
+        const latestCfg = readConfig();
+        const excludePorts = [Number(latestCfg.bridgePort) || 47835, ...getBoundGatewayPorts()];
+        discoverInspectablePages(latestCfg.cdpPort, { excludePorts })
+          .then((discovery) => {
+            const binary = processLauncher.resolveAntigravityBinary(latestCfg.executablePath);
+            const isPortable = path.resolve(CONFIG_DIR).startsWith(path.resolve(PROJECT_ROOT));
+            const rawAutoStart = getAutoStartStatus();
+            const safeAutoStart = {
+              ...rawAutoStart,
+              target: rawAutoStart.target ? redactBridgeLogText(rawAutoStart.target) : '',
+              ...(rawAutoStart.command ? { command: redactBridgeLogText(rawAutoStart.command) } : {})
+            };
+            const rawLogTail = readBridgeLogTail(25);
+            const payload = {
+              ok: true,
+              generatedAt: Date.now(),
+              version: readCurrentPkgVersion(),
+              protocolVersion: BRIDGE_PROTOCOL_VERSION,
+              pid: process.pid,
+              uptimeSec: Math.round(process.uptime()),
+              platform: process.platform,
+              arch: process.arch,
+              osRelease: os.release(),
+              nodeVersion: process.version,
+              storage: {
+                mode: isPortable ? 'portable' : 'user-os-dir',
+                configDir: redactBridgeLogText(CONFIG_DIR),
+                settingsPath: redactBridgeLogText(SETTINGS_PATH)
+              },
+              binary: {
+                found: Boolean(binary),
+                path: binary ? redactBridgeLogText(binary) : null,
+                configuredPath: latestCfg.executablePath
+                  ? redactBridgeLogText(latestCfg.executablePath)
+                  : ''
+              },
+              bridge: {
+                port: latestCfg.bridgePort || 47835,
+                protocolVersion: BRIDGE_PROTOCOL_VERSION,
+                revision: latestRevision || computePayloadRevision(),
+                pid: process.pid
+              },
+              cdp: {
+                configuredPort: latestCfg.cdpPort,
+                connected: Boolean(discovery && discovery.connected),
+                activePort: discovery ? discovery.activePort : null,
+                windowCount: discovery && Array.isArray(discovery.pages) ? discovery.pages.length : 0
+              },
+              autoStart: safeAutoStart,
+              gateway: getGatewayInfo(undefined, { includeToken: false }),
+              settings: maskSensitiveConfig(latestCfg),
+              bridgeLog: {
+                path: redactBridgeLogText(rawLogTail.path),
+                exists: rawLogTail.exists,
+                sizeBytes: rawLogTail.sizeBytes,
+                lines: rawLogTail.lines
+              }
+            };
+            res.writeHead(200, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store'
+            });
+            res.end(JSON.stringify(payload));
+          })
+          .catch((err) => {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: redactBridgeLogText(err) }));
+          });
+        return;
+      }
+
+      if (pathname === '/api/host/config-backup' && req.method === 'GET') {
+        try {
+          const settings = exportPortableSettings(readConfig());
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store'
+          });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              schemaVersion: 1,
+              appVersion: readCurrentPkgVersion(),
+              exportedAt: Date.now(),
+              settings
+            })
+          );
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: redactBridgeLogText(err) }));
+        }
+        return;
+      }
+
+      if (pathname === '/api/host/config-restore' && req.method === 'POST') {
+        let body = '';
+        let aborted = false;
+        req.setEncoding('utf8');
+        req.on('data', (chunk) => {
+          if (aborted) return;
+          body += chunk;
+          if (body.length > 65536) {
+            aborted = true;
+            res.writeHead(413, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Payload too large' }));
+            req.destroy();
+          }
+        });
+        req.on('end', async () => {
+          if (aborted) return;
+          try {
+            const parsed = JSON.parse(body || '{}');
+            const candidate =
+              parsed &&
+              typeof parsed === 'object' &&
+              !Array.isArray(parsed) &&
+              parsed.settings &&
+              typeof parsed.settings === 'object' &&
+              !Array.isArray(parsed.settings)
+                ? parsed.settings
+                : parsed;
+            if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, error: 'Invalid settings backup payload' }));
+              return;
+            }
+            const portablePatch = {};
+            const restoredKeys = [];
+            for (const key of Object.keys(candidate)) {
+              if (
+                Object.prototype.hasOwnProperty.call(DEFAULT_CONFIG, key) &&
+                !PORTABLE_EXCLUDED_KEYS.has(key)
+              ) {
+                portablePatch[key] = candidate[key];
+                restoredKeys.push(key);
+              }
+            }
+            if (restoredKeys.length === 0) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(
+                JSON.stringify({ ok: false, error: 'No valid portable settings keys found in payload' })
+              );
+              return;
+            }
+            const updated = updateConfig(portablePatch);
+            if ('lanGatewayEnabled' in portablePatch) {
+              if (updated.lanGatewayEnabled) {
+                await startGatewayServer();
+              } else {
+                stopGatewayServer();
+              }
+            }
+            latestRevision = computePayloadRevision();
+            appendBridgeLog('INFO', `Restored portable settings (${restoredKeys.length} keys)`);
+            res.writeHead(200, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store'
+            });
+            res.end(
+              JSON.stringify({
+                ok: true,
+                restoredKeys,
+                revision: latestRevision,
+                settings: maskSensitiveConfig(updated)
+              })
+            );
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: redactBridgeLogText(err) }));
+          }
+        });
+        return;
+      }
+
+      if (pathname === '/api/host/config-reset' && req.method === 'POST') {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', (chunk) => {
+          if (body.length < 16384) body += chunk;
+        });
+        req.on('end', () => {
+          try {
+            if (body) JSON.parse(body);
+            const resetCfg = resetConfigToDefaults();
+            stopGatewayServer();
+            latestRevision = computePayloadRevision();
+            appendBridgeLog('INFO', 'Reset settings to defaults (gatewayToken preserved)');
+            res.writeHead(200, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store'
+            });
+            res.end(
+              JSON.stringify({
+                ok: true,
+                revision: latestRevision,
+                settings: maskSensitiveConfig(resetCfg)
+              })
+            );
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: redactBridgeLogText(err) }));
+          }
+        });
+        return;
+      }
+
+      if (pathname === '/api/telemetry/ledger' && req.method === 'GET') {
+        try {
+          const summary = syncUsageLedger();
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store'
+          });
+          res.end(JSON.stringify(summary));
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+        }
+        return;
+      }
+
+      if (pathname === '/api/telemetry/ledger' && req.method === 'POST') {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', (chunk) => {
+          if (body.length < 262144) body += chunk;
+        });
+        req.on('end', () => {
+          try {
+            const input = body ? JSON.parse(body) : {};
+            const summary = syncUsageLedger({
+              liveConversation: input.liveConversation || null
+            });
+            res.writeHead(200, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store'
+            });
+            res.end(JSON.stringify(summary));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+          }
+        });
+        return;
+      }
+
+      if (pathname === '/api/telemetry/inspect-attachments' && req.method === 'POST') {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', (chunk) => {
+          if (body.length < 65536) body += chunk;
+        });
+        req.on('end', () => {
+          try {
+            const input = body ? JSON.parse(body) : {};
+            const items = inspectAttachments(Array.isArray(input.uris) ? input.uris : []);
+            res.writeHead(200, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store'
+            });
+            res.end(JSON.stringify({ ok: true, items }));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+          }
+        });
+        return;
+      }
+
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Unknown desktop host endpoint' }));
+      return;
+    }
+
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Not Found' }));
   });
 
+  const isRespawnMode = process.argv.includes('--respawn');
+  let respawnRetries = 0;
+
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
+      if (isRespawnMode && respawnRetries < 20) {
+        respawnRetries += 1;
+        setTimeout(() => {
+          try {
+            server.listen(port, '127.0.0.1');
+          } catch {}
+        }, 200);
+        return;
+      }
       console.log(`[agy-plus] Bridge already active on 127.0.0.1:${port}, triggering hot-reload...`);
+      const existingToken = readBridgeToken();
+      const headers = existingToken ? { 'X-AGYPlus-Token': existingToken } : {};
       const req = http.request(
         `http://127.0.0.1:${port}/api/reload`,
-        { method: 'POST', timeout: 2000 },
+        { method: 'POST', headers, timeout: 2000 },
         () => process.exit(0)
       );
       req.on('error', () => process.exit(0));
       req.end();
       return;
     }
+    appendBridgeLog('ERROR', 'Bridge server error', err);
     console.error('[agy-plus] Bridge server error:', err);
   });
 
   server.listen(port, '127.0.0.1', () => {
+    daemonBridgeToken = writeBridgeToken(candidateToken);
+    appendBridgeLog('INFO', `Local bridge v${BRIDGE_PROTOCOL_VERSION} listening on 127.0.0.1:${port}`);
     console.log(`[agy-plus] Local bridge v${BRIDGE_PROTOCOL_VERSION} listening on http://127.0.0.1:${port}`);
     console.log(`[agy-plus] Auto-discovering Antigravity CDP via DevToolsActivePort / fallback ${config.cdpPort}`);
+    syncActiveSystemAccountIntoVault({ enrichRemote: false }).catch(() => {});
+    setTimeout(() => {
+      try {
+        scanAntigravityCache({ keepRecentCount: 5 });
+      } catch {}
+      try {
+        syncUsageLedger();
+      } catch {}
+      try {
+        listRunningAgyCliProcesses({ force: true });
+      } catch {}
+    }, 300);
     attachHotReloadWatcher();
+    attachHostPortWatcher();
+    if (config.lanGatewayEnabled) {
+      startGatewayServer().catch((err) => {
+        console.warn('[agy-plus] Gateway start error:', err.message);
+      });
+    }
+    syncRendererTargets(true);
+    setInterval(() => syncRendererTargets(false), 1000);
+    const updateCheckTimer = setInterval(() => {
+      try {
+        const currentCfg = readConfig();
+        if (currentCfg.autoCheckUpdate !== false) {
+          checkForUpdates({ force: false, allowCustomRepo: false })
+            .then((info) => {
+              if (
+                info &&
+                info.hasUpdate &&
+                readConfig().autoInstallUpdate &&
+                detectInstallMode() === 'portable'
+              ) {
+                return runSharedApplyUpdate(server).catch(() => {});
+              }
+              return null;
+            })
+            .catch(() => {});
+        }
+      } catch {}
+    }, 6 * 60 * 60 * 1000);
+    if (typeof updateCheckTimer.unref === 'function') {
+      updateCheckTimer.unref();
+    }
   });
 
-  syncRendererTargets(true);
-  setInterval(() => syncRendererTargets(false), 2000);
+  return server;
 }
 
 if (require.main === module) {
@@ -438,7 +2251,20 @@ if (require.main === module) {
 
 module.exports = {
   BRIDGE_PROTOCOL_VERSION,
+  BRIDGE_LOG_PATH,
+  redactBridgeLogText,
+  appendBridgeLog,
+  readBridgeLogTail,
+  registerBridgeCrashGuards,
   startBridgeServer,
   syncRendererTargets,
-  composeRuntimeScript
+  composeRuntimeScript,
+  isAllowedLoopbackOrigin,
+  isStrictDesktopHostRequest,
+  openLocalBrowserUrl,
+  resolveOrCreatePersistentBridgeToken,
+  resolveOptimizerEndpointUrl,
+  buildCustomOptimizerRequestSpec,
+  extractCustomOptimizerResponseText,
+  requestCustomPromptOptimization
 };

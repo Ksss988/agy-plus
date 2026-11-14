@@ -1,22 +1,28 @@
 ---
-name: Bug Report
-about: Report an issue with AGY+
+name: Bug Report / 问题反馈
+about: 反馈 AGY+ 使用过程中的异常或兼容性问题 (Report an issue with AGY+)
 title: "[Bug] "
 labels: bug
 ---
 
-## Environment
+## 环境诊断信息 (Environment Diagnostics)
 
-- OS: Windows / macOS / Linux
-- Antigravity Version: (e.g. 2.29.0)
-- AGY+ Version: 0.1.0
+请在终端运行 `npx agy-plus doctor`（或 `npm run doctor`，已自动隐藏个人目录隐私）并将输出粘贴在下方：
 
-## Steps to Reproduce
+```text
+Paste `agy-plus doctor` output here
+```
+
+- **Antigravity 客户端版本 (Client Version)**: (see `Help -> About`)
+- **安装/运行方式 (Install Method)**: `Windows Setup (.exe)` / `Portable .zip` / `npx / npm -g` / `Git Clone` / `Web Extension / Userscript`
+
+## 复现步骤 (Steps to Reproduce)
 
 1. 
 2. 
+3. 
 
-## Expected vs Actual Behavior
+## 预期表现 vs 实际表现 (Expected vs Actual Behavior)
 
-- Expected:
-- Actual:
+- **预期 (Expected)**: 
+- **实际 (Actual)**: 

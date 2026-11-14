@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Usage Guide & FAQ / 使用指南与常见问题
+    url: https://github.com/Ksss988/agy-plus/blob/main/docs/GUIDE.md
+    about: 查看安装方式、命令行参数、快捷键与排查指南 (View installation, CLI options, shortcuts & troubleshooting)
+  - name: Security Policy / 安全漏洞反馈
+    url: https://github.com/Ksss988/agy-plus/blob/main/SECURITY.md
+    about: 请勿在公开 Issue 中披露敏感凭据或安全漏洞细节 (Please report security vulnerabilities privately)

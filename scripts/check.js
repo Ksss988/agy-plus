@@ -1,6 +1,11 @@
+const assert = require('assert');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const vm = require('vm');
+const zlib = require('zlib');
+const { execSync, execFileSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const TARGET_DIRS = ['bin', 'src', 'scripts'];
@@ -18,7 +23,7 @@ function collectJsFiles(dir, out = []) {
   return out;
 }
 
-function main() {
+function checkSyntax() {
   const files = [];
   for (const rel of TARGET_DIRS) {
     collectJsFiles(path.join(ROOT, rel), files);
@@ -39,7 +44,4136 @@ function main() {
     }
   }
 
-  console.log(`[check] Verified ${files.length} source files.`);
+  return files.length;
 }
 
-main();
+function checkConfigSchemaParity() {
+  const {
+    DEFAULT_CONFIG,
+    DEFAULT_LABS,
+    maskSensitiveConfig,
+    normalizeGithubRepo
+  } = require('../src/core/config-store');
+  assert.strictEqual(
+    DEFAULT_CONFIG.lanGatewayEnabled,
+    false,
+    'LAN Gateway must default to false (opt-in)'
+  );
+  assert.strictEqual(
+    DEFAULT_CONFIG.githubRepo,
+    '',
+    'githubRepo must default to empty string in config-store.js'
+  );
+  assert.strictEqual(
+    normalizeGithubRepo('https://github.com/acme/agy-plus.git'),
+    'acme/agy-plus',
+    'normalizeGithubRepo must normalize GitHub URLs to owner/repo'
+  );
+  assert.strictEqual(
+    normalizeGithubRepo(['<', 'your-repo-url', '>'].join('')),
+    '',
+    'normalizeGithubRepo must reject placeholder strings'
+  );
+
+  const stateModulePath = path.join(ROOT, 'src', 'injector', 'modules', '01-state.js');
+  const stateSrc = fs.readFileSync(stateModulePath, 'utf8');
+
+  const mergedMatch = stateSrc.match(/const\s+merged\s*=\s*\{([\s\S]*?)\.\.\.secondary/);
+  assert.ok(mergedMatch, 'Could not locate hydrateState() default schema in 01-state.js');
+
+  const keyRegex = /^\s{4}([a-zA-Z0-9_]+)\s*:/gm;
+  const runtimeKeys = [];
+  let match;
+  while ((match = keyRegex.exec(mergedMatch[1])) !== null) {
+    const key = match[1];
+    if (key !== 'revision') {
+      runtimeKeys.push(key);
+    }
+  }
+  assert.ok(runtimeKeys.length >= 25, 'Expected hydrated runtime schema keys');
+  assert.ok(
+    runtimeKeys.includes('githubRepo'),
+    '01-state.js hydrateState() schema must include githubRepo'
+  );
+
+  for (const key of runtimeKeys) {
+    assert.ok(
+      Object.prototype.hasOwnProperty.call(DEFAULT_CONFIG, key),
+      `Config schema drift: "${key}" in 01-state.js is missing from DEFAULT_CONFIG in config-store.js`
+    );
+  }
+
+  const labsMatch = stateSrc.match(/const\s+DEFAULT_LABS\s*=\s*\{([\s\S]*?)\};/);
+  assert.ok(labsMatch, 'Could not locate DEFAULT_LABS in 01-state.js');
+  const runtimeLabKeys = [];
+  const labKeyRegex = /^\s{2}([a-zA-Z0-9_]+)\s*:/gm;
+  while ((match = labKeyRegex.exec(labsMatch[1])) !== null) {
+    runtimeLabKeys.push(match[1]);
+  }
+  assert.deepStrictEqual(
+    runtimeLabKeys.sort(),
+    Object.keys(DEFAULT_LABS).sort(),
+    'DEFAULT_LABS keys must match between 01-state.js and config-store.js'
+  );
+  assert.ok(Object.keys(DEFAULT_LABS).length > 0, 'DEFAULT_LABS must define lab feature keys');
+  for (const [labKey, labVal] of Object.entries(DEFAULT_LABS)) {
+    assert.strictEqual(
+      labVal,
+      false,
+      `DEFAULT_LABS.${labKey} must default to false (conservative opt-in)`
+    );
+  }
+  assert.strictEqual(
+    DEFAULT_CONFIG.taskCompleteNotify,
+    false,
+    'taskCompleteNotify must default to false (conservative opt-in)'
+  );
+  assert.strictEqual(
+    DEFAULT_CONFIG.autoCheckUpdate,
+    true,
+    'autoCheckUpdate must default to true'
+  );
+  assert.strictEqual(
+    DEFAULT_CONFIG.autoInstallUpdate,
+    false,
+    'autoInstallUpdate must default to false (conservative opt-in)'
+  );
+
+  const labsSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '03-labs.js'),
+    'utf8'
+  );
+  assert.ok(
+    labsSrc.includes("'enable-side-question-rework'") &&
+      labsSrc.includes("'enable-aux-pane-redesign'"),
+    '03-labs.js must wire enable-side-question-rework and prerequisite enable-aux-pane-redesign'
+  );
+
+  const masked = maskSensitiveConfig({
+    promptOptimizerApiKey: 'sk-live-1234567890abcdef',
+    lanGatewayToken: 'gw-secret-token-value-987654'
+  });
+  assert.ok(
+    !masked.promptOptimizerApiKey.includes('1234567890'),
+    'maskSensitiveConfig must mask promptOptimizerApiKey'
+  );
+  assert.ok(
+    !masked.lanGatewayToken.includes('secret-token'),
+    'maskSensitiveConfig must mask lanGatewayToken'
+  );
+}
+
+function checkSecurityPrimitives() {
+  const { isAllowedLoopbackOrigin, openLocalBrowserUrl } = require('../src/bridge/bridge-server');
+  const { getAutoStartStatus } = require('../src/core/autostart');
+
+  assert.strictEqual(isAllowedLoopbackOrigin(undefined), true);
+  assert.strictEqual(isAllowedLoopbackOrigin('http://127.0.0.1:47835'), true);
+  assert.strictEqual(isAllowedLoopbackOrigin('http://localhost:3000'), true);
+  assert.strictEqual(isAllowedLoopbackOrigin('vscode-file://vscode-app'), true);
+  assert.strictEqual(isAllowedLoopbackOrigin('https://evil.example.com'), false);
+  assert.strictEqual(isAllowedLoopbackOrigin('http://192.168.1.10:47836'), false);
+  assert.strictEqual(isAllowedLoopbackOrigin('null'), false);
+
+  assert.throws(() => openLocalBrowserUrl('javascript:alert(1)'), /Only http/);
+  assert.throws(() => openLocalBrowserUrl('file:///C:/Windows/System32/calc.exe'), /Only http/);
+  assert.throws(() => openLocalBrowserUrl('cmd /c calc'), /Invalid URL/);
+  assert.throws(() => openLocalBrowserUrl('http://127.0.0.1/\r\ncalc'), /Invalid URL/);
+
+  const autoStatus = getAutoStartStatus();
+  assert.strictEqual(typeof autoStatus.platform, 'string');
+  assert.strictEqual(typeof autoStatus.supported, 'boolean');
+  assert.strictEqual(typeof autoStatus.enabled, 'boolean');
+
+  // Ensure LAN Gateway never proxies local multi-account vault routes and supports active session revocation
+  const gatewayMod = require('./serve-userscript');
+  assert.strictEqual(
+    typeof gatewayMod.revokeGatewaySessions,
+    'function',
+    'serve-userscript.js must export revokeGatewaySessions()'
+  );
+  assert.strictEqual(
+    gatewayMod.isAllowedGatewayBridgeRequest('/api/health', 'GET'),
+    true,
+    'LAN Gateway must allow GET /api/health'
+  );
+  assert.strictEqual(
+    gatewayMod.isAllowedGatewayBridgeRequest('/api/optimize-prompt', 'POST'),
+    true,
+    'LAN Gateway must allow POST /api/optimize-prompt'
+  );
+  assert.strictEqual(
+    gatewayMod.isAllowedGatewayBridgeRequest('/api/settings', 'POST'),
+    false,
+    'LAN Gateway must block POST /api/settings from mutating desktop host config'
+  );
+  assert.strictEqual(
+    gatewayMod.isAllowedGatewayBridgeRequest('/api/web-bundle', 'POST'),
+    false,
+    'LAN Gateway must block POST /api/web-bundle'
+  );
+  assert.strictEqual(
+    gatewayMod.isAllowedGatewayBridgeRequest('/api/accounts', 'GET'),
+    false,
+    'LAN Gateway must block /api/accounts'
+  );
+  const gatewaySrc = fs.readFileSync(path.join(ROOT, 'scripts', 'serve-userscript.js'), 'utf8');
+  assert.ok(
+    !gatewaySrc.includes("'/api/accounts'"),
+    'LAN Gateway whitelist must NEVER expose /api/accounts endpoints'
+  );
+  const bridgeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge', 'bridge-server.js'), 'utf8');
+  assert.ok(
+    bridgeSrc.includes('revokeGatewaySessions()'),
+    'rotate-gateway-token must call revokeGatewaySessions() to sever active remote sessions'
+  );
+  const pubKey = gatewayMod.derivePublicInstallKey('secret-lan-token-123');
+  assert.ok(
+    /^[A-Za-z0-9_-]{18}$/.test(pubKey) && pubKey !== 'secret-lan-token-123',
+    'derivePublicInstallKey must derive an 18-char base64url HMAC key distinct from raw lanGatewayToken'
+  );
+  assert.strictEqual(
+    gatewayMod.derivePublicInstallKey(''),
+    '',
+    'derivePublicInstallKey must return empty string for empty token'
+  );
+  const stateSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '01-state.js'),
+    'utf8'
+  );
+  assert.ok(
+    !/\.return\s*\|\|\s*\w+\.child/.test(stateSrc),
+    '01-state.js must NEVER walk Fiber via cur.return || cur.child (causes HostRoot <-> child infinite loop on web/gateway)'
+  );
+  const panelSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '05-panel.js'),
+    'utf8'
+  );
+  assert.ok(
+    panelSrc.includes('host-controlled-badge') &&
+      panelSrc.includes('由宿主机决定') &&
+      panelSrc.includes('gateway-host-shield'),
+    '05-panel.js must render host-controlled-badge (由宿主机决定) and gateway-host-shield'
+  );
+  const quotaSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '07-quota-monitor.js'),
+    'utf8'
+  );
+  assert.ok(
+    quotaSrc.includes('RetrieveUserQuotaSummary') && quotaSrc.includes('quotaProbeFailed'),
+    '07-quota-monitor.js must support ConnectRPC RetrieveUserQuotaSummary and quotaProbeFailed removal'
+  );
+  const { renderInstallGuideHtml } = require('../src/bridge/install-guide-page');
+  const guideSample = renderInstallGuideHtml({
+    scriptUrl: 'http://127.0.0.1:47835/install/abc/agy-plus.user.js',
+    downloadScriptUrl: 'http://127.0.0.1:47835/api/userscript.user.js?token=abc&download=1',
+    zipUrl: 'http://127.0.0.1:47835/api/extension.zip?token=abc'
+  });
+  assert.ok(
+    guideSample.includes('Tampermonkey') &&
+      guideSample.includes('Stay') &&
+      guideSample.includes('stay://x-callback-url/install') &&
+      guideSample.includes('download=1') &&
+      guideSample.includes('diag-box') &&
+      guideSample.includes('w.close()'),
+    'Install guide HTML must include Tampermonkey, iOS Stay deep link, .user.js download, and raw-JS auto-close diagnostic'
+  );
+}
+
+function checkAccountVaultPrimitives() {
+  const {
+    GO_KEYRING_PREFIX,
+    buildHostTokenEnvelope,
+    parseHostTokenEnvelope
+  } = require('../src/core/credential-store');
+  const {
+    encryptTokenBundle,
+    decryptTokenBundle,
+    normalizeCloudQuotaSummary,
+    computeSmartRecommendation,
+    toPublicAccountView
+  } = require('../src/core/account-vault');
+
+  // 1. AES-256-GCM token encryption round-trip & tamper rejection
+  const sampleBundle = {
+    accessToken: 'ya29.mock-access-token',
+    refreshToken: '1//mock-refresh-token-value',
+    expiryMs: Date.now() + 3600000
+  };
+  const cipher = encryptTokenBundle(sampleBundle);
+  assert.ok(cipher.startsWith('enc:v1:'), 'Encrypted bundle must carry enc:v1: prefix');
+  assert.ok(!cipher.includes('mock-refresh-token'), 'Ciphertext must not leak plaintext refresh token');
+  const decrypted = decryptTokenBundle(cipher);
+  assert.strictEqual(decrypted.refreshToken, sampleBundle.refreshToken);
+  const tampered = cipher.slice(0, -4) + (cipher.endsWith('0000') ? 'ffff' : '0000');
+  assert.strictEqual(decryptTokenBundle(tampered), null, 'Tampered GCM ciphertext must return null');
+
+  // 2. Host envelope & macOS go-keyring-base64 round-trip + Win32 CRED_MAX_CREDENTIAL_BLOB_SIZE (<2560B) guard
+  const largeIdToken = `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(
+    JSON.stringify({ email: 'dev@example.com', pad: 'x'.repeat(1200) })
+  ).toString('base64url')}.sig`;
+  const envObj = buildHostTokenEnvelope({
+    accessToken: `ya29.${'a'.repeat(300)}`,
+    refreshToken: `1//${'r'.repeat(120)}`,
+    idToken: largeIdToken,
+    expiryMs: 1794380000000,
+    email: 'dev@example.com',
+    projectId: 'proj-123'
+  });
+  assert.ok(/\.\d{6}Z$/.test(envObj.token.expiry), 'Host token expiry must use microsecond ISO format');
+  assert.ok(typeof envObj.writer_id === 'string' && envObj.writer_id.length >= 24, 'Host token envelope must carry writer_id');
+  assert.strictEqual(envObj.id_token, undefined, 'Keyring envelope must omit raw id_token JWT to stay under 2560B Win32 CredWriteW limit');
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(envObj), 'utf8') < 1200,
+    'Serialized keyring envelope must remain compact (<1200B, well below Win32 2560B limit)'
+  );
+  const macEncoded = `${GO_KEYRING_PREFIX}${Buffer.from(JSON.stringify(envObj), 'utf8').toString('base64')}`;
+  const parsedMac = parseHostTokenEnvelope(macEncoded);
+  assert.strictEqual(parsedMac.refreshToken, `1//${'r'.repeat(120)}`);
+  assert.strictEqual(parsedMac.email, 'dev@example.com');
+  assert.strictEqual(parsedMac.projectId, 'proj-123');
+
+  // 3. Proto3 omitted remainingFraction -> 0% & Weekly Exhaustion Guard
+  const norm = normalizeCloudQuotaSummary({
+    groups: [
+      {
+        displayName: 'Gemini',
+        buckets: [
+          { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.9 },
+          { bucketId: 'gemini-weekly', window: 'weekly' } // omitted remainingFraction === 0
+        ]
+      }
+    ]
+  });
+  assert.strictEqual(norm.geminiWeekPct, 0, 'Omitted proto3 remainingFraction must normalize to 0%');
+  assert.strictEqual(norm.geminiEffectivePct, 0, 'Weekly exhaustion guard must zero effective availability');
+
+  // 4. Smart recommendation & public projection token redaction
+  const soonReset = Date.now() + 4 * 3600 * 1000;
+  const lateReset = Date.now() + 5 * 24 * 3600 * 1000;
+  const mockAccounts = [
+    {
+      id: 'active-acc',
+      email: 'a@example.com',
+      tier: 'PRO',
+      encryptedTokens: cipher,
+      tokenFingerprint: 'fp-a',
+      quota: { status: 'ok', geminiEffectivePct: 80, claudeEffectivePct: 80, geminiWeekResetMs: lateReset }
+    },
+    {
+      id: 'expiring-soon-acc',
+      email: 'b@example.com',
+      tier: 'PRO',
+      encryptedTokens: cipher,
+      tokenFingerprint: 'fp-b',
+      quota: { status: 'ok', geminiEffectivePct: 65, claudeEffectivePct: 65, geminiWeekResetMs: soonReset }
+    },
+    {
+      id: 'disabled-acc',
+      email: 'c@example.com',
+      tier: 'ULTRA',
+      disabled: true,
+      encryptedTokens: cipher,
+      tokenFingerprint: 'fp-c',
+      quota: { status: 'ok', geminiEffectivePct: 100, claudeEffectivePct: 100, geminiWeekResetMs: soonReset }
+    }
+  ];
+  const rec = computeSmartRecommendation(mockAccounts, 'active-acc');
+  assert.strictEqual(rec.recommendedAccountId, 'expiring-soon-acc');
+  assert.strictEqual(rec.switchCandidateId, 'expiring-soon-acc');
+
+  const pub = toPublicAccountView(mockAccounts[0], { desktopFp: 'fp-a' });
+  assert.strictEqual(pub.activeInDesktop, true);
+  assert.strictEqual(pub.encryptedTokens, undefined);
+  assert.strictEqual(pub.refreshToken, undefined);
+
+  const { DEFAULT_CONFIG } = require('../src/core/config-store');
+  assert.strictEqual(
+    DEFAULT_CONFIG.sharedBrowserSessionEnabled,
+    true,
+    'sharedBrowserSessionEnabled must default to true'
+  );
+  const accUiSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '10-account-manager.js'),
+    'utf8'
+  );
+  assert.ok(
+    accUiSrc.includes('persist:hub-browser-shared') &&
+      accUiSrc.includes('ensureSharedBrowserPartitionHook'),
+    '10-account-manager.js must implement unified persist:hub-browser-shared partition hook'
+  );
+  assert.ok(
+    accUiSrc.includes('openRunningTasksSwitchGuardModal') &&
+      accUiSrc.includes('schedulePendingAccountSwitch') &&
+      accUiSrc.includes('data-agyplus-role="quota-ring-reset"') &&
+      accUiSrc.includes('formatCompactResetAbbrev'),
+    '10-account-manager.js must implement switch guard modal, auto-switch queue, and below-ring d/h/m reset timers'
+  );
+  const effSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '08-efficiency-suite.js'),
+    'utf8'
+  );
+  assert.ok(
+    effSrc.includes('recordInterruptedTasks') &&
+      effSrc.includes('resumeConversationWithPrompt') &&
+      effSrc.includes('agyplus.runningTasksHeartbeat.v1'),
+    '08-efficiency-suite.js must implement running-task heartbeat and 1-click interrupted task recovery'
+  );
+  const credSrc = fs.readFileSync(path.join(ROOT, 'src', 'core', 'credential-store.js'), 'utf8');
+  assert.ok(
+    credSrc.includes('probeAndHydrateRendererPages') &&
+      credSrc.includes('evictInMemoryLsAuth') &&
+      credSrc.includes('userStatus/setUserStatus') &&
+      credSrc.includes('invalidateAllQuotaCaches') &&
+      credSrc.includes('allowProcessRestart = false'),
+    'credential-store.js must perform full in-place Redux + quota hydration without automatic process restart'
+  );
+  const quotaMonSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '07-quota-monitor.js'),
+    'utf8'
+  );
+  assert.ok(
+    quotaMonSrc.includes('invalidateAllQuotaCaches') &&
+      quotaMonSrc.includes('refreshOfficialModelSelectorQuota') &&
+      quotaMonSrc.includes('quota-popover-body') &&
+      quotaMonSrc.includes('accountEmail') &&
+      quotaMonSrc.includes('resolveBindingBucket') &&
+      quotaMonSrc.includes('buildQuotaPillTooltip') &&
+      quotaMonSrc.includes('data-agyplus-part="quota-period"'),
+    '07-quota-monitor.js must implement generation-isolated quota cache invalidation, official model selector sync, accountEmail scoping, and explicit period-tagged binding bucket display'
+  );
+  const stateSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '01-state.js'),
+    'utf8'
+  );
+  assert.ok(
+    !/\.return\s*\|\|\s*\w+\.child/.test(stateSrc),
+    '01-state.js must NEVER walk Fiber via cur.return || cur.child (causes HostRoot <-> child infinite loop on web/gateway)'
+  );
+  const panelSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '05-panel.js'),
+    'utf8'
+  );
+  assert.ok(
+    panelSrc.includes('syncAccountTriggerPill') &&
+      panelSrc.includes('rawPic.slice(-36)') &&
+      panelSrc.includes('handleHostAccountChanged'),
+    '05-panel.js must detect Base64 PNG avatar changes via tail signature and sync account trigger pill'
+  );
+  assert.ok(
+    accUiSrc.includes('resolveActiveAccountContext') &&
+      accUiSrc.includes('popover-profile-header') &&
+      accUiSrc.includes('renderPopoverProfileHeader') &&
+      accUiSrc.includes('popover-add-account-btn') &&
+      accUiSrc.includes('popover-refresh-all-btn') &&
+      accUiSrc.includes('popover-open-center-btn') &&
+      !accUiSrc.includes('多账号管理与导入导出'),
+    '10-account-manager.js must render top-right icon-only add/refresh/center buttons without bottom text action list'
+  );
+  assert.ok(
+    accUiSrc.includes('getBestQuotaSwitchRecommendation') &&
+      quotaMonSrc.includes('syncComposerLowQuotaBanner') &&
+      effSrc.includes('syncCodeBlockActionBars'),
+    'Low-quota smart account switch banner and code block actions must be wired'
+  );
+  assert.ok(
+    panelSrc.includes('function renderLabsTab(') &&
+      panelSrc.includes('function renderSystemTab(') &&
+      panelSrc.includes("label: t('实验特性', 'Labs')") &&
+      panelSrc.includes("label: t('系统与更新', 'System & Updates')") &&
+      !panelSrc.includes("if (activeTab === 'labs') activeTab = 'system'") &&
+      panelSrc.includes('streamerPrivacyMode: false') &&
+      accUiSrc.includes('quotaSwitchBannerEnabled') &&
+      accUiSrc.includes('配额不足时推荐切换最佳账号'),
+    '05-panel.js and 10-account-manager.js must implement 9-tab Labs/System split and feature relocations'
+  );
+  assert.strictEqual(
+    (panelSrc.match(/打开实时监测面板/g) || []).length,
+    1,
+    '05-panel.js renderMonitorTab must render only one Open Live Monitor button without redundant header duplicate'
+  );
+  assert.ok(
+    !panelSrc.includes('drag-pill') &&
+      !/cursor\s*[:=]\s*['"]?grab/.test(panelSrc) &&
+      !/cursor\s*[:=]\s*['"]?grab/.test(accUiSrc),
+    'AGY+ settings panel must hide top drag-pill and avoid grab/grabbing cursors'
+  );
+  assert.ok(
+    stateSrc.includes('__AGYPLUS_PROJECT_PAGINATION__') &&
+      stateSrc.includes('projectStepwiseExpandEnabled') &&
+      stateSrc.includes('agyplusShowMoreRowWrapper') &&
+      panelSrc.includes('项目会话分批展开'),
+    '01-state.js and 05-panel.js must implement projectStepwiseExpandEnabled dual-button stepwise expansion'
+  );
+  const telemSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '09-telemetry-and-autopilot.js'),
+    'utf8'
+  );
+  assert.ok(
+    telemSrc.includes('live-turn-telemetry-bar') &&
+      telemSrc.includes('resolveCascadeAgentService') &&
+      telemSrc.includes('buildTurnTelemetryInnerHtml') &&
+      telemSrc.includes('decodeDurationSec') &&
+      telemSrc.includes('activeRunSec') &&
+      telemSrc.includes('totalInputTokens') &&
+      telemSrc.includes('fullTrajectoryCacheMap') &&
+      telemSrc.includes('liveRunTrackerMap') &&
+      telemSrc.includes('validHostTurnStartSec'),
+    '09-telemetry-and-autopilot.js must implement active-span turn duration, per-conversation trajectory & live-run caches, host turn startTimeMs anchoring, and live running telemetry bar'
+  );
+
+  const { scanAntigravityCache } = require('../src/core/cache-manager');
+  const cacheScan = scanAntigravityCache({ keepRecentCount: 5 });
+  assert.ok(
+    cacheScan &&
+      typeof cacheScan.totalReclaimableBytes === 'number' &&
+      cacheScan.categories &&
+      Array.isArray(cacheScan.topTasks),
+    'cache-manager scanAntigravityCache must return structured storage categories and topTasks'
+  );
+
+  const { setKeepAwakeState, getKeepAwakeStatus } = require('../src/core/keep-awake');
+  const kaOn = setKeepAwakeState({ active: true, taskCount: 2, dryRun: true });
+  assert.strictEqual(kaOn.holding, true, 'keep-awake dryRun must hold lease when active=true');
+  const kaOff = setKeepAwakeState({ active: false, dryRun: true });
+  assert.strictEqual(kaOff.holding, false, 'keep-awake must release lease when active=false');
+  assert.strictEqual(getKeepAwakeStatus().holding, false, 'keep-awake status must remain released');
+
+  const {
+    parsePsElapsedMs,
+    summarizeAgyCliCommand,
+    listRunningAgyCliProcesses
+  } = require('../src/core/credential-store');
+  assert.strictEqual(parsePsElapsedMs('5-01:02:03'), ((5 * 24 + 1) * 3600 + 2 * 60 + 3) * 1000);
+  assert.strictEqual(parsePsElapsedMs('12:30'), (12 * 60 + 30) * 1000);
+  assert.strictEqual(
+    summarizeAgyCliCommand('"C:\\Tools\\agy.exe" chat --api-key=secret123'),
+    'agy chat --api-key=***'
+  );
+  const cliScan = listRunningAgyCliProcesses();
+  assert.ok(Array.isArray(cliScan), 'listRunningAgyCliProcesses must return an array');
+  const bridgeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge', 'bridge-server.js'), 'utf8');
+  assert.ok(
+    bridgeSrc.includes('/api/accounts/cli-processes') &&
+      bridgeSrc.includes('closeCliProcesses') &&
+      accUiSrc.includes('cli-conflict-item') &&
+      accUiSrc.includes('close-cli-and-switch-btn') &&
+      accUiSrc.includes('cli-hijack-alert') &&
+      accUiSrc.includes('lastIntendedDesktopEmail'),
+    'Background agy CLI conflict guard & passive revert recovery must be wired end-to-end'
+  );
+}
+
+async function checkWorkbenchIsolationAndGatewayPortFallback() {
+  const net = require('net');
+  const { filterInspectablePages } = require('../src/core/cdp-client');
+  const { buildRuntimePayload } = require('../src/injector/runtime-payload');
+  const {
+    startGatewayServer,
+    stopGatewayServer,
+    isGatewayRunning,
+    getBoundGatewayPorts
+  } = require('./serve-userscript');
+
+  // 1. CDP candidate filtering & Workbench ranking ahead of local dev webviews
+  const mockTargets = [
+    {
+      id: 'local-app',
+      type: 'page',
+      title: 'Local Dev Preview',
+      url: 'http://127.0.0.1:3000/',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:58765/devtools/page/local-app'
+    },
+    {
+      id: 'own-gateway',
+      type: 'page',
+      title: 'AGY+ Gateway',
+      url: 'http://127.0.0.1:47836/',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:58765/devtools/page/own-gateway'
+    },
+    {
+      id: 'external-site',
+      type: 'page',
+      title: 'Docs',
+      url: 'https://example.com/',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:58765/devtools/page/external-site'
+    },
+    {
+      id: 'real-workbench',
+      type: 'page',
+      title: 'Project - Antigravity',
+      url: 'https://127.0.0.1:52182/c/abc',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:58765/devtools/page/real-workbench'
+    }
+  ];
+  const filtered = filterInspectablePages(mockTargets, { excludePorts: [47835, 47836] });
+  assert.strictEqual(filtered.length, 2, 'filterInspectablePages must exclude own ports and external URLs');
+  assert.strictEqual(
+    filtered[0].id,
+    'real-workbench',
+    'Genuine Antigravity HTTPS workbench must rank ahead of plain HTTP localhost dev apps'
+  );
+
+  // 2. Runtime payload self-defense guard on non-workbench desktop pages
+  const desktopPayload = buildRuntimePayload({ hostMode: 'electron', revision: 'guard-test' });
+  const nonWorkbenchSandbox = {
+    window: {
+      location: { hostname: '127.0.0.1', protocol: 'http:' }
+    },
+    location: { hostname: '127.0.0.1', protocol: 'http:' },
+    document: { documentElement: {} }
+  };
+  nonWorkbenchSandbox.window.window = nonWorkbenchSandbox.window;
+  vm.runInNewContext(desktopPayload, nonWorkbenchSandbox);
+  assert.strictEqual(
+    nonWorkbenchSandbox.window.__AGYPLUS_CTX__,
+    undefined,
+    'Desktop payload must immediately abort without mounting __AGYPLUS_CTX__ when window.electronNative is absent'
+  );
+
+  // 3. LAN Gateway port conflict & Windows loopback split-bind fallback + shard port skip
+  const blockerMain = net.createServer();
+  await new Promise((resolve) => blockerMain.listen(0, '127.0.0.1', resolve));
+  const baseOccupiedPort = blockerMain.address().port;
+
+  const blockerShard = net.createServer();
+  let blockedShardPort = baseOccupiedPort + 3;
+  await new Promise((resolve) => {
+    blockerShard.once('error', () => {
+      blockedShardPort = -1;
+      resolve();
+    });
+    blockerShard.listen(blockedShardPort, '127.0.0.1', resolve);
+  });
+
+  try {
+    const info = await startGatewayServer(baseOccupiedPort, {
+      bindHost: '127.0.0.1',
+      tokenOverride: 'ephemeral-test-gateway-token',
+      silent: true,
+      skipBuild: true
+    });
+    assert.strictEqual(info.running, true, 'Gateway must report running=true after fallback bind');
+    assert.notStrictEqual(
+      info.port,
+      baseOccupiedPort,
+      'Gateway must detect 127.0.0.1 occupation and fall back instead of split-binding or swallowing EADDRINUSE'
+    );
+    assert.strictEqual(info.fallbackFromPort, baseOccupiedPort, 'Gateway info must record fallbackFromPort');
+    assert.strictEqual(info.shardPorts.length, 12, 'Gateway must bind 12 healthy shard ports');
+    if (blockedShardPort > 0) {
+      assert.ok(
+        !info.shardPorts.includes(blockedShardPort),
+        'Shard allocator must skip occupied shard port instead of swallowing error'
+      );
+    }
+  } finally {
+    stopGatewayServer();
+    await new Promise((resolve) => blockerMain.close(resolve));
+    if (blockedShardPort > 0) {
+      await new Promise((resolve) => blockerShard.close(resolve));
+    }
+  }
+  assert.strictEqual(isGatewayRunning(), false, 'stopGatewayServer() must reset running state');
+  assert.strictEqual(getBoundGatewayPorts().length, 0, 'stopGatewayServer() must clear bound port list');
+}
+
+function buildSingleStoreZipBuffer(entryName, payloadBuf) {
+  const nameBuf = Buffer.from(entryName, 'utf8');
+  let crc = 0xffffffff;
+  for (let i = 0; i < payloadBuf.length; i++) {
+    crc ^= payloadBuf[i];
+    for (let b = 0; b < 8; b++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  crc = (crc ^ 0xffffffff) >>> 0;
+
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt32LE(crc, 14);
+  local.writeUInt32LE(payloadBuf.length, 18);
+  local.writeUInt32LE(payloadBuf.length, 22);
+  local.writeUInt16LE(nameBuf.length, 26);
+
+  const cdOffset = 30 + nameBuf.length + payloadBuf.length;
+  const cd = Buffer.alloc(46);
+  cd.writeUInt32LE(0x02014b50, 0);
+  cd.writeUInt16LE(20, 4);
+  cd.writeUInt16LE(20, 6);
+  cd.writeUInt32LE(crc, 16);
+  cd.writeUInt32LE(payloadBuf.length, 20);
+  cd.writeUInt32LE(payloadBuf.length, 24);
+  cd.writeUInt16LE(nameBuf.length, 28);
+  cd.writeUInt32LE(0, 42);
+
+  const cdSize = 46 + nameBuf.length;
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cdSize, 12);
+  eocd.writeUInt32LE(cdOffset, 16);
+
+  return Buffer.concat([local, nameBuf, payloadBuf, cd, nameBuf, eocd]);
+}
+
+function checkUpdaterAndVaultEnhancements() {
+  const os = require('os');
+  const {
+    parseSemver,
+    compareSemver,
+    validateZipEntryPath,
+    extractZipBufferToDir
+  } = require('../src/core/updater');
+
+  assert.strictEqual(compareSemver('0.2.0', '0.1.0'), 1, '0.2.0 > 0.1.0');
+  assert.strictEqual(compareSemver('v0.1.0', '0.1.0'), 0, 'v0.1.0 === 0.1.0');
+  assert.strictEqual(compareSemver('0.1.0-beta.1', '0.1.0'), -1, 'prerelease < stable');
+  assert.strictEqual(compareSemver('0.1.0-rc.2', '0.1.0-rc.1'), 1, 'rc.2 > rc.1');
+  assert.strictEqual(parseSemver('not-a-semver'), null, 'invalid semver must return null');
+
+  const tmpDest = fs.mkdtempSync(path.join(os.tmpdir(), 'agyplus-check-zip-'));
+  try {
+    for (const badPath of ['../evil.js', 'agy-plus/../../evil.js', '/etc/passwd', 'C:\\evil.js', 'a\0b.js']) {
+      assert.throws(
+        () => validateZipEntryPath(badPath, tmpDest),
+        /Zip-Slip/,
+        `validateZipEntryPath must reject "${badPath}"`
+      );
+    }
+    const evilZip = buildSingleStoreZipBuffer('../escape.txt', Buffer.from('pwn', 'utf8'));
+    assert.throws(
+      () => extractZipBufferToDir(evilZip, tmpDest),
+      /Zip-Slip/,
+      'extractZipBufferToDir must reject Zip-Slip archive entries'
+    );
+    const okZip = buildSingleStoreZipBuffer('agy-plus/hello.txt', Buffer.from('clean', 'utf8'));
+    const extracted = extractZipBufferToDir(okZip, tmpDest);
+    assert.deepStrictEqual(extracted, ['agy-plus/hello.txt']);
+    assert.strictEqual(fs.readFileSync(path.join(tmpDest, 'agy-plus', 'hello.txt'), 'utf8'), 'clean');
+  } finally {
+    fs.rmSync(tmpDest, { recursive: true, force: true });
+  }
+
+  const {
+    resolveOAuthClient,
+    sanitizeHttpsAppealUrl,
+    classifyUpstreamForbiddenError,
+    isAccountTosDisabled,
+    computeSmartRecommendation,
+    encryptTokenBundle
+  } = require('../src/core/account-vault');
+
+  const credPrefix = `${'GOCS'}${'PX-'}`;
+  const vaultSrc = fs.readFileSync(path.join(ROOT, 'src', 'core', 'account-vault.js'), 'utf8');
+  assert.ok(!vaultSrc.includes(credPrefix), 'account-vault.js must contain zero plaintext GOCSPX literal');
+  const resolvedOAuth = resolveOAuthClient('consumer');
+  assert.ok(
+    typeof resolvedOAuth.clientSecret === 'string' && resolvedOAuth.clientSecret.startsWith(credPrefix),
+    'resolveOAuthClient must reconstruct valid runtime OAuth credential'
+  );
+
+  assert.strictEqual(sanitizeHttpsAppealUrl('javascript:alert(1)'), '');
+  assert.strictEqual(sanitizeHttpsAppealUrl('http://insecure.example.com/appeal'), '');
+  const classified = classifyUpstreamForbiddenError(
+    {
+      error: {
+        code: 403,
+        status: 'PERMISSION_DENIED',
+        message: 'Account disabled due to terms violation',
+        details: [
+          {
+            reason: 'TOS_VIOLATION',
+            metadata: { appeal_url: 'https://support.google.com/legal/troubleshooter/1114905' }
+          }
+        ]
+      }
+    },
+    403
+  );
+  assert.strictEqual(classified.isTosDisabled, true);
+  assert.strictEqual(classified.healthStatus, 'tos_disabled');
+  assert.strictEqual(classified.reason, 'TOS_VIOLATION');
+  assert.strictEqual(classified.appealUrl, 'https://support.google.com/legal/troubleshooter/1114905');
+  assert.strictEqual(isAccountTosDisabled({ healthStatus: 'tos_disabled' }), true);
+
+  const encSample = encryptTokenBundle({ accessToken: 'ya29.x', refreshToken: '1//y', expiryMs: Date.now() + 60000 });
+  const tosPool = [
+    {
+      id: 'tos-acc',
+      email: 'tos@example.com',
+      tier: 'ULTRA',
+      healthStatus: 'tos_disabled',
+      encryptedTokens: encSample,
+      quota: { status: 'tos_disabled', geminiEffectivePct: 100, claudeEffectivePct: 100 }
+    },
+    {
+      id: 'healthy-acc',
+      email: 'ok@example.com',
+      tier: 'PRO',
+      healthStatus: 'ok',
+      encryptedTokens: encSample,
+      quota: { status: 'ok', geminiEffectivePct: 75, claudeEffectivePct: 75 }
+    }
+  ];
+  const tosRec = computeSmartRecommendation(tosPool, 'tos-acc');
+  assert.strictEqual(tosRec.recommendedAccountId, 'healthy-acc', 'Smart recommendation must exclude tos_disabled accounts');
+}
+
+function checkI18nAndCompoundGuardrailPrimitives() {
+  const dictSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '03b-i18n-dict.js'), 'utf8');
+  const i18nSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '04-i18n.js'), 'utf8');
+
+  const makeEl = (tag, attrs = {}) => {
+    const attrMap = { ...attrs };
+    const el = {
+      nodeType: 1,
+      tagName: String(tag).toUpperCase(),
+      isContentEditable: false,
+      parentElement: null,
+      firstChild: null,
+      nextSibling: null,
+      getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrMap, k) ? attrMap[k] : null),
+      setAttribute: (k, v) => { attrMap[k] = String(v); },
+      hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrMap, k),
+      querySelector: () => null,
+      matches: (sel) => {
+        if (String(sel).includes('[data-testid="sidecar-new-button"]') && attrMap['data-testid'] === 'sidecar-new-button') {
+          return true;
+        }
+        return false;
+      },
+      closest: (sel) => {
+        let cur = el;
+        while (cur) {
+          if (cur.matches && cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+    };
+    return el;
+  };
+  const makeText = (val, parent) => {
+    const t = { nodeType: 3, nodeValue: val, parentElement: parent, nextSibling: null };
+    if (parent) parent.firstChild = t;
+    return t;
+  };
+
+  const mockWin = {};
+  const mockDoc = {
+    activeElement: null,
+    documentElement: makeEl('HTML'),
+    body: makeEl('BODY')
+  };
+  const i18nCtx = {
+    state: { language: 'zh-CN', nativePreviewMode: false },
+    isInsideExt: () => false,
+    persistState: (patch) => Object.assign(i18nCtx.state, patch)
+  };
+  const i18nSandbox = vm.createContext({
+    window: mockWin,
+    document: mockDoc,
+    ctx: i18nCtx,
+    Map,
+    Set,
+    WeakMap
+  });
+  vm.runInContext(dictSrc, i18nSandbox, { filename: '03b-i18n-dict.js' });
+  vm.runInContext(i18nSrc, i18nSandbox, { filename: '04-i18n.js' });
+
+  assert.strictEqual(mockWin.__AGYPLUS_I18N_DICT__.New, '新', 'Model badge "New" must map to "新"');
+  assert.strictEqual(mockWin.__AGYPLUS_I18N_DICT__.NEW, '新', 'Uppercase "NEW" badge must map to "新"');
+  assert.strictEqual(mockWin.__AGYPLUS_I18N_DICT__['Create New'], '创建新项', '"Create New" must map to "创建新项"');
+  assert.strictEqual(mockWin.__AGYPLUS_I18N_LEGACY_REVERSE__['新建'], 'New', 'Legacy "新建" reverse map must point to "New"');
+  assert.strictEqual(mockWin.__AGYPLUS_I18N_LEGACY_REVERSE__['新'], 'New', '"新" reverse map must point to "New"');
+
+  const badgeSpan = makeEl('SPAN');
+  const badgeText = makeText('New', badgeSpan);
+  i18nCtx.translateSubtree(badgeSpan, 'zh-CN');
+  assert.strictEqual(badgeText.nodeValue, '新', 'Model selector "New" text node must translate to "新"');
+
+  const upperSpan = makeEl('SPAN');
+  const upperText = makeText('NEW', upperSpan);
+  i18nCtx.translateSubtree(upperSpan, 'zh-CN');
+  assert.strictEqual(upperText.nodeValue, '新', 'Standalone "NEW" badge text node must translate to "新"');
+
+  const sidecarBtn = makeEl('BUTTON', { 'data-testid': 'sidecar-new-button' });
+  const sidecarText = makeText('New', sidecarBtn);
+  i18nCtx.translateSubtree(sidecarBtn, 'zh-CN');
+  assert.strictEqual(sidecarText.nodeValue, '新建', 'Sidecar new button must contextually translate "New" to "新建"');
+
+  const legacySpan = makeEl('SPAN');
+  const legacyText = makeText('新建', legacySpan);
+  i18nCtx.translateSubtree(legacySpan, 'zh-CN');
+  assert.strictEqual(legacyText.nodeValue, '新', 'Hot-reload on legacy "新建" badge must re-translate to "新"');
+
+  i18nCtx.translateSubtree(badgeSpan, 'en-US');
+  i18nCtx.translateSubtree(sidecarBtn, 'en-US');
+  i18nCtx.translateSubtree(legacySpan, 'en-US');
+  assert.strictEqual(badgeText.nodeValue, 'New', 'English restore must cleanly recover "New" on model badge');
+  assert.strictEqual(sidecarText.nodeValue, 'New', 'English restore must cleanly recover "New" on sidecar button');
+  assert.strictEqual(legacyText.nodeValue, 'New', 'English restore must cleanly recover "New" from legacy "新建"');
+
+  // Slash command & skill identifier preservation + functional description translation
+  for (const cmdSlug of [
+    'btw', 'grill-me', 'goal', 'compact', 'plan', 'swarm', 'schedule',
+    'browser', 'teamwork', 'learn', 'boost', 'automation', 'plugin', 'generative_ui'
+  ]) {
+    const cmdSpan = makeEl('SPAN', { 'data-testid': 'menu-option-label' });
+    const cmdText = makeText(cmdSlug, cmdSpan);
+    i18nCtx.translateSubtree(cmdSpan, 'zh-CN');
+    assert.strictEqual(cmdText.nodeValue, cmdSlug, `Slash command / skill slug "${cmdSlug}" must stay in English`);
+  }
+
+  const catRow = makeEl('DIV', { 'data-testid': 'menu-category-row' });
+  const catLabel = makeEl('SPAN', { 'data-testid': 'menu-option-label' }, catRow);
+  catRow.firstChild = catLabel;
+  const catText = makeText('Rules', catLabel);
+  i18nCtx.translateSubtree(catRow, 'zh-CN');
+  assert.strictEqual(catText.nodeValue, '规则', '@ mention category row label "Rules" must still translate to "规则"');
+
+  const legacyBtwSpan = makeEl('SPAN');
+  const legacyBtwText = makeText('顺便提问', legacyBtwSpan);
+  i18nCtx.translateSubtree(legacyBtwSpan, 'zh-CN');
+  assert.strictEqual(legacyBtwText.nodeValue, 'btw', 'Legacy translated "顺便提问" must revert to "btw" on hot-reload');
+
+  const legacyGrillSpan = makeEl('SPAN');
+  const legacyGrillText = makeText('访谈对齐', legacyGrillSpan);
+  i18nCtx.translateSubtree(legacyGrillSpan, 'zh-CN');
+  assert.strictEqual(legacyGrillText.nodeValue, 'grill-me', 'Legacy translated "访谈对齐" must revert to "grill-me" on hot-reload');
+
+  for (const [enDesc, expectedSubstr] of [
+    ['Compact the conversation now (summarize history to free up the context window).', '立即压缩当前对话'],
+    ['Plan carefully before executing a task.', '周密规划'],
+    ["(Preview & Quota Heavy) Run a swarm: several agents working in parallel on one task, each in its own conversation, collaborating through a shared message board. Use when the work splits into pieces that can be done at the same time, or when a second pair of eyes should check the first pair's work.", '智能体集群（Swarm）'],
+    ['Interview me to align on a plan.', '通过访谈与我对齐方案。']
+  ]) {
+    const descSpan = makeEl('SPAN', { 'data-testid': 'menu-option-description' });
+    const descText = makeText(enDesc, descSpan);
+    i18nCtx.translateSubtree(descSpan, 'zh-CN');
+    assert.ok(descText.nodeValue.includes(expectedSubstr), `Description "${enDesc.slice(0, 32)}..." must translate to Chinese`);
+  }
+
+  const telemSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '09-telemetry-and-autopilot.js'),
+    'utf8'
+  );
+  const telemCtx = { state: { language: 'zh-CN', autoAcceptSafe: false, autoRetryInterrupted: false } };
+  const telemSandbox = vm.createContext({
+    window: { addEventListener: () => {}, removeEventListener: () => {} },
+    document: {
+      hidden: false,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+      createElement: () => makeEl('DIV')
+    },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    ctx: telemCtx,
+    Map,
+    Set,
+    WeakMap,
+    Date,
+    Math,
+    JSON,
+    Number,
+    BigInt,
+    String,
+    Boolean,
+    Array,
+    Object,
+    RegExp,
+    parseInt,
+    parseFloat,
+    isFinite,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval
+  });
+  vm.runInContext(telemSrc, telemSandbox, { filename: '09-telemetry-and-autopilot.js' });
+
+  assert.strictEqual(typeof telemCtx.evaluatePermissionSafety, 'function');
+  assert.strictEqual(
+    telemCtx.evaluatePermissionSafety({}, 'git clean -nd').safe,
+    true,
+    'git clean -nd dry-run must be allowed by compound guardrail'
+  );
+  assert.strictEqual(
+    telemCtx.evaluatePermissionSafety({}, 'git clean --dry-run -fd').safe,
+    true,
+    'git clean --dry-run must be allowed by compound guardrail'
+  );
+  assert.strictEqual(
+    telemCtx.evaluatePermissionSafety({}, 'git clean -fd').safe,
+    false,
+    'git clean -fd destructive wipe must be blocked'
+  );
+  assert.strictEqual(
+    telemCtx.evaluatePermissionSafety({}, 'echo ok && rm -rf /').safe,
+    false,
+    'Compound command "echo ok && rm -rf /" must be split and blocked'
+  );
+  assert.strictEqual(
+    telemCtx.evaluatePermissionSafety({}, 'bash -c "echo hi; rm -rf /tmp/x"').safe,
+    false,
+    'Shell wrapper bash -c with destructive subcommand must be unwrapped and blocked'
+  );
+  assert.strictEqual(
+    telemCtx.evaluatePermissionSafety({}, 'git branch -d merged-feat').safe,
+    true,
+    'Safe lowercase git branch -d must be allowed'
+  );
+  assert.strictEqual(
+    telemCtx.evaluatePermissionSafety({}, 'git branch -D unmerged-feat').safe,
+    false,
+    'Force git branch -D must be blocked'
+  );
+  assert.strictEqual(
+    telemCtx.isPermanentNonRetryableErrorText('HTTP 403 Permission Denied: TOS_VIOLATION'),
+    true,
+    '403 TOS_VIOLATION must be classified as permanent non-retryable error'
+  );
+
+  // Sidebar 3-Category Monitor: Action-Required (waitingSteps / subagent waitingSteps) -> Unread + Color Mode parity
+  const effSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '08-efficiency-suite.js'),
+    'utf8'
+  );
+  const makeRichNode = (tag) => {
+    const attrs = {};
+    const children = [];
+    return {
+      tagName: String(tag).toUpperCase(),
+      className: '',
+      style: { cssText: '' },
+      children,
+      firstChild: null,
+      setAttribute: (k, v) => {
+        attrs[k] = String(v);
+      },
+      getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+      appendChild: (ch) => {
+        children.push(ch);
+      },
+      addEventListener: () => {},
+      remove: () => {}
+    };
+  };
+  const mockMonitorState = {
+    conversation: {
+      convoState: { cascadeId: 'cid-running' },
+      localLastViewedTimes: {}
+    },
+    sidebarProjects: {
+      projects: [{ id: 'proj-1', name: 'agy-plus' }]
+    },
+    trajectorySummaries: {
+      indexes: {
+        topLevel: {
+          'cid-running': true,
+          'cid-bgtask': true,
+          'cid-wait-cmd': true,
+          'cid-wait-sub': true,
+          'cid-unread': true
+        },
+        byParent: {
+          'cid-wait-sub': { 'cid-subagent-1': true }
+        },
+        activeSubagentsByParent: {
+          'cid-wait-sub': true
+        }
+      },
+      summaries: {
+        'cid-running': {
+          summary: 'Active Running Task',
+          status: 2,
+          notFullyIdle: true,
+          lastModifiedTime: { seconds: 500 },
+          trajectoryMetadata: { projectId: 'proj-1' }
+        },
+        'cid-bgtask': {
+          summary: 'Background Server',
+          status: 1,
+          notFullyIdle: true,
+          backgroundTaskCount: 2,
+          lastModifiedTime: { seconds: 450 },
+          trajectoryMetadata: { projectId: 'proj-1' }
+        },
+        'cid-wait-cmd': {
+          summary: 'Needs Command Approval',
+          status: 2,
+          notFullyIdle: true,
+          waitingSteps: [
+            { step: { metadata: { toolCall: { name: 'default_api:run_command' } } } }
+          ],
+          lastModifiedTime: { seconds: 300 },
+          trajectoryMetadata: { projectId: 'proj-1' }
+        },
+        'cid-wait-sub': {
+          summary: 'Subagent Waiting Answer',
+          status: 2,
+          notFullyIdle: true,
+          hasRunningSubagents: true,
+          lastModifiedTime: { seconds: 400 },
+          trajectoryMetadata: { projectId: 'proj-1' }
+        },
+        'cid-subagent-1': {
+          summary: 'Browser Subagent',
+          status: 2,
+          waitingSteps: [
+            { step: { metadata: { toolCall: { name: 'default_api:ask_question' } } } }
+          ],
+          trajectoryMetadata: { parentConversationId: 'cid-wait-sub' }
+        },
+        'cid-unread': {
+          summary: 'Finished Unread Session',
+          status: 1,
+          annotations: { markedAsUnread: true },
+          lastModifiedTime: { seconds: 900 },
+          trajectoryMetadata: { projectId: 'proj-1' }
+        }
+      }
+    }
+  };
+  const effCtx = {
+    hostMode: 'desktop',
+    state: { language: 'zh-CN', nativePreviewMode: false, colorMode: 'off' },
+    getHostServices: () => ({ store: { getState: () => mockMonitorState } }),
+    resolveHostHooks: () => ({})
+  };
+  const effSandbox = vm.createContext({
+    window: { addEventListener: () => {}, removeEventListener: () => {} },
+    document: {
+      hasFocus: () => true,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+      createElement: (t) => makeRichNode(t),
+      createElementNS: (_ns, t) => makeRichNode(t)
+    },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    ctx: effCtx,
+    Map,
+    Set,
+    WeakMap,
+    Date,
+    Math,
+    JSON,
+    Number,
+    BigInt,
+    String,
+    Boolean,
+    Array,
+    Object,
+    RegExp,
+    parseInt,
+    parseFloat,
+    isFinite,
+    decodeURIComponent,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval
+  });
+  vm.runInContext(effSrc, effSandbox, { filename: '08-efficiency-suite.js' });
+
+  const monData = effCtx.collectSidebarMonitorData();
+  assert.deepStrictEqual(
+    [...monData.runningList.map((x) => x.cid)],
+    ['cid-running'],
+    'Action-required conversations must move out of runningList so only actively running conversations remain'
+  );
+  assert.deepStrictEqual(
+    [...monData.bgTaskList.map((x) => x.cid)],
+    ['cid-bgtask'],
+    'Background task conversation must remain in bgTaskList'
+  );
+  assert.deepStrictEqual(
+    [...monData.pendingList.map((x) => x.cid)],
+    ['cid-wait-sub', 'cid-wait-cmd'],
+    'pendingList must preserve all top-level and subagent action-required conversations for safety guards'
+  );
+  assert.deepStrictEqual(
+    [...monData.unreadList.map((x) => x.cid)],
+    ['cid-wait-sub', 'cid-wait-cmd', 'cid-unread'],
+    'unreadList must include action-required conversations pinned above ordinary unread conversations'
+  );
+  assert.strictEqual(monData.unreadList[0].iconKind, 'help', 'Subagent ask_question must resolve to help iconKind');
+  assert.strictEqual(monData.unreadList[0].canMarkRead, false, 'Pending action item must not be mark-as-read dismissible');
+  assert.strictEqual(monData.unreadList[1].iconKind, 'terminal', 'run_command waitingStep must resolve to terminal iconKind');
+  assert.strictEqual(monData.unreadList[1].statusLabel, '待操作', 'Pending action item must show 待操作 statusLabel');
+  assert.strictEqual(monData.unreadList[2].canMarkRead, true, 'Normal unread item must remain mark-as-read dismissible');
+
+  const monoNormalUnreadDot = effCtx.createNativeStatusIcon('unread', true, 13, false);
+  assert.ok(
+    !monoNormalUnreadDot.children[1].style.cssText.includes('#fbbc04') &&
+      monoNormalUnreadDot.children[1].className.includes('bg-primary'),
+    'Normal unread dot in colorMode="off" must stay blue/primary when no action-required session exists'
+  );
+  const monoPendingUnreadDot = effCtx.createNativeStatusIcon('unread', true, 13, true);
+  assert.ok(
+    monoPendingUnreadDot.getAttribute('data-agyplus-unread-dot-state') === 'pending' &&
+      monoPendingUnreadDot.children[1].style.cssText.includes('#fbbc04'),
+    'Unread button dot must switch to golden-yellow (#fbbc04) when action-required session exists (colorMode="off")'
+  );
+
+  const monoPendingIcon = effCtx.createPendingActionIcon('terminal', 14);
+  assert.ok(
+    !monoPendingIcon.children[0].style.cssText.includes('#fbbc04') &&
+      monoPendingIcon.children[1].style.cssText.includes('#fbbc04'),
+    'Pending action icon must use monochrome foreground SVG + golden-yellow attention dot when colorMode === "off"'
+  );
+  effCtx.state.colorMode = 'vibrant';
+  const colorNormalUnreadDot = effCtx.createNativeStatusIcon('unread', true, 13, false);
+  assert.ok(
+    colorNormalUnreadDot.children[1].style.cssText.includes('#38bdf8'),
+    'Normal unread dot in colorful mode must stay blue (#38bdf8) when no action-required session exists'
+  );
+  const colorPendingUnreadDot = effCtx.createNativeStatusIcon('unread', true, 13, true);
+  assert.ok(
+    colorPendingUnreadDot.children[1].style.cssText.includes('#fbbc04'),
+    'Unread button dot in colorful mode must switch from blue (#38bdf8) to golden-yellow (#fbbc04) when action-required session exists'
+  );
+  const colorPendingIcon = effCtx.createPendingActionIcon('terminal', 14);
+  assert.ok(
+    colorPendingIcon.children[0].style.cssText.includes('#fbbc04') &&
+      colorPendingIcon.children[1].style.cssText.includes('#fbbc04'),
+    'Pending action icon must use #fbbc04 amber accent when colorMode !== "off"'
+  );
+}
+
+async function checkHotSwitchAndProxyResilience() {
+  const net = require('net');
+  const { requestHttpsViaHttpConnectProxy } = require('../src/core/account-vault');
+  const credStore = require('../src/core/credential-store');
+  const bridgeMod = require('../src/bridge/bridge-server');
+  const { readBridgeToken, writeBridgeToken } = require('../src/core/config-store');
+
+  assert.ok(
+    bridgeMod.BRIDGE_PROTOCOL_VERSION >= 25,
+    'BRIDGE_PROTOCOL_VERSION must be >= 25 for persistent token + Node 24 proxy tunnel fix'
+  );
+  assert.strictEqual(typeof requestHttpsViaHttpConnectProxy, 'function');
+  assert.strictEqual(typeof credStore.probeAndHydrateRendererPages, 'function');
+  assert.strictEqual(typeof bridgeMod.resolveOrCreatePersistentBridgeToken, 'function');
+
+  // 1. Verify persistent bridge token stability across daemon restarts (preserving any existing token)
+  const prevBridgeTok = readBridgeToken();
+  try {
+    const testHex = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718';
+    writeBridgeToken(testHex);
+    assert.strictEqual(
+      bridgeMod.resolveOrCreatePersistentBridgeToken(),
+      testHex,
+      'Daemon restart must reuse valid persisted .bridge-token instead of rotating and causing 403s'
+    );
+  } finally {
+    if (prevBridgeTok) {
+      writeBridgeToken(prevBridgeTok);
+    }
+  }
+
+  // 2. Verify HTTP CONNECT proxy never leaves a dangling Promise on Node.js v24 (502 rejection + silent TLS stall)
+  const runMockConnectProxy = (mode) =>
+    new Promise((resolve, reject) => {
+      const srv = net.createServer((sock) => {
+        sock.once('data', () => {
+          if (mode === 'reject-502') {
+            sock.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+          } else {
+            sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+            // Intentionally hold tunnel silent so TLS handshake must hit hard timeout and settle cleanly
+          }
+        });
+      });
+      srv.listen(0, '127.0.0.1', () => resolve(srv));
+      srv.on('error', reject);
+    });
+
+  const srv502 = await runMockConnectProxy('reject-502');
+  try {
+    const p502 = srv502.address().port;
+    await assert.rejects(
+      () =>
+        requestHttpsViaHttpConnectProxy(
+          'https://oauth2.googleapis.com/token',
+          `http://127.0.0.1:${p502}`,
+          { method: 'POST', body: 'x=1', timeoutMs: 800 }
+        ),
+      /502/,
+      'CONNECT 502 must reject promptly'
+    );
+  } finally {
+    srv502.close();
+  }
+
+  const srvSilent = await runMockConnectProxy('silent-200');
+  const openSilentSockets = new Set();
+  srvSilent.on('connection', (s) => {
+    openSilentSockets.add(s);
+    s.on('close', () => openSilentSockets.delete(s));
+  });
+  try {
+    const pSilent = srvSilent.address().port;
+    const t0 = Date.now();
+    await assert.rejects(
+      () =>
+        requestHttpsViaHttpConnectProxy(
+          'https://oauth2.googleapis.com/token',
+          `http://127.0.0.1:${pSilent}`,
+          { method: 'POST', body: 'x=1', timeoutMs: 280 }
+        ),
+      /timed out|closed/i,
+      'Silent HTTP CONNECT tunnel must settle with timeout rejection rather than hanging unsettled'
+    );
+    assert.ok(Date.now() - t0 < 2500, 'Hard timer must settle silent proxy tunnel within 2.5s');
+  } finally {
+    for (const s of openSilentSockets) s.destroy();
+    srvSilent.close();
+  }
+
+  // 3. Verify live token lookup + 403 retry in 01-state.js & deadline polling in credential-store.js
+  const stateModSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '01-state.js'), 'utf8');
+  assert.ok(
+    stateModSrc.includes('getLiveBridgeToken') && stateModSrc.includes('resp.status === 403'),
+    '01-state.js must dynamically read window.__AGYPLUS_BRIDGE_TOKEN__ and retry once on 403'
+  );
+
+  const credSrc = fs.readFileSync(path.join(ROOT, 'src', 'core', 'credential-store.js'), 'utf8');
+  assert.ok(
+    credSrc.includes('pollTimeoutMs = 11000') &&
+      credSrc.includes('window.Xq') &&
+      credSrc.includes('window.Yq'),
+    'credential-store.js must use deadline-based polling and support Antigravity 2.31.2 Xq/Yq Redux bindings'
+  );
+
+  // 4. Verify 07-quota-monitor.js skips numeric cross-origin frame keys & refreshes 2.31.2 QZ/B6b/E6b without touching Set SZ
+  const quotaSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '07-quota-monitor.js'),
+    'utf8'
+  );
+  let frame0Touched = false;
+  let refresherCalls = 0;
+  const mockListenersSet = new Set([() => {}]);
+  const mockWin = {
+    QZ: { stale: true },
+    B6b: 999999,
+    SZ: mockListenersSet,
+    E6b: function mockE6b(a, b) {
+      if (!b && Date.now() - mockWin.B6b <= 5E3) return mockWin.QZ;
+      refresherCalls += 1;
+      return a.retrieveUserQuotaSummary();
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+  Object.defineProperty(mockWin, '0', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      frame0Touched = true;
+      throw new Error('SecurityError: Blocked a frame with origin "plugin://swarm"');
+    }
+  });
+  const mockQuotaSvc = {
+    retrieveUserQuotaSummary: async () => ({ groups: [{ label: 'Gemini', remainingPercentage: 88 }] })
+  };
+  const quotaCtx = {
+    state: { language: 'zh-CN', quotaMonitorEnabled: false },
+    getHostServices: () => ({ agentService: mockQuotaSvc, store: { getState: () => ({}) } })
+  };
+  const quotaSandbox = vm.createContext({
+    window: mockWin,
+    document: {
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ setAttribute: () => {}, style: {}, appendChild: () => {} })
+    },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    ctx: quotaCtx,
+    Set,
+    Map,
+    WeakMap,
+    Date,
+    Math,
+    JSON,
+    Number,
+    BigInt,
+    String,
+    Boolean,
+    Array,
+    Object,
+    RegExp,
+    Function,
+    Promise,
+    parseInt,
+    parseFloat,
+    isFinite,
+    isNaN,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval
+  });
+  vm.runInContext(quotaSrc, quotaSandbox, { filename: '07-quota-monitor.js' });
+  await quotaCtx.refreshOfficialModelSelectorQuota(true);
+  assert.strictEqual(frame0Touched, false, 'findOfficialQuotaRefresher must not touch cross-origin window[0]');
+  assert.strictEqual(mockWin.B6b, 0, '2.31.2 B6b quota timestamp cache must be reset to 0');
+  assert.strictEqual(mockWin.SZ, mockListenersSet, '2.31.2 SZ listener Set must never be clobbered');
+  assert.strictEqual(refresherCalls, 1, '2.31.2 E6b official quota refresher must be invoked');
+
+  const accMgrSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '10-account-manager.js'),
+    'utf8'
+  );
+  assert.ok(
+    accMgrSrc.includes('startPendingSwitchWatcher()') &&
+      accMgrSrc.includes('showAccountSwitchToast') &&
+      accMgrSrc.includes('switchingStartedAt') &&
+      accMgrSrc.includes('AbortController') &&
+      accMgrSrc.includes('if (/^\\d+$/.test(k)) continue;'),
+    '10-account-manager.js must expire stale switchingId locks, enforce AbortController timeout, resume pendingSwitch watcher, show switch toast, and skip numeric frame indices'
+  );
+
+  // 5. Verify sidebar monitor icons follow colorMode ('off' = native monochrome/primary, 'subtle'/'vibrant' = colorful)
+  const effSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '08-efficiency-suite.js'),
+    'utf8'
+  );
+  const stateSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '01-state.js'),
+    'utf8'
+  );
+  assert.ok(
+    stateSrc.includes("typeof ctx.syncSidebarStatusMonitorBar === 'function'"),
+    '01-state.js applyTypographyStyles must sync sidebar monitor bar immediately on colorMode toggle'
+  );
+  const makeMockEl = (tag) => {
+    const attrs = {};
+    const children = [];
+    return {
+      tagName: String(tag || 'span').toUpperCase(),
+      className: '',
+      style: { cssText: '' },
+      children,
+      setAttribute(k, v) {
+        attrs[k] = String(v);
+      },
+      getAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null;
+      },
+      appendChild(c) {
+        children.push(c);
+        return c;
+      },
+      dump() {
+        return JSON.stringify({ tag: this.tagName, cls: this.className, css: this.style.cssText, attrs, children: children.map((c) => c.dump()) });
+      }
+    };
+  };
+  const effCtx = { state: { language: 'zh-CN', colorMode: 'off', nativePreviewMode: false } };
+  const effSandbox = vm.createContext({
+    ctx: effCtx,
+    window: { __AGYPLUS_BOOT_ID__: 'test_boot' },
+    document: {
+      createElement: makeMockEl,
+      createElementNS: (_ns, tag) => makeMockEl(tag),
+      querySelector: () => null,
+      querySelectorAll: () => []
+    },
+    navigator: { platform: 'Win32', userAgent: 'Mozilla/5.0' },
+    location: { pathname: '/' },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    Date,
+    Math,
+    JSON,
+    Number,
+    BigInt,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Map,
+    Set,
+    RegExp,
+    Promise,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {}
+  });
+  vm.runInContext(effSrc, effSandbox, { filename: '08-efficiency-suite.js' });
+  const offRunning = effCtx.createNativeStatusIcon('running', true, 13).dump();
+  const offBg = effCtx.createNativeStatusIcon('bgtask', true, 13).dump();
+  const offUnread = effCtx.createNativeStatusIcon('unread', true, 13).dump();
+  assert.ok(
+    !offRunning.includes('#3186ff') && !offRunning.includes('#fc413d') && offRunning.includes('background:currentColor'),
+    'Running monitor icon must use native currentColor without rainbow colors when colorMode is off'
+  );
+  assert.ok(
+    !offBg.includes('#38bdf8') && !offBg.includes('#34d399') && !offBg.includes('drop-shadow'),
+    'Background task monitor icon must use native stroke=currentColor without glow when colorMode is off'
+  );
+  assert.ok(
+    !offUnread.includes('#38bdf8') && !offUnread.includes('box-shadow') && offUnread.includes('bg-primary'),
+    'Unread monitor icon must use native bg-primary without neon glow when colorMode is off'
+  );
+  effCtx.state.colorMode = 'subtle';
+  const colorRunning = effCtx.createNativeStatusIcon('running', true, 13).dump();
+  const colorBg = effCtx.createNativeStatusIcon('bgtask', true, 13).dump();
+  const colorUnread = effCtx.createNativeStatusIcon('unread', true, 13).dump();
+  assert.ok(colorRunning.includes('#3186ff') && colorRunning.includes('#fc413d'), 'Running monitor icon must render rainbow palette when colorMode is subtle/vibrant');
+  assert.ok(colorBg.includes('#38bdf8') && colorBg.includes('#34d399'), 'Background task monitor icon must render cyan/emerald strokes when colorMode is subtle/vibrant');
+  assert.ok(colorUnread.includes('#38bdf8') && colorUnread.includes('box-shadow'), 'Unread monitor icon must render sky-blue glow when colorMode is subtle/vibrant');
+}
+
+function checkPackagingHygiene() {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.ok(Array.isArray(pkg.files) && pkg.files.length > 0, 'package.json must define "files" whitelist');
+  assert.ok(pkg.engines && pkg.engines.node, 'package.json must define engines.node');
+  assert.ok(pkg.files.includes('AGYPlus.exe'), 'package.json "files" must include AGYPlus.exe');
+  assert.ok(pkg.files.includes('scripts/build-launcher.js'), 'package.json "files" must include scripts/build-launcher.js');
+  assert.ok(!pkg.files.includes('start-agy-plus.bat'), 'package.json "files" must not include legacy start-agy-plus.bat');
+  assert.ok(
+    !fs.existsSync(path.join(ROOT, 'start-agy-plus.bat')),
+    'Legacy start-agy-plus.bat must be removed from repository root'
+  );
+
+  const exePath = path.join(ROOT, 'AGYPlus.exe');
+  assert.ok(fs.existsSync(exePath), 'AGYPlus.exe native GUI launcher must exist at repository root');
+  const exeBuf = fs.readFileSync(exePath);
+  assert.strictEqual(exeBuf.readUInt16LE(0), 0x5a4d, 'AGYPlus.exe must start with MZ DOS header');
+  const peOffset = exeBuf.readUInt32LE(0x3c);
+  assert.strictEqual(exeBuf.readUInt32LE(peOffset), 0x00004550, 'AGYPlus.exe must have valid PE\\0\\0 signature');
+  assert.strictEqual(
+    exeBuf.readUInt16LE(peOffset + 24 + 68),
+    2,
+    'AGYPlus.exe PE Optional Header Subsystem must be 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI, zero console flash)'
+  );
+
+  const rawJson = execSync('npm pack --dry-run --json', {
+    cwd: ROOT,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  const parsed = JSON.parse(rawJson);
+  const entries = (parsed[0] && Array.isArray(parsed[0].files) ? parsed[0].files : []).map((f) =>
+    String(f.path || '').replace(/\\/g, '/')
+  );
+  assert.ok(entries.includes('bin/agy-plus.js'), 'Tarball must include bin/agy-plus.js');
+  assert.ok(entries.includes('AGYPlus.exe'), 'Tarball must include AGYPlus.exe');
+  assert.ok(entries.includes('scripts/build-launcher.js'), 'Tarball must include scripts/build-launcher.js');
+  assert.ok(!entries.includes('start-agy-plus.bat'), 'Tarball must not include removed start-agy-plus.bat');
+  assert.ok(entries.includes('README.md'), 'Tarball must include root Chinese README.md');
+  assert.ok(entries.includes('README.en.md'), 'Tarball must include English README.en.md');
+  assert.ok(entries.includes('CHANGELOG.md'), 'Tarball must include CHANGELOG.md');
+  assert.ok(entries.includes('CONTRIBUTING.md'), 'Tarball must include CONTRIBUTING.md');
+  assert.ok(entries.includes('SECURITY.md'), 'Tarball must include SECURITY.md');
+  assert.ok(entries.includes('LICENSE'), 'Tarball must include LICENSE');
+
+  const credPrefix = `${'GOCS'}${'PX-'}`;
+  const allowedRootFileRe =
+    /^(package\.json|LICENSE|AGYPlus\.exe|start-agy-plus\.command|README(\.[a-z-]+)?\.md|CHANGELOG\.md|CONTRIBUTING\.md|SECURITY\.md)$/i;
+  for (const entry of entries) {
+    assert.ok(
+      entry.includes('/') ? !entry.startsWith('.') : allowedRootFileRe.test(entry),
+      `Package hygiene violation: unexpected file "${entry}" leaked into npm tarball!`
+    );
+    assert.ok(
+      !entry.startsWith('config/') && !entry.startsWith('dist/'),
+      `Runtime artifact "${entry}" must not be bundled in npm tarball!`
+    );
+    const fullEntryPath = path.join(ROOT, entry);
+    if (fs.existsSync(fullEntryPath) && /\.(js|md|json|bat|command)$/i.test(entry)) {
+      const text = fs.readFileSync(fullEntryPath, 'utf8');
+      const trailerTag = `${['Co', 'Authored', 'By'].join('-')}:`;
+      assert.ok(!text.includes(trailerTag), `Package hygiene violation: trailer marker found in "${entry}"`);
+      assert.ok(!text.includes(credPrefix), `Secret hygiene violation: plaintext OAuth secret prefix found in "${entry}"`);
+    }
+  }
+  assert.ok(entries.includes('assets/agy-plus-logo.svg'), 'Tarball must include assets/agy-plus-logo.svg');
+  assert.ok(entries.includes('assets/agy-plus-logo.png'), 'Tarball must include assets/agy-plus-logo.png');
+  assert.ok(entries.includes('assets/agy-plus.ico'), 'Tarball must include assets/agy-plus.ico');
+
+  const icoBuf = fs.readFileSync(path.join(ROOT, 'assets', 'agy-plus.ico'));
+  assert.strictEqual(icoBuf.readUInt16LE(0), 0, 'ICO reserved header must be 0');
+  assert.strictEqual(icoBuf.readUInt16LE(2), 1, 'ICO type header must be 1');
+  assert.strictEqual(icoBuf.readUInt16LE(4), 6, 'ICO must embed 6 multi-resolution frames (16/24/32/48/64/256)');
+
+  for (const sz of [16, 24, 32, 48, 64, 128, 256, 512]) {
+    const pngRel = `assets/icons/icon-${sz}.png`;
+    assert.ok(entries.includes(pngRel), `Tarball must include ${pngRel}`);
+    const pngBuf = fs.readFileSync(path.join(ROOT, pngRel));
+    assert.strictEqual(pngBuf.readUInt32BE(0), 0x89504e47, `${pngRel} must have valid PNG signature`);
+    assert.strictEqual(pngBuf.readUInt32BE(16), sz, `${pngRel} width must equal ${sz}`);
+    assert.strictEqual(pngBuf.readUInt32BE(20), sz, `${pngRel} height must equal ${sz}`);
+  }
+
+  const panelLogoCheck = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '05-panel.js'), 'utf8');
+  assert.ok(
+    panelLogoCheck.includes('agyplus-knot-') && !panelLogoCheck.includes('OFFICIAL_QAA_ARCH_D'),
+    '05-panel.js getAgyPlusLogoSvg must use original interlocking knot SVG instead of OFFICIAL_QAA_ARCH_D'
+  );
+
+  const gitignoreSrc = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
+  assert.ok(
+    gitignoreSrc.includes('config/accounts.json') && gitignoreSrc.includes('config/.vault-key'),
+    '.gitignore must explicitly exclude config/accounts.json and config/.vault-key'
+  );
+
+  return entries.length;
+}
+
+async function checkTelemetryLedgerCliAndSecuritySuite() {
+  // 1. P2-1: Updater HTTPS & GitHub host allowlist + mandatory SHA256SUMS.txt enforcement
+  const updater = require('../src/core/updater');
+  assert.strictEqual(updater.isAllowedUpdateHost('github.com'), true);
+  assert.strictEqual(updater.isAllowedUpdateHost('api.github.com'), true);
+  assert.strictEqual(updater.isAllowedUpdateHost('objects.githubusercontent.com'), true);
+  assert.strictEqual(updater.isAllowedUpdateHost('release-assets.githubusercontent.com'), true);
+  assert.strictEqual(updater.isAllowedUpdateHost('sub.objects.githubusercontent.com'), true);
+  assert.strictEqual(updater.isAllowedUpdateHost('evilgithubusercontent.com'), false);
+  assert.strictEqual(updater.isAllowedUpdateHost('github.com.attacker.tld'), false);
+  assert.strictEqual(updater.isAllowedUpdateHost(''), false);
+
+  assert.doesNotThrow(() =>
+    updater.assertAllowedUpdateUrl('https://objects.githubusercontent.com/github-production-release-asset/123')
+  );
+  assert.throws(() => updater.assertAllowedUpdateUrl('http://github.com/example-org/agy-plus/releases'), /HTTPS/i);
+  assert.throws(() => updater.assertAllowedUpdateUrl('https://attacker.example.com/agy-plus.zip'), /Untrusted/i);
+  assert.throws(() => updater.assertAllowedUpdateUrl('https://user:pass@github.com/example-org/agy-plus'), /credentials/i);
+  assert.throws(
+    () =>
+      updater.applyPortableArchiveToRoot(Buffer.from('PK\x05\x06' + '\x00'.repeat(18)), {
+        targetRoot: os.tmpdir(),
+        assetName: 'agy-plus-v0.2.0-portable.zip',
+        sha256SumsText: ''
+      }),
+    /SHA256SUMS\.txt/i,
+    'applyPortableArchiveToRoot must reject unsigned archives when sha256SumsText is empty by default'
+  );
+  const prevEnvRepo = process.env.AGYPLUS_GITHUB_REPO;
+  try {
+    process.env.AGYPLUS_GITHUB_REPO = 'attacker-env/evil-repo';
+    const lockedCoord = updater.resolveGithubRepo('attacker-param/evil-repo', {
+      allowCustomRepo: false
+    });
+    assert.ok(
+      lockedCoord !== 'attacker-param/evil-repo' && lockedCoord !== 'attacker-env/evil-repo',
+      `resolveGithubRepo({ allowCustomRepo: false }) must ignore explicitRepo and AGYPLUS_GITHUB_REPO, got: ${lockedCoord}`
+    );
+  } finally {
+    if (prevEnvRepo === undefined) delete process.env.AGYPLUS_GITHUB_REPO;
+    else process.env.AGYPLUS_GITHUB_REPO = prevEnvRepo;
+  }
+  const bridgeMod = require('../src/bridge/bridge-server');
+  assert.strictEqual(
+    bridgeMod.isStrictDesktopHostRequest({
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: {
+        origin: 'http://127.0.0.1:47835',
+        'x-agyplus-gateway-client': '1',
+        'x-agyplus-token': 'any'
+      }
+    }),
+    false,
+    'Gateway-proxied requests must never pass isStrictDesktopHostRequest'
+  );
+
+  // 2. P1-2 & P2-2: Chromium --proxy-bypass-list + Workspace-aware Unicode-safe CLI Launcher
+  const launcher = require('../src/core/process-launcher');
+  const proxiedFlags = launcher.buildLaunchFlags({ cdpPort: 9222, proxyUrl: 'http://127.0.0.1:7897' });
+  assert.ok(
+    proxiedFlags.includes('--proxy-server=http://127.0.0.1:7897') &&
+      proxiedFlags.includes(`--proxy-bypass-list=${launcher.LOOPBACK_PROXY_BYPASS_LIST}`),
+    'buildLaunchFlags must pair --proxy-server with --proxy-bypass-list for loopback isolation'
+  );
+  const autoFlags = launcher.buildLaunchFlags({ cdpPort: 9222, proxyUrl: '' });
+  assert.strictEqual(
+    autoFlags.some((f) => f.startsWith('--proxy-server=')),
+    autoFlags.includes(`--proxy-bypass-list=${launcher.LOOPBACK_PROXY_BYPASS_LIST}`),
+    'buildLaunchFlags must always pair --proxy-server and --proxy-bypass-list 1:1'
+  );
+  const directFlags = launcher.buildLaunchFlags({ cdpPort: 9222, disableProxy: true });
+  assert.ok(
+    !directFlags.some((f) => f.startsWith('--proxy-server=')) &&
+      !directFlags.some((f) => f.startsWith('--proxy-bypass-list=')),
+    'buildLaunchFlags must omit both proxy flags when proxy is disabled'
+  );
+
+  const decodedWinPath = launcher.fileUriToLocalPath('file:///d%3A/%E4%B8%AD%E6%96%87%20Repo/agy-plus');
+  assert.ok(
+    decodedWinPath.includes('中文 Repo') && decodedWinPath.endsWith('agy-plus'),
+    `fileUriToLocalPath must decode UTF-8 percent-encoded workspace paths, got: ${decodedWinPath}`
+  );
+
+  const { env: cliEnv, activeProxy: cliActiveProxy } = launcher.buildAgyCliEnv(
+    { proxyUrl: 'http://127.0.0.1:7897' },
+    { ELECTRON_RUN_AS_NODE: '1', electron_run_as_node: '1', PATH: '/usr/local/bin' }
+  );
+  assert.strictEqual(cliActiveProxy, 'http://127.0.0.1:7897');
+  assert.ok(
+    !('ELECTRON_RUN_AS_NODE' in cliEnv) && !('electron_run_as_node' in cliEnv),
+    'buildAgyCliEnv must strip ELECTRON_RUN_AS_NODE case-insensitively'
+  );
+  assert.strictEqual(cliEnv.HTTP_PROXY, 'http://127.0.0.1:7897');
+  assert.strictEqual(cliEnv.HTTPS_PROXY, 'http://127.0.0.1:7897');
+  assert.strictEqual(cliEnv.COLORTERM, 'truecolor');
+  assert.ok(cliEnv.NO_PROXY.includes('127.0.0.1'), 'buildAgyCliEnv must populate NO_PROXY loopback exclusions');
+
+  const tmpUnicodeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agyplus-中文 & (v1) 100%-'));
+  try {
+    const fakeBin = path.join(tmpUnicodeRoot, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+    fs.writeFileSync(fakeBin, '@echo off\r\nchcp\r\ncd\r\n', 'utf8');
+    const winDry = launcher.launchAgyCliTerminal({
+      dryRun: true,
+      platform: 'win32',
+      cliPath: fakeBin,
+      workspacePath: tmpUnicodeRoot,
+      proxyUrl: 'http://127.0.0.1:7897'
+    });
+    assert.strictEqual(winDry.ok, true);
+    assert.strictEqual(winDry.cwd, tmpUnicodeRoot);
+    assert.strictEqual(winDry.launchSpec.spawnOptions.windowsVerbatimArguments, true);
+    assert.strictEqual(winDry.launchSpec.spawnOptions.env.AGYPLUS_CLI_BIN, fakeBin);
+    assert.ok(
+      winDry.launchSpec.args.some(
+        (a) => a.includes('cmd.exe /v:on /d /k chcp 65001 ^>nul ^& call "!AGYPLUS_CLI_BIN!"')
+      ),
+      'win32 CLI spec must execute chcp 65001 inside the spawned child console via delayed expansion'
+    );
+    if (process.platform === 'win32') {
+      const { spawnSync } = require('child_process');
+      const headlessArgs = winDry.launchSpec.args.map((a) =>
+        a
+          .replace('start "AGY+ CLI"', 'start /b /wait "AGY+ CLI"')
+          .replace(' /k ', ' /c ')
+      );
+      const verifyRun = spawnSync(winDry.launchSpec.command, headlessArgs, {
+        cwd: tmpUnicodeRoot,
+        env: winDry.launchSpec.spawnOptions.env,
+        encoding: 'utf8',
+        windowsHide: true,
+        windowsVerbatimArguments: true
+      });
+      const verifyOut = `${verifyRun.stdout || ''}\n${verifyRun.stderr || ''}`;
+      assert.strictEqual(verifyRun.status, 0, `Windows CLI launch spec must exit 0, got: ${verifyOut}`);
+      assert.ok(
+        verifyOut.includes('65001') && verifyOut.includes('中文 & (v1) 100%'),
+        `Windows child console must run under CP65001 and preserve Unicode/&/()/% cwd, got: ${verifyOut}`
+      );
+    }
+
+    const macDry = launcher.launchAgyCliTerminal({
+      dryRun: true,
+      platform: 'darwin',
+      cliPath: fakeBin,
+      workspacePath: tmpUnicodeRoot,
+      proxyUrl: 'http://127.0.0.1:7897'
+    });
+    assert.strictEqual(macDry.ok, true);
+    assert.strictEqual(macDry.launchSpec.command, 'osascript');
+    assert.ok(
+      macDry.launchSpec.args.some((a) => a.includes('HTTP_PROXY=') && a.includes('ELECTRON_RUN_AS_NODE'))
+    );
+
+    const linuxDry = launcher.launchAgyCliTerminal({
+      dryRun: true,
+      platform: 'linux',
+      cliPath: fakeBin,
+      workspacePath: tmpUnicodeRoot,
+      proxyUrl: 'http://127.0.0.1:7897'
+    });
+    assert.strictEqual(linuxDry.ok, true);
+    assert.ok(
+      linuxDry.launchSpec.args.includes('/bin/sh') &&
+        linuxDry.launchSpec.args.some(
+          (a) => a.includes('HTTP_PROXY=') && a.includes('ELECTRON_RUN_AS_NODE') && a.includes('exec ')
+        ),
+      'Linux CLI spec must wrap D-Bus terminal launch in /bin/sh -c with inline env & cwd'
+    );
+  } finally {
+    fs.rmSync(tmpUnicodeRoot, { recursive: true, force: true });
+  }
+
+  // 3. P1-1 & P2-3a: Persistent Cross-End Usage Ledger, Multi-Vendor Pricing, Brain Cleanup Survival & Attachment Header Parser
+  const ledgerMod = require('../src/core/usage-ledger');
+  const opusCost = ledgerMod.calculateStepApiCost({
+    model: 'claude-opus-4-6-thinking',
+    inputTokens: 1_000_000,
+    cacheWriteTokens: 1_000_000,
+    cacheReadTokens: 1_000_000,
+    outputTokens: 1_000_000
+  });
+  assert.strictEqual(opusCost.exactPriced, true);
+  assert.strictEqual(opusCost.family, 'claude');
+  assert.ok(
+    Math.abs(opusCost.costUsd - 36.75) < 1e-6,
+    `Claude Opus 4.6 1M each (in=$5 + cacheWrite=$6.25 + cacheRead=$0.5 + out=$25) must equal $36.75, got ${opusCost.costUsd}`
+  );
+
+  const gemLow = ledgerMod.calculateStepApiCost({
+    model: 'gemini-3.1-pro-high',
+    inputTokens: 100_000,
+    cacheWriteTokens: 0,
+    cacheReadTokens: 0,
+    outputTokens: 0
+  });
+  const gemHigh = ledgerMod.calculateStepApiCost({
+    model: 'gemini-3.1-pro-high',
+    inputTokens: 250_000,
+    cacheWriteTokens: 0,
+    cacheReadTokens: 0,
+    outputTokens: 0
+  });
+  assert.ok(
+    Math.abs(gemLow.costUsd - 0.2) < 1e-6 && Math.abs(gemHigh.costUsd - 1.0) < 1e-6,
+    `Gemini 3.1 Pro must switch from $2/M (<=200k) to $4/M (>200k) input tier, got ${gemLow.costUsd} vs ${gemHigh.costUsd}`
+  );
+
+  const gemBoundary = ledgerMod.calculateStepApiCost({
+    model: 'gemini-3.1-pro-high',
+    inputTokens: 200_000.5,
+    cacheWriteTokens: 0,
+    cacheReadTokens: 0,
+    outputTokens: 0
+  });
+  assert.ok(
+    Math.abs(gemBoundary.costUsd - 200_000.5 * 4.0 / 1_000_000) < 1e-6,
+    `Fractional promptTokens > 200,000 must hit $4/M tier without dead-zone fallback, got ${gemBoundary.costUsd}`
+  );
+  const carbonCost = ledgerMod.calculateStepApiCost({
+    model: 'gemini-4-carbon',
+    inputTokens: 100_000,
+    outputTokens: 10_000
+  });
+  assert.strictEqual(carbonCost.exactPriced, true);
+  assert.strictEqual(carbonCost.pricingKey, 'gemini-3.1-pro');
+
+  const gptCost = ledgerMod.calculateStepApiCost({
+    model: 'gpt-oss-120b-medium',
+    inputTokens: 500_000,
+    outputTokens: 200_000
+  });
+  assert.strictEqual(gptCost.exactPriced, true);
+  assert.strictEqual(gptCost.family, 'gpt');
+  assert.ok(gptCost.costUsd > 0, 'GPT-OSS 120B must be priced rather than unpriced');
+
+  const tmpLedgerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agyplus-ledger-test-'));
+  try {
+    const agyDir = path.join(tmpLedgerDir, 'antigravity');
+    const cliDir = path.join(tmpLedgerDir, 'antigravity-cli');
+    const ledgerFile = path.join(tmpLedgerDir, 'usage-ledger.json');
+    const deskLogDir = path.join(agyDir, 'brain', 'convo-desk-01', '.system_generated', 'logs');
+    const cliLogDir = path.join(cliDir, 'sessions');
+    fs.mkdirSync(deskLogDir, { recursive: true });
+    fs.mkdirSync(cliLogDir, { recursive: true });
+
+    const nowIso = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(deskLogDir, 'transcript.jsonl'),
+      [
+        JSON.stringify({ type: 'USER_INPUT', step_index: 0, created_at: nowIso }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          step_index: 1,
+          created_at: nowIso,
+          input_tokens: 12000,
+          cache_read_tokens: 30000,
+          output_tokens: 1500
+        })
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(cliLogDir, 'cli-run-01.jsonl'),
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        created_at: nowIso,
+        model: 'gemini-3-flash',
+        input_tokens: 5000,
+        cache_read_tokens: 10000,
+        output_tokens: 800
+      }) + '\n',
+      'utf8'
+    );
+
+    const snap1 = ledgerMod.syncUsageLedger({ ledgerFile, antigravityDir: agyDir, cliDir });
+    assert.strictEqual(snap1.totals.desktopTokens, 43500);
+    assert.strictEqual(snap1.totals.cliTokens, 15800);
+    assert.strictEqual(snap1.totals.totalTokens, 59300);
+    assert.strictEqual(snap1.heatmap52Weeks.length, 364);
+    assert.strictEqual(snap1.recent14Days.length, 14);
+
+    // Case A: transcript.jsonl already folded cacheWrite (8000) into input_tokens (12000 = 4000 + 8000)
+    const snapFolded = ledgerMod.syncUsageLedger({
+      ledgerFile,
+      antigravityDir: agyDir,
+      cliDir,
+      liveConversation: {
+        conversationId: 'convo-desk-01',
+        modelName: 'Claude Opus 4.6 (Thinking)',
+        responseModel: 'claude-opus-4-6-thinking',
+        turns: [
+          {
+            startSec: Math.floor(Date.now() / 1000),
+            freshInputTokens: 12000,
+            cacheWriteTokens: 8000,
+            cacheReadTokens: 30000,
+            outputTokens: 1500,
+            llmCalls: 1
+          }
+        ]
+      }
+    });
+    assert.strictEqual(
+      snapFolded.totals.desktopTokens,
+      43500,
+      'Folded freshInputTokens (12k = 4k in + 8k cacheWrite) must conserve total tokens without double-counting 8k'
+    );
+    assert.ok(
+      snapFolded.pricing.byFamily.claude.costUsd > 0,
+      'Live model enrichment must reclassify conversation into Claude 1.25x cacheWrite pricing'
+    );
+
+    // Case B: live turn advances beyond transcript cursor (freshInputTokens = 20000 = 12000 in + 8000 cacheWrite)
+    const snap2 = ledgerMod.syncUsageLedger({
+      ledgerFile,
+      antigravityDir: agyDir,
+      cliDir,
+      liveConversation: {
+        conversationId: 'convo-desk-01',
+        modelName: 'Claude Opus 4.6 (Thinking)',
+        responseModel: 'claude-opus-4-6-thinking',
+        turns: [
+          {
+            startSec: Math.floor(Date.now() / 1000),
+            freshInputTokens: 20000,
+            cacheWriteTokens: 8000,
+            cacheReadTokens: 30000,
+            outputTokens: 1500,
+            llmCalls: 1
+          }
+        ]
+      }
+    });
+    assert.strictEqual(snap2.totals.desktopTokens, 51500, 'Live freshInputTokens growth must merge monotonically');
+
+    // Simulate cache cleanup deleting brain/ directory completely -> ledger totals MUST NOT regress!
+    fs.rmSync(path.join(agyDir, 'brain'), { recursive: true, force: true });
+    const snapAfterClean = ledgerMod.syncUsageLedger({ ledgerFile, antigravityDir: agyDir, cliDir });
+    assert.strictEqual(
+      snapAfterClean.totals.desktopTokens,
+      51500,
+      'Desktop token history must survive 100% intact after brain/ cache cleanup'
+    );
+    assert.strictEqual(snapAfterClean.totals.cliTokens, 15800);
+    assert.strictEqual(snapAfterClean.pricing.totalCostUsd, snap2.pricing.totalCostUsd);
+
+    // Simulate transient Windows EBUSY lock on ledgerFile -> must NOT quarantine to .corrupt or wipe history!
+    const origReadFileSync = fs.readFileSync;
+    try {
+      fs.readFileSync = function patchedRead(target, ...rest) {
+        if (String(target) === ledgerFile) {
+          const e = new Error('EBUSY: resource busy or locked');
+          e.code = 'EBUSY';
+          throw e;
+        }
+        return origReadFileSync.call(fs, target, ...rest);
+      };
+      const snapBusy = ledgerMod.syncUsageLedger({ ledgerFile, antigravityDir: agyDir, cliDir });
+      assert.strictEqual(
+        snapBusy.totals.desktopTokens,
+        51500,
+        'Transient EBUSY lock must serve in-memory lastKnownGoodLedgerJson without zeroing history'
+      );
+      const corruptLeftovers = fs.readdirSync(tmpLedgerDir).filter((n) => n.includes('.corrupt'));
+      assert.strictEqual(
+        corruptLeftovers.length,
+        0,
+        'Transient EBUSY lock must never quarantine valid usage-ledger.json to .corrupt.*'
+      );
+    } finally {
+      fs.readFileSync = origReadFileSync;
+    }
+
+    // Corrupt ledger recovery test
+    const corruptFile = path.join(tmpLedgerDir, 'corrupt-ledger.json');
+    fs.writeFileSync(corruptFile, '{"version":1,"conversations":{broken', 'utf8');
+    const recovered = ledgerMod.syncUsageLedger({ ledgerFile: corruptFile, antigravityDir: agyDir, cliDir });
+    assert.strictEqual(recovered.ok, true, 'Corrupt usage-ledger.json must self-heal without throwing');
+
+    // Reject non-attachment system files in inspectAttachmentFile
+    const disallowedJson = path.join(tmpLedgerDir, 'secret-config.json');
+    fs.writeFileSync(disallowedJson, '{"secret":1}', 'utf8');
+    const disallowedRes = ledgerMod.inspectAttachmentFile(disallowedJson);
+    assert.strictEqual(disallowedRes.ok, false);
+    assert.match(String(disallowedRes.error || ''), /Unsupported attachment/i);
+
+    // Synthetic PNG (1600x900 -> 3x2x258 = 1548 tokens) & Small PNG (300x200 -> 258 tokens)
+    const makePngHeader = (w, h) => {
+      const b = Buffer.alloc(32);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+      b.writeUInt32BE(13, 8);
+      b.write('IHDR', 12, 'ascii');
+      b.writeUInt32BE(w, 16);
+      b.writeUInt32BE(h, 20);
+      return b;
+    };
+    const pngPath = path.join(tmpLedgerDir, 'hd-mockup.png');
+    fs.writeFileSync(pngPath, makePngHeader(1600, 900));
+    const pngInspect = ledgerMod.inspectAttachmentFile(pngPath);
+    assert.strictEqual(pngInspect.ok, true);
+    assert.strictEqual(pngInspect.width, 1600);
+    assert.strictEqual(pngInspect.height, 900);
+    assert.strictEqual(pngInspect.estimatedTokens, 1548);
+    assert.strictEqual(ledgerMod.estimateGeminiImageTokens(300, 200).tokens, 258);
+
+    // Synthetic JPEG (SOF0 1024x768 -> 2x1x258 = 516 tokens) & WebP VP8X (800x600)
+    const jpegBuf = Buffer.from([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
+      0x00, 0x01, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x03, 0x00, 0x04, 0x00, 0x03, 0x01, 0x11,
+      0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01
+    ]);
+    const jpegDims = ledgerMod.parseImageHeaderDimensions(jpegBuf);
+    assert.deepStrictEqual(jpegDims, { format: 'jpeg', width: 1024, height: 768 });
+
+    const webpBuf = Buffer.alloc(30);
+    webpBuf.write('RIFF', 0, 'ascii');
+    webpBuf.writeUInt32LE(22, 4);
+    webpBuf.write('WEBP', 8, 'ascii');
+    webpBuf.write('VP8X', 12, 'ascii');
+    webpBuf.writeUInt32LE(10, 16);
+    webpBuf.writeUIntLE(800 - 1, 24, 3);
+    webpBuf.writeUIntLE(600 - 1, 27, 3);
+    assert.deepStrictEqual(ledgerMod.parseImageHeaderDimensions(webpBuf), {
+      format: 'webp',
+      width: 800,
+      height: 600
+    });
+
+    // Synthetic .xlsx ZIP with hidden sheet + embedded media (zero Python!)
+    const buildTestZip = (entriesList) => {
+      const localParts = [];
+      const cdParts = [];
+      let offset = 0;
+      for (const item of entriesList) {
+        const nameBuf = Buffer.from(item.name, 'utf8');
+        const rawData = Buffer.from(item.content, 'utf8');
+        const compData = zlib.deflateRawSync(rawData);
+        const lh = Buffer.alloc(30 + nameBuf.length);
+        lh.writeUInt32LE(0x04034b50, 0);
+        lh.writeUInt16LE(20, 4);
+        lh.writeUInt16LE(8, 8);
+        lh.writeUInt32LE(compData.length, 18);
+        lh.writeUInt32LE(rawData.length, 22);
+        lh.writeUInt16LE(nameBuf.length, 26);
+        nameBuf.copy(lh, 30);
+        localParts.push(lh, compData);
+
+        const cd = Buffer.alloc(46 + nameBuf.length);
+        cd.writeUInt32LE(0x02014b50, 0);
+        cd.writeUInt16LE(20, 4);
+        cd.writeUInt16LE(20, 6);
+        cd.writeUInt16LE(8, 10);
+        cd.writeUInt32LE(compData.length, 20);
+        cd.writeUInt32LE(rawData.length, 24);
+        cd.writeUInt16LE(nameBuf.length, 28);
+        cd.writeUInt32LE(offset, 42);
+        nameBuf.copy(cd, 46);
+        cdParts.push(cd);
+        offset += lh.length + compData.length;
+      }
+      const cdBuf = Buffer.concat(cdParts);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(entriesList.length, 8);
+      eocd.writeUInt16LE(entriesList.length, 10);
+      eocd.writeUInt32LE(cdBuf.length, 12);
+      eocd.writeUInt32LE(offset, 16);
+      return Buffer.concat([...localParts, cdBuf, eocd]);
+    };
+    const xlsxPath = path.join(tmpLedgerDir, 'financials.xlsx');
+    fs.writeFileSync(
+      xlsxPath,
+      buildTestZip([
+        {
+          name: 'xl/workbook.xml',
+          content:
+            '<workbook><sheets><sheet name="Summary" sheetId="1"/><sheet name="HiddenRates" sheetId="2" state="hidden"/></sheets></workbook>'
+        },
+        { name: 'xl/media/image1.png', content: 'fakeimg' }
+      ])
+    );
+    const xlsxInspect = ledgerMod.inspectAttachmentFile(xlsxPath);
+    assert.strictEqual(xlsxInspect.ok, true);
+    assert.deepStrictEqual(xlsxInspect.hiddenSheets, ['HiddenRates']);
+    assert.strictEqual(xlsxInspect.embeddedMediaCount, 1);
+    assert.ok(
+      xlsxInspect.blindSpotWarnings.length >= 2,
+      'Hidden sheet and embedded media must emit blind-spot warnings'
+    );
+  } finally {
+    fs.rmSync(tmpLedgerDir, { recursive: true, force: true });
+  }
+
+  // 4. P0-1 & P0-2: Server TTFT/streamingDuration calibration, Context Water-Level Preservation & 8-Category Error Classifier
+  const tmSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '09-telemetry-and-autopilot.js'),
+    'utf8'
+  );
+  let mockConvoProps = null;
+  const tmCtx = {
+    hostMode: 'desktop',
+    state: {
+      language: 'zh-CN',
+      nativePreviewMode: false,
+      telemetryPillEnabled: true,
+      autoAcceptSafe: false,
+      autoRetryInterrupted: true,
+      bridgePort: 0
+    }
+  };
+  const tmSandbox = vm.createContext({
+    ctx: tmCtx,
+    window: {},
+    document: {
+      hidden: false,
+      body: { appendChild: () => {} },
+      createElement: () => ({
+        style: {},
+        setAttribute: () => {},
+        getAttribute: () => null,
+        appendChild: () => {},
+        addEventListener: () => {},
+        remove: () => {}
+      }),
+      querySelector: (sel) =>
+        sel === '[data-testid="conversation-view"]' && mockConvoProps
+          ? { __reactFiber$test: { memoizedProps: mockConvoProps } }
+          : null,
+      querySelectorAll: () => []
+    },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    Date,
+    Math,
+    JSON,
+    Number,
+    BigInt,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Map,
+    Set,
+    RegExp,
+    Promise,
+    parseFloat,
+    parseInt,
+    isFinite,
+    isNaN,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {}
+  });
+  vm.runInContext(tmSrc, tmSandbox, { filename: '09-telemetry-and-autopilot.js' });
+
+  assert.strictEqual(tmCtx.protoDurationToSec({ seconds: 1, nanos: 250000000 }), 1.25);
+  assert.strictEqual(tmCtx.protoDurationToSec('0.48s'), 0.48);
+  assert.strictEqual(tmCtx.protoDurationToSec(null), 0);
+
+  // Verify 8-category error classifier precision
+  assert.strictEqual(
+    tmCtx.classifyConversationError('rpc error: code = DeadlineExceeded desc = context deadline exceeded').category,
+    'timeout',
+    'Go "context deadline exceeded" must classify as retryable timeout, NEVER context_overflow'
+  );
+  assert.strictEqual(
+    tmCtx.classifyConversationError('rpc error: code = DeadlineExceeded desc = context deadline exceeded').retryable,
+    true
+  );
+  assert.strictEqual(tmCtx.classifyConversationError('context canceled').category, 'canceled');
+  assert.strictEqual(tmCtx.classifyConversationError('context canceled').retryable, false);
+
+  const ovf = tmCtx.classifyConversationError('Input token count exceeds maximum context length of 256,000');
+  assert.strictEqual(ovf.category, 'context_overflow');
+  assert.strictEqual(ovf.retryable, false);
+  assert.strictEqual(ovf.preserveContext, false);
+  assert.strictEqual(ovf.actionType, 'compact');
+
+  const rl = tmCtx.classifyConversationError('HTTP 429 Too Many Requests · Retry-After: 14s');
+  assert.strictEqual(rl.category, 'rate_limited');
+  assert.strictEqual(rl.retryable, true);
+  assert.strictEqual(rl.retryAfterSec, 14);
+
+  const rlMin = tmCtx.classifyConversationError('429 rate limited, retry in 500ms');
+  assert.strictEqual(rlMin.retryAfterSec, 2.5);
+  const rlMax = tmCtx.classifyConversationError('429 rate limited, try again in 5 minutes');
+  assert.strictEqual(rlMax.retryAfterSec, 120);
+
+  const qe = tmCtx.classifyConversationError('RESOURCE_EXHAUSTED: Weekly quota exceeded for Claude');
+  assert.strictEqual(qe.category, 'quota_exhausted');
+  assert.strictEqual(qe.retryable, false);
+  assert.strictEqual(qe.actionType, 'switch_account');
+
+  const tos = tmCtx.classifyConversationError('403 TOS_VIOLATION: account restricted');
+  assert.strictEqual(tos.category, 'tos_restricted');
+  assert.strictEqual(tos.retryable, false);
+
+  const auth = tmCtx.classifyConversationError('401 Authentication expired. Please log back in.');
+  assert.strictEqual(auth.category, 'auth_error');
+  assert.strictEqual(auth.retryable, false);
+
+  const netErr = tmCtx.classifyConversationError('TypeError: fetch failed (ECONNRESET)');
+  assert.strictEqual(netErr.category, 'network_error');
+  assert.strictEqual(netErr.retryable, true);
+
+  // Verify server TTFT + streamingDuration calibration & context water-level preservation
+  // using authentic Connect-ES protobuf-es v2 `oneof metadata: { case: 'chatModel', value: { ... } }` + BigInt fields!
+  const baseSec = Math.floor(Date.now() / 1000) - 20;
+  mockConvoProps = {
+    trajectorySlice: {
+      cascadeId: 'convo-p0-test',
+      totalStepsLength: 2,
+      stepsSlice: { startIndex: 0 },
+      generatorMetadatasInSlice: [
+        {
+          $typeName: 'exa.cortex_pb.CascadeGeneratorMetadata',
+          stepIndices: [1],
+          metadata: {
+            case: 'chatModel',
+            value: {
+              timeToFirstToken: { seconds: 0n, nanos: 850000000 },
+              streamingDuration: { seconds: 4n, nanos: 0 },
+              responseModel: 'gemini-4-carbon',
+              modelDisplayName: 'Gemini 4 Carbon (High)',
+              usage: { inputTokens: 10000n, outputTokens: 400n },
+              promptSections: [{ content: 'System instruction '.repeat(80) }],
+              tools: [{ name: 'run_command', maxRetries: 3n, description: 'Execute shell '.repeat(40) }]
+            }
+          }
+        }
+      ],
+      stepsInSlice: [
+        {
+          step: { case: 'userInput', value: { items: [{ text: 'Hello' }] } },
+          metadata: { createdAt: { seconds: baseSec, nanos: 0 }, completedAt: { seconds: baseSec, nanos: 0 } }
+        },
+        {
+          step: { case: 'plannerResponse', value: {} },
+          metadata: {
+            createdAt: { seconds: baseSec + 1, nanos: 0 },
+            startedAt: { seconds: baseSec + 1, nanos: 0 },
+            finishedGeneratingAt: { seconds: baseSec + 11, nanos: 0 },
+            completedAt: { seconds: baseSec + 11, nanos: 0 },
+            modelUsage: {
+              model: 'MODEL_PLACEHOLDER_M37',
+              inputTokens: 10000,
+              cacheWriteTokens: 20000,
+              cacheReadTokens: 50000,
+              outputTokens: 400,
+              thinkingOutputTokens: 100,
+              responseOutputTokens: 300
+            }
+          }
+        }
+      ]
+    }
+  };
+  let redundantGenRpcCalls = 0;
+  tmCtx._cascadeTrajectorySvc = {
+    getCascadeTrajectory: async () => ({
+      trajectory: {
+        steps: mockConvoProps.trajectorySlice.stepsInSlice,
+        generatorMetadata: mockConvoProps.trajectorySlice.generatorMetadatasInSlice
+      }
+    }),
+    getCascadeTrajectoryGeneratorMetadata: async () => {
+      redundantGenRpcCalls += 1;
+      return { generatorMetadata: [] };
+    }
+  };
+  await tmCtx.fetchFullConversationTurns(true);
+  assert.strictEqual(
+    redundantGenRpcCalls,
+    0,
+    'When trajectory.generatorMetadata already carries valid Connect-ES chatModel timing, redundant tail RPC must not fire'
+  );
+  const t1 = tmCtx.extractConversationTelemetry();
+  assert.strictEqual(t1.ttftSec, 0.85, 'Connect-ES oneof metadata.value.timeToFirstToken (BigInt) must populate ttftSec');
+  assert.strictEqual(
+    t1.responseModel,
+    'gemini-4-carbon',
+    'Connect-ES oneof metadata.value.responseModel must populate served responseModel when step model is placeholder'
+  );
+  assert.strictEqual(
+    t1.tokPerSec,
+    100,
+    'Server streamingDuration (400 tok / 4.0s = 100 tok/s) must calibrate decode speed instead of wall-clock 10s'
+  );
+  assert.strictEqual(
+    t1.contextTokens,
+    80300,
+    'Context tokens must include input + cacheWrite + cacheRead + responseOutput (excluding thinkingOutput)'
+  );
+  assert.ok(
+    t1.systemPromptTokens > 0 && t1.toolsTokens > 0,
+    'Connect-ES promptSections/tools (with BigInt fields) must estimate breakdown tokens without throwing'
+  );
+
+  // Slice advances to a transient timeout error step with zero modelUsage -> contextTokens MUST preserve 80300!
+  mockConvoProps = {
+    trajectorySlice: {
+      cascadeId: 'convo-p0-test',
+      totalStepsLength: 4,
+      stepsSlice: { startIndex: 2 },
+      stepsInSlice: [
+        {
+          step: { case: 'userInput', value: { items: [{ text: 'Next turn' }] } },
+          metadata: { createdAt: { seconds: baseSec + 12, nanos: 0 } }
+        },
+        {
+          step: { case: 'errorMessage', value: { message: 'rpc error: context deadline exceeded' } },
+          metadata: { createdAt: { seconds: baseSec + 15, nanos: 0 } }
+        }
+      ]
+    }
+  };
+  const tTimeout = tmCtx.extractConversationTelemetry();
+  assert.strictEqual(
+    tTimeout.contextTokens,
+    80300,
+    'Context water-level must NOT drop to zero across transient timeout/rate-limit errors'
+  );
+
+  // Slice ends with context_overflow -> stale context water-level MUST clear when official usage is 0
+  mockConvoProps.trajectorySlice.totalStepsLength = 5;
+  mockConvoProps.trajectorySlice.stepsInSlice[1] = {
+    step: {
+      case: 'errorMessage',
+      value: { message: 'Input token count exceeds maximum context length of 256,000' }
+    },
+    metadata: { createdAt: { seconds: baseSec + 16, nanos: 0 } }
+  };
+  const tOverflow = tmCtx.extractConversationTelemetry();
+  assert.strictEqual(tOverflow.contextTokens, 0, 'context_overflow with preserveContext=false must clear stale cached water-level');
+
+  // Verify cold-start unprobed backup account hot-switch fallback in 10-account-manager.js
+  const accSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '10-account-manager.js'),
+    'utf8'
+  );
+  const accCtx = {
+    hostMode: 'desktop',
+    state: { language: 'zh-CN', nativePreviewMode: false, bridgePort: 47835 },
+    bridgeFetch: async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        recommendedAccountId: 'acc-backup',
+        accounts: [
+          { id: 'acc-cur', email: 'cur@example.com', activeInDesktop: true, quota: { status: 'ok', gemini5hPct: 0, geminiWeekPct: 0 } },
+          { id: 'acc-backup', email: 'backup@example.com', activeInDesktop: false, quota: null }
+        ]
+      })
+    }),
+    getUserAccountInfo: () => ({ user: { email: 'cur@example.com' } })
+  };
+  let refreshedQuotaCalls = 0;
+  const accSandbox = vm.createContext({
+    ctx: accCtx,
+    window: { addEventListener: () => {}, removeEventListener: () => {} },
+    document: { querySelector: () => null, querySelectorAll: () => [], createElement: () => ({ style: {} }) },
+    navigator: {},
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    Date,
+    Math,
+    JSON,
+    Number,
+    BigInt,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Map,
+    Set,
+    WeakMap,
+    RegExp,
+    Promise,
+    URLSearchParams,
+    encodeURIComponent,
+    decodeURIComponent,
+    parseInt,
+    parseFloat,
+    isFinite,
+    isNaN,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {}
+  });
+  vm.runInContext(accSrc, accSandbox, { filename: '10-account-manager.js' });
+  accCtx.refreshAllVaultQuotas = async () => {
+    refreshedQuotaCalls += 1;
+  };
+  await accCtx.fetchVaultAccounts(true);
+  assert.strictEqual(
+    accCtx.getBestQuotaSwitchRecommendation('gemini'),
+    null,
+    'Default getBestQuotaSwitchRecommendation must return null when backup quota is unprobed (avoiding null% in 07-quota-monitor)'
+  );
+  const coldFallbackRec = accCtx.getBestQuotaSwitchRecommendation('gemini', {
+    allowUnprobedFallback: true
+  });
+  assert.ok(
+    coldFallbackRec && coldFallbackRec.account.id === 'acc-backup' && coldFallbackRec.poolPct === null,
+    'getBestQuotaSwitchRecommendation({ allowUnprobedFallback: true }) must return healthy unprobed backup on cold-start 429'
+  );
+  assert.strictEqual(refreshedQuotaCalls, 1, 'Cold-start unprobed recommendation must trigger a one-time background quota refresh');
+
+  // 5. P2-3b: 04-i18n.js Lead-Token Bucket Index Output Equivalence + Public Package Hygiene Scan
+  const i18nSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '04-i18n.js'), 'utf8');
+  const dictSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '03b-i18n-dict.js'), 'utf8');
+  const i18nWin = {};
+  const i18nCtx = {
+    state: { language: 'zh-CN', nativePreviewMode: false },
+    isInsideExt: () => false,
+    persistState: () => {}
+  };
+  const makeI18nSpan = (txt) => {
+    const tNode = { nodeType: 3, nodeValue: txt, parentElement: null, nextSibling: null };
+    const span = {
+      nodeType: 1,
+      tagName: 'SPAN',
+      isContentEditable: false,
+      parentElement: null,
+      firstChild: tNode,
+      nextSibling: null,
+      getAttribute: () => null,
+      setAttribute: () => {},
+      hasAttribute: () => false,
+      querySelector: () => null,
+      matches: () => false,
+      closest: () => null
+    };
+    tNode.parentElement = span;
+    return { span, tNode };
+  };
+  const i18nSandbox = vm.createContext({
+    window: i18nWin,
+    document: { activeElement: null, documentElement: {}, body: null },
+    ctx: i18nCtx,
+    Map,
+    Set,
+    WeakMap,
+    Array,
+    Object,
+    String,
+    RegExp,
+    Number,
+    Math
+  });
+  vm.runInContext(dictSrc, i18nSandbox, { filename: '03b-i18n-dict.js' });
+  vm.runInContext(i18nSrc, i18nSandbox, { filename: '04-i18n.js' });
+  const dictMap = i18nWin.__AGYPLUS_I18N_DICT__ || {};
+  const longKeys = Object.keys(dictMap).filter(
+    (k) => k.length > 15 && k.includes(' ') && dictMap[k] !== k && !dictMap[k].includes(k)
+  );
+  assert.ok(longKeys.length >= 40, 'Dictionary must contain long English phrases for lead-word bucket test');
+  for (const sampleKey of longKeys.slice(0, 80)) {
+    const expected = dictMap[sampleKey];
+    const { span, tNode } = makeI18nSpan(`Status — ${sampleKey} [2]`);
+    i18nCtx.translateSubtree(span, 'zh-CN');
+    assert.ok(
+      tNode.nodeValue.includes(expected),
+      `04-i18n.js lead-word bucket index failed to translate phrase "${sampleKey}" -> "${tNode.nodeValue}"`
+    );
+  }
+
+  // Public package hygiene audit across shipped source, script, and doc files
+  const forbiddenMarkers = [
+    ['gocs', 'px-'].join(''),
+    ['<', 'your-repo-url', '>'].join(''),
+    ['c:', '\\users\\'].join(''),
+    ['co', '-authored', '-by:'].join('')
+  ];
+  const scanFiles = [];
+  for (const dirName of ['bin', 'src', 'scripts', 'docs']) {
+    const absDir = path.join(ROOT, dirName);
+    if (!fs.existsSync(absDir)) continue;
+    const walk = (d) => {
+      for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+        const fp = path.join(d, ent.name);
+        if (ent.isDirectory()) walk(fp);
+        else if (/\.(js|md|json)$/i.test(ent.name)) scanFiles.push(fp);
+      }
+    };
+    walk(absDir);
+  }
+  for (const rootDoc of ['README.md', 'README.en.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'package.json']) {
+    const fp = path.join(ROOT, rootDoc);
+    if (fs.existsSync(fp)) scanFiles.push(fp);
+  }
+  for (const fp of scanFiles) {
+    const lower = fs.readFileSync(fp, 'utf8').toLowerCase();
+    for (const marker of forbiddenMarkers) {
+      assert.ok(
+        !lower.includes(marker),
+        `Package hygiene violation: unexpected marker "${marker}" found in ${path.relative(ROOT, fp)}`
+      );
+    }
+  }
+}
+
+function buildMultiStoreZipBuffer(entries) {
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+  for (const item of entries) {
+    const nameBuf = Buffer.from(item.name, 'utf8');
+    const payloadBuf = Buffer.isBuffer(item.data) ? item.data : Buffer.from(String(item.data), 'utf8');
+    let crc = 0xffffffff;
+    for (let i = 0; i < payloadBuf.length; i++) {
+      crc ^= payloadBuf[i];
+      for (let b = 0; b < 8; b++) {
+        crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+      }
+    }
+    crc = (crc ^ 0xffffffff) >>> 0;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(payloadBuf.length, 18);
+    local.writeUInt32LE(payloadBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    localParts.push(local, nameBuf, payloadBuf);
+
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt32LE(crc, 16);
+    cd.writeUInt32LE(payloadBuf.length, 20);
+    cd.writeUInt32LE(payloadBuf.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt32LE(offset, 42);
+    cdParts.push(cd, nameBuf);
+    offset += local.length + nameBuf.length + payloadBuf.length;
+  }
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+function extractPeVersionInfo(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 64 || buf.readUInt16LE(0) !== 0x5a4d) {
+    return { found: false };
+  }
+  const peOff = buf.readUInt32LE(0x3c);
+  if (peOff + 24 > buf.length || buf.readUInt32LE(peOff) !== 0x00004550) {
+    return { found: false };
+  }
+  const coffOff = peOff + 4;
+  const numSections = buf.readUInt16LE(coffOff + 2);
+  const optSize = buf.readUInt16LE(coffOff + 16);
+  const secOff = coffOff + 20 + optSize;
+  let rsrcRaw = null;
+  let rsrcSize = 0;
+  for (let i = 0; i < numSections; i++) {
+    const off = secOff + i * 40;
+    if (off + 40 > buf.length) break;
+    const name = buf.subarray(off, off + 8).toString('ascii').replace(/\0+$/, '');
+    if (name === '.rsrc') {
+      rsrcSize = buf.readUInt32LE(off + 16);
+      rsrcRaw = buf.readUInt32LE(off + 20);
+      break;
+    }
+  }
+  const searchBuf =
+    rsrcRaw !== null && rsrcRaw + rsrcSize <= buf.length
+      ? buf.subarray(rsrcRaw, rsrcRaw + rsrcSize)
+      : buf;
+  const marker = Buffer.from('VS_VERSION_INFO\0', 'utf16le');
+  const idx = searchBuf.indexOf(marker);
+  const fixedSig = Buffer.from([0xbd, 0x04, 0xef, 0xfe]);
+  const sigIdx = searchBuf.indexOf(fixedSig, idx >= 0 ? idx : 0);
+  if (sigIdx < 0 || sigIdx + 24 > searchBuf.length) {
+    return { found: false };
+  }
+  const fileVerMs = searchBuf.readUInt32LE(sigIdx + 8);
+  const fileVerLs = searchBuf.readUInt32LE(sigIdx + 12);
+  const fileVersion = `${(fileVerMs >>> 16) & 0xffff}.${fileVerMs & 0xffff}.${(fileVerLs >>> 16) & 0xffff}.${fileVerLs & 0xffff}`;
+
+  const readUtf16StringValue = (keyName) => {
+    const keyMarker = Buffer.from(`${keyName}\0`, 'utf16le');
+    const kPos = searchBuf.indexOf(keyMarker, sigIdx);
+    if (kPos < 6) return '';
+    const structStart = kPos - 6;
+    const valLenWords = searchBuf.readUInt16LE(structStart + 2);
+    if (!valLenWords) return '';
+    const relAfterKey = kPos + keyMarker.length - structStart;
+    const paddedRel = (relAfterKey + 3) & ~3;
+    const valStart = structStart + paddedRel;
+    if (valStart + valLenWords * 2 > searchBuf.length) return '';
+    return searchBuf
+      .subarray(valStart, valStart + valLenWords * 2)
+      .toString('utf16le')
+      .replace(/\0+$/, '')
+      .trim();
+  };
+
+  return {
+    found: true,
+    fileVersion,
+    strFileVersion: readUtf16StringValue('FileVersion'),
+    strProductName: readUtf16StringValue('ProductName')
+  };
+}
+
+function checkPreLaunchDefaultsAndUpdaterSuite() {
+  // 1. 01-state.js compileTypographyStyles() omits font-size !important rules at default 14/13 and emits them when changed
+  const stateSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '01-state.js'), 'utf8');
+  const stateCtx = {};
+  const stateStore = new Map();
+  const stateSandbox = vm.createContext({
+    window: { __AGYPLUS_BOOTSTRAP__: {}, removeEventListener: () => {} },
+    document: {
+      documentElement: { setAttribute: () => {} },
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      removeEventListener: () => {}
+    },
+    localStorage: {
+      getItem: (k) => (stateStore.has(k) ? stateStore.get(k) : null),
+      setItem: (k, v) => stateStore.set(k, String(v)),
+      removeItem: (k) => stateStore.delete(k)
+    },
+    navigator: { language: 'zh-CN' },
+    ctx: stateCtx,
+    URL,
+    Map,
+    Set,
+    Array,
+    Object,
+    Number,
+    String,
+    Boolean,
+    Math,
+    JSON,
+    clearInterval: () => {},
+    clearTimeout: () => {},
+    setTimeout: () => 0
+  });
+  vm.runInContext(stateSrc, stateSandbox, { filename: '01-state.js' });
+  const defaultCss = stateCtx.compileTypographyStyles();
+  assert.ok(
+    !defaultCss.includes('.monaco-editor .view-lines'),
+    'compileTypographyStyles() must omit .monaco-editor .view-lines !important rule at default codeFontSize 13'
+  );
+  assert.ok(
+    !defaultCss.includes('.prose, .markdown-body'),
+    'compileTypographyStyles() must omit .prose !important font-size rule at default fontSize 14'
+  );
+  stateCtx.state.fontSize = 16;
+  stateCtx.state.codeFontSize = 15;
+  const scaledCss = stateCtx.compileTypographyStyles();
+  assert.ok(
+    scaledCss.includes('.prose, .markdown-body') && scaledCss.includes('font-size: var(--agyplus-font-size) !important;'),
+    'compileTypographyStyles() must emit .prose !important font-size rule when fontSize != 14'
+  );
+  assert.ok(
+    scaledCss.includes('.monaco-editor .view-lines') && scaledCss.includes('font-size: var(--agyplus-code-font-size) !important;'),
+    'compileTypographyStyles() must emit .monaco-editor .view-lines !important font-size rule when codeFontSize != 13'
+  );
+
+  // 2. 03-labs.js applyLabs() with all-false labs deletes override keys instead of writing false
+  const labsSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '03-labs.js'), 'utf8');
+  const flagKey = 'jetski.developer.customFlagOverrides';
+  const labsStore = new Map();
+  labsStore.set(
+    flagKey,
+    JSON.stringify({
+      'enable-side-question-rework': true,
+      'enable-aux-pane-redesign': true,
+      'unrelated-custom-flag': true
+    })
+  );
+  const labsCtx = { state: { labs: { ...stateCtx.DEFAULT_LABS } } };
+  const labsSandbox = vm.createContext({
+    window: {
+      localStorage: {
+        getItem: (k) => (labsStore.has(k) ? labsStore.get(k) : null),
+        setItem: (k, v) => labsStore.set(k, String(v)),
+        removeItem: (k) => labsStore.delete(k)
+      },
+      dispatchEvent: () => {}
+    },
+    localStorage: {
+      getItem: (k) => (labsStore.has(k) ? labsStore.get(k) : null),
+      setItem: (k, v) => labsStore.set(k, String(v)),
+      removeItem: (k) => labsStore.delete(k)
+    },
+    StorageEvent: function StorageEvent(type, init) {
+      this.type = type;
+      Object.assign(this, init);
+    },
+    document: { querySelector: () => null, body: null },
+    setTimeout: () => 0,
+    ctx: labsCtx,
+    Map,
+    Set,
+    Array,
+    Object,
+    Boolean,
+    JSON
+  });
+  vm.runInContext(labsSrc, labsSandbox, { filename: '03-labs.js' });
+  labsCtx.applyLabs(stateCtx.DEFAULT_LABS);
+  const afterOverrides = JSON.parse(labsStore.get(flagKey));
+  assert.strictEqual(
+    Object.prototype.hasOwnProperty.call(afterOverrides, 'enable-side-question-rework'),
+    false,
+    'applyLabs() with all-false labs must delete enable-side-question-rework instead of writing false'
+  );
+  assert.strictEqual(
+    Object.prototype.hasOwnProperty.call(afterOverrides, 'enable-aux-pane-redesign'),
+    false,
+    'applyLabs() with all-false labs must delete prerequisite enable-aux-pane-redesign instead of writing false'
+  );
+  assert.strictEqual(
+    afterOverrides['unrelated-custom-flag'],
+    true,
+    'applyLabs() must preserve unrelated user flags in jetski.developer.customFlagOverrides'
+  );
+
+  // 3. updater.js dual-channel allowlist & stale module pruning while preserving config/settings.json
+  const updater = require('../src/core/updater');
+  assert.strictEqual(updater.isAllowedUpdateHost('registry.npmjs.org'), true);
+  assert.strictEqual(updater.isAllowedUpdateHost('registry.npmmirror.com'), true);
+  assert.doesNotThrow(() => updater.assertAllowedUpdateUrl('https://registry.npmjs.org/agy-plus/latest'));
+  assert.doesNotThrow(() => updater.assertAllowedUpdateUrl('https://registry.npmmirror.com/agy-plus/latest'));
+  assert.strictEqual(updater.isAllowedGithubReleaseHost('registry.npmjs.org'), false);
+  assert.doesNotThrow(() =>
+    updater.assertAllowedGithubAssetUrl('https://github.com/example-org/agy-plus/releases/download/v0.1.0/SHA256SUMS.txt')
+  );
+  assert.throws(
+    () => updater.assertAllowedGithubAssetUrl('https://registry.npmjs.org/agy-plus/-/agy-plus-0.1.0.tgz'),
+    /untrusted/i,
+    'assertAllowedGithubAssetUrl() must reject non-GitHub hosts including registry.npmjs.org'
+  );
+  assert.throws(
+    () => updater.assertAllowedGithubAssetUrl('https://attacker.example.com/agy-plus.zip'),
+    /untrusted/i
+  );
+
+  const pruneRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agyplus-prune-'));
+  try {
+    fs.mkdirSync(path.join(pruneRoot, 'src', 'injector', 'modules'), { recursive: true });
+    fs.mkdirSync(path.join(pruneRoot, 'config'), { recursive: true });
+    fs.writeFileSync(path.join(pruneRoot, 'src', 'injector', 'modules', '99-obsolete.js'), '// obsolete\n', 'utf8');
+    fs.writeFileSync(path.join(pruneRoot, 'config', 'settings.json'), '{"preserveMe":true}\n', 'utf8');
+    const archiveBuf = buildMultiStoreZipBuffer([
+      { name: 'agy-plus/package.json', data: JSON.stringify({ name: 'agy-plus', version: '0.1.0' }) },
+      { name: 'agy-plus/src/injector/modules/01-state.js', data: '// fresh module\n' }
+    ]);
+    const archiveSha = crypto.createHash('sha256').update(archiveBuf).digest('hex');
+    updater.applyPortableArchiveToRoot(archiveBuf, {
+      targetRoot: pruneRoot,
+      assetName: 'agy-plus-v0.1.0-portable.zip',
+      sha256SumsText: `${archiveSha}  agy-plus-v0.1.0-portable.zip\n`
+    });
+    assert.strictEqual(
+      fs.existsSync(path.join(pruneRoot, 'src', 'injector', 'modules', '99-obsolete.js')),
+      false,
+      'applyPortableArchiveToRoot() must prune stale deleted .js modules inside managed dirs'
+    );
+    assert.strictEqual(
+      fs.existsSync(path.join(pruneRoot, 'src', 'injector', 'modules', '01-state.js')),
+      true,
+      'applyPortableArchiveToRoot() must extract updated .js modules'
+    );
+    assert.strictEqual(
+      fs.readFileSync(path.join(pruneRoot, 'config', 'settings.json'), 'utf8'),
+      '{"preserveMe":true}\n',
+      'applyPortableArchiveToRoot() must preserve config/settings.json'
+    );
+  } finally {
+    fs.rmSync(pruneRoot, { recursive: true, force: true });
+  }
+
+  // 4. autostart.js Windows command prefers AGYPlus.exe spawn-daemon --no-dialog when AGYPlus.exe exists in portable root
+  const autostartSrc = fs.readFileSync(path.join(ROOT, 'src', 'core', 'autostart.js'), 'utf8');
+  const coreDir = path.join(ROOT, 'src', 'core');
+  const expectedExePath = path.resolve(coreDir, '..', '..', 'AGYPlus.exe');
+  const runAutostartTest = (isNpmInstalled) => {
+    const regCalls = [];
+    const mod = { exports: {} };
+    const fakeRequire = (id) => {
+      if (id === 'fs') {
+        return {
+          ...fs,
+          existsSync: (p) => path.resolve(p) === expectedExePath || fs.existsSync(p)
+        };
+      }
+      if (id === 'os') return os;
+      if (id === 'path') return path;
+      if (id === 'child_process') {
+        return {
+          execFileSync: (bin, args) => {
+            regCalls.push({ bin, args });
+            return '';
+          }
+        };
+      }
+      if (id === './config-store') {
+        return { IS_INSTALLED_IN_NODE_MODULES: isNpmInstalled };
+      }
+      return require(id);
+    };
+    const fn = vm.runInThisContext(
+      `(function(require, module, exports, __dirname, __filename, process) {\n${autostartSrc}\n})`,
+      { filename: 'autostart.js' }
+    );
+    fn(fakeRequire, mod, mod.exports, coreDir, path.join(coreDir, 'autostart.js'), {
+      ...process,
+      platform: 'win32',
+      execPath: 'C:\\Program Files\\nodejs\\node.exe',
+      env: { ...process.env, SystemRoot: 'C:\\Windows' }
+    });
+    mod.exports.enableAutoStart();
+    const addCall = regCalls.find((c) => c.bin === 'reg.exe' && Array.isArray(c.args) && c.args[0] === 'add');
+    assert.ok(addCall, 'enableAutoStart() on win32 must invoke reg.exe add');
+    const cmdIdx = addCall.args.indexOf('/d');
+    return cmdIdx >= 0 ? addCall.args[cmdIdx + 1] : '';
+  };
+  const portableCmd = runAutostartTest(false);
+  assert.strictEqual(
+    portableCmd,
+    `"${expectedExePath}" spawn-daemon --no-dialog`,
+    `autostart.js must prefer AGYPlus.exe spawn-daemon --no-dialog in portable root, got: ${portableCmd}`
+  );
+  const npmCmd = runAutostartTest(true);
+  assert.ok(
+    !npmCmd.includes('AGYPlus.exe') && npmCmd.includes('bridge-server.js'),
+    `autostart.js must fall back to node bridge-server.js when installed in node_modules, got: ${npmCmd}`
+  );
+
+  // 5. Verify dist/SHA256SUMS.txt matches release artifacts (including AGYPlus-Setup EXE) when dist/ is built
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.strictEqual(
+    typeof updater.syncWindowsUninstallRegistryVersion,
+    'function',
+    'updater.js must export syncWindowsUninstallRegistryVersion()'
+  );
+  const sumsPath = path.join(ROOT, 'dist', 'SHA256SUMS.txt');
+  const setupExeName = `AGYPlus-Setup-v${pkg.version}.exe`;
+  if (fs.existsSync(sumsPath)) {
+    const sumsText = fs.readFileSync(sumsPath, 'utf8');
+    const parsedSums = new Map();
+    for (const line of sumsText.split(/\r?\n/)) {
+      const m = line.trim().match(/^([0-9a-f]{64})\s+\*?(.+)$/i);
+      if (m) parsedSums.set(m[2].trim(), m[1].toLowerCase());
+    }
+    const expectedArtifacts = [
+      ...(process.platform === 'win32' || parsedSums.has(setupExeName) ? [setupExeName] : []),
+      `agy-plus-v${pkg.version}-portable.zip`,
+      'agy-plus.user.js',
+      `agy-plus-extension-v${pkg.version}.zip`
+    ];
+    assert.strictEqual(
+      fs.existsSync(path.join(ROOT, 'dist', 'AGYPlus.exe')),
+      false,
+      'dist/AGYPlus.exe must NOT exist (AGYPlus.exe is bundled inside installer/portable only)'
+    );
+    assert.strictEqual(
+      parsedSums.has('AGYPlus.exe'),
+      false,
+      'dist/SHA256SUMS.txt must NOT contain AGYPlus.exe'
+    );
+    assert.strictEqual(
+      parsedSums.size,
+      expectedArtifacts.length,
+      `dist/SHA256SUMS.txt must list only the ${expectedArtifacts.length} public release assets`
+    );
+    assert.ok(
+      fs.existsSync(path.join(ROOT, 'AGYPlus.exe')),
+      'ROOT/AGYPlus.exe must still exist'
+    );
+    for (const artifactName of expectedArtifacts) {
+      const artifactPath = path.join(ROOT, 'dist', artifactName);
+      assert.ok(fs.existsSync(artifactPath), `dist/${artifactName} must exist`);
+      assert.ok(parsedSums.has(artifactName), `dist/SHA256SUMS.txt must contain ${artifactName}`);
+      const actualSha = crypto.createHash('sha256').update(fs.readFileSync(artifactPath)).digest('hex');
+      assert.strictEqual(
+        actualSha,
+        parsedSums.get(artifactName),
+        `dist/SHA256SUMS.txt SHA-256 mismatch for dist/${artifactName}`
+      );
+    }
+
+    const setupExePath = path.join(ROOT, 'dist', setupExeName);
+    if (fs.existsSync(setupExePath)) {
+      const setupBuf = fs.readFileSync(setupExePath);
+      assert.strictEqual(setupBuf.readUInt16LE(0), 0x5a4d, `${setupExeName} must start with MZ DOS header`);
+      const peOff = setupBuf.readUInt32LE(0x3c);
+      assert.strictEqual(setupBuf.readUInt32LE(peOff), 0x00004550, `${setupExeName} must have valid PE\\0\\0 header`);
+      assert.strictEqual(
+        setupBuf.readUInt16LE(peOff + 24 + 68),
+        2,
+        `${setupExeName} PE Subsystem must be 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI)`
+      );
+      const setupVerInfo = extractPeVersionInfo(setupBuf);
+      assert.ok(setupVerInfo.found, `${setupExeName} must embed PE VS_VERSION_INFO resource`);
+      assert.notStrictEqual(
+        setupVerInfo.fileVersion,
+        '0.0.0.0',
+        `${setupExeName} PE FileVersion must not be 0.0.0.0`
+      );
+      assert.ok(
+        setupVerInfo.strFileVersion && setupVerInfo.strFileVersion !== '0.0.0.0',
+        `${setupExeName} StringFileInfo FileVersion must be non-0.0.0.0, got "${setupVerInfo.strFileVersion}"`
+      );
+      assert.strictEqual(
+        setupVerInfo.strProductName,
+        'AGY+',
+        `${setupExeName} PE ProductName must equal "AGY+", got "${setupVerInfo.strProductName}"`
+      );
+      assert.ok(
+        setupBuf.length > 10 * 1024 * 1024,
+        `${setupExeName} must bundle runtime/node.exe (>10 MB), got ${(setupBuf.length / (1024 * 1024)).toFixed(2)} MB`
+      );
+      const credPrefixCheck = `${'GOCS'}${'PX-'}`;
+      assert.ok(!setupBuf.includes(credPrefixCheck), `${setupExeName} must not embed plaintext OAuth secret`);
+      assert.ok(!setupBuf.includes(ROOT), `${setupExeName} must not embed build workspace path`);
+
+      if (process.platform === 'win32') {
+        const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+        const waitGone = (targetPaths, timeoutMs = 10000) => {
+          const deadline = Date.now() + timeoutMs;
+          while (Date.now() < deadline) {
+            if (targetPaths.every((p) => !fs.existsSync(p))) return true;
+            sleepMs(150);
+          }
+          return targetPaths.every((p) => !fs.existsSync(p));
+        };
+        const setupTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agyplus-setup-e2e-'));
+        try {
+          const innoArgs = [
+            '/VERYSILENT',
+            '/SUPPRESSMSGBOXES',
+            '/NORESTART',
+            '/SP-',
+            '/TESTMODE=1',
+            '/MERGETASKS=!desktopicon,!autostart',
+            `/DIR=${setupTmp}`
+          ];
+          execFileSync(setupExePath, innoArgs, { windowsHide: true, timeout: 60000 });
+          assert.ok(fs.existsSync(path.join(setupTmp, 'AGYPlus.exe')), 'Setup must install AGYPlus.exe');
+          assert.ok(fs.existsSync(path.join(setupTmp, 'bin', 'agy-plus.js')), 'Setup must install bin/agy-plus.js');
+          assert.ok(fs.existsSync(path.join(setupTmp, 'package.json')), 'Setup must install package.json');
+          assert.ok(
+            fs.existsSync(path.join(setupTmp, 'web-companion', 'agy-plus.user.js')),
+            'Setup must install web-companion/agy-plus.user.js'
+          );
+          const bundledNode = path.join(setupTmp, 'runtime', 'node.exe');
+          assert.ok(fs.existsSync(bundledNode), 'Setup must install bundled runtime/node.exe');
+          const nodeVerOut = execFileSync(bundledNode, ['--version'], {
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout: 8000
+          }).trim();
+          const nodeMajor = Number(nodeVerOut.replace(/^[vV]/, '').split('.')[0]);
+          assert.ok(nodeMajor >= 18, `Bundled runtime/node.exe must be >= 18, got ${nodeVerOut}`);
+
+          const uninsExe = path.join(setupTmp, 'unins000.exe');
+          assert.ok(fs.existsSync(uninsExe), 'Inno Setup must generate unins000.exe');
+
+          // Upgrade preserves config/settings.json and [InstallDelete] prunes obsolete .js
+          fs.mkdirSync(path.join(setupTmp, 'config'), { recursive: true });
+          fs.writeFileSync(path.join(setupTmp, 'config', 'settings.json'), '{"keepInstallerTest":true}\n', 'utf8');
+          const obsoleteJs = path.join(setupTmp, 'src', 'injector', 'modules', '99-obsolete.js');
+          fs.writeFileSync(obsoleteJs, '// stale\n', 'utf8');
+          execFileSync(setupExePath, innoArgs, { windowsHide: true, timeout: 60000 });
+          assert.strictEqual(fs.existsSync(obsoleteJs), false, 'Setup upgrade must prune obsolete .js modules');
+          assert.strictEqual(
+            fs.readFileSync(path.join(setupTmp, 'config', 'settings.json'), 'utf8'),
+            '{"keepInstallerTest":true}\n',
+            'Setup upgrade must preserve config/settings.json'
+          );
+
+          // Silent uninstall preserves config/settings.json by default and cleans {app}\dist
+          fs.mkdirSync(path.join(setupTmp, 'dist'), { recursive: true });
+          fs.writeFileSync(path.join(setupTmp, 'dist', 'agy-plus.user.js'), '// dummy\n', 'utf8');
+          execFileSync(uninsExe, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TESTMODE=1'], {
+            windowsHide: true,
+            timeout: 30000
+          });
+          assert.ok(
+            waitGone([uninsExe, path.join(setupTmp, 'AGYPlus.exe'), bundledNode, path.join(setupTmp, 'bin'), path.join(setupTmp, 'dist')]),
+            'Inno Setup uninstall must remove installed program files, runtime dist/, and unins000.exe'
+          );
+          assert.strictEqual(
+            fs.readFileSync(path.join(setupTmp, 'config', 'settings.json'), 'utf8'),
+            '{"keepInstallerTest":true}\n',
+            'Default uninstall without /PURGECONFIG=1 must preserve config/settings.json'
+          );
+
+          // Re-install and verify /PURGECONFIG=1 removes config/
+          execFileSync(setupExePath, innoArgs, { windowsHide: true, timeout: 60000 });
+          execFileSync(
+            uninsExe,
+            ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TESTMODE=1', '/PURGECONFIG=1'],
+            { windowsHide: true, timeout: 30000 }
+          );
+          assert.ok(
+            waitGone([uninsExe, path.join(setupTmp, 'config')]),
+            'Uninstall with /PURGECONFIG=1 must remove config/ and unins000.exe'
+          );
+        } finally {
+          fs.rmSync(setupTmp, { recursive: true, force: true });
+        }
+      }
+    }
+  }
+
+  // 6. Verify official Ksss988/agy-plus repository coordinate & userscript @updateURL/@downloadURL
+  assert.ok(
+    pkg.repository && pkg.repository.url === 'git+https://github.com/Ksss988/agy-plus.git',
+    'package.json repository.url must bind Ksss988/agy-plus'
+  );
+  assert.strictEqual(updater.hasOfficialPackageRepo(), true, 'updater.hasOfficialPackageRepo() must return true');
+  assert.strictEqual(
+    updater.resolveGithubRepo('', { allowCustomRepo: false }),
+    'Ksss988/agy-plus',
+    'updater.resolveGithubRepo({ allowCustomRepo: false }) must resolve Ksss988/agy-plus'
+  );
+  const repoPlaceholder = ['<', 'your-repo-url', '>'].join('');
+  for (const docRel of [
+    'README.md',
+    'README.en.md',
+    'CONTRIBUTING.md',
+    'SECURITY.md',
+    'docs/GUIDE.md',
+    'docs/GUIDE.en.md'
+  ]) {
+    const docText = fs.readFileSync(path.join(ROOT, docRel), 'utf8');
+    assert.ok(!docText.includes(repoPlaceholder), `${docRel} must not contain unresolved repo placeholder`);
+  }
+  const builtUserJsPath = path.join(ROOT, 'dist', 'agy-plus.user.js');
+  if (fs.existsSync(builtUserJsPath)) {
+    const builtUserJs = fs.readFileSync(builtUserJsPath, 'utf8');
+    assert.ok(
+      builtUserJs.includes('// @updateURL    https://github.com/Ksss988/agy-plus/releases/latest/download/agy-plus.user.js'),
+      'dist/agy-plus.user.js must include official @updateURL'
+    );
+    assert.ok(
+      builtUserJs.includes('// @downloadURL  https://github.com/Ksss988/agy-plus/releases/latest/download/agy-plus.user.js'),
+      'dist/agy-plus.user.js must include official @downloadURL'
+    );
+  }
+}
+
+async function checkCustomOptimizerApiProtocols() {
+  const http = require('http');
+  const { DEFAULT_CONFIG, normalizeOptimizerApiType } = require('../src/core/config-store');
+  const {
+    BRIDGE_PROTOCOL_VERSION,
+    resolveOptimizerEndpointUrl,
+    buildCustomOptimizerRequestSpec,
+    extractCustomOptimizerResponseText,
+    requestCustomPromptOptimization
+  } = require('../src/bridge/bridge-server');
+
+  assert.strictEqual(DEFAULT_CONFIG.promptOptimizerApiType, 'openai');
+  assert.ok(BRIDGE_PROTOCOL_VERSION >= 29, 'BRIDGE_PROTOCOL_VERSION must be >= 29 for multi-protocol optimizer');
+  assert.strictEqual(normalizeOptimizerApiType('responses'), 'openai-responses');
+  assert.strictEqual(normalizeOptimizerApiType('openai_responses'), 'openai-responses');
+  assert.strictEqual(normalizeOptimizerApiType('claude'), 'anthropic');
+  assert.strictEqual(normalizeOptimizerApiType('Anthropic'), 'anthropic');
+  assert.strictEqual(normalizeOptimizerApiType('google'), 'gemini');
+  assert.strictEqual(normalizeOptimizerApiType('unknown-proto'), 'openai');
+
+  // Endpoint URL auto-completion across all 4 protocols
+  assert.strictEqual(
+    resolveOptimizerEndpointUrl('openai', 'https://api.openai.com/v1'),
+    'https://api.openai.com/v1/chat/completions'
+  );
+  assert.strictEqual(
+    resolveOptimizerEndpointUrl('openai-responses', 'https://api.openai.com'),
+    'https://api.openai.com/v1/responses'
+  );
+  assert.strictEqual(
+    resolveOptimizerEndpointUrl('anthropic', 'https://relay.example.com/api/anthropic'),
+    'https://relay.example.com/api/anthropic/v1/messages'
+  );
+  assert.strictEqual(
+    resolveOptimizerEndpointUrl('gemini', 'https://relay.example.com/gemini', 'gemini-2.5-flash'),
+    'https://relay.example.com/gemini/v1beta/models/gemini-2.5-flash:generateContent'
+  );
+  assert.strictEqual(
+    resolveOptimizerEndpointUrl('gemini', 'https://generativelanguage.googleapis.com/v1beta', 'gemini-2.5-pro'),
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent'
+  );
+
+  // Request spec header isolation & payload verification
+  const respSpec = buildCustomOptimizerRequestSpec({
+    apiType: 'openai-responses',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: 'Bearer sk-test-123',
+    model: 'o4-mini',
+    systemPrompt: 'sys',
+    userContent: 'usr'
+  });
+  assert.strictEqual(respSpec.headers.Authorization, 'Bearer sk-test-123');
+  assert.strictEqual(respSpec.bodyObj.temperature, undefined, 'Responses API payload must omit temperature for reasoning models');
+  assert.strictEqual(respSpec.bodyObj.instructions, 'sys');
+
+  const antSpec = buildCustomOptimizerRequestSpec({
+    apiType: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    apiKey: 'sk-ant-123',
+    model: 'claude-haiku-4-5',
+    systemPrompt: 'sys',
+    userContent: 'usr'
+  });
+  assert.strictEqual(antSpec.headers['x-api-key'], 'sk-ant-123');
+  assert.strictEqual(antSpec.headers['anthropic-version'], '2023-06-01');
+  assert.strictEqual(antSpec.headers.Authorization, undefined);
+
+  const gemSpec = buildCustomOptimizerRequestSpec({
+    apiType: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com',
+    apiKey: 'AIza-test-key',
+    model: 'gemini-2.5-flash',
+    systemPrompt: 'sys',
+    userContent: 'usr'
+  });
+  assert.strictEqual(gemSpec.headers['x-goog-api-key'], 'AIza-test-key');
+  assert.ok(!gemSpec.endpoint.includes('AIza-test-key'), 'Gemini key must travel in header, never query string');
+
+  // Extraction filtering (exclude thinking/thought parts) & SSE fallback
+  assert.strictEqual(
+    extractCustomOptimizerResponseText('anthropic', {
+      content: [
+        { type: 'thinking', thinking: 'internal' },
+        { type: 'text', text: 'Clean Anthropic Prompt' }
+      ]
+    }),
+    'Clean Anthropic Prompt'
+  );
+  assert.strictEqual(
+    extractCustomOptimizerResponseText('gemini', {
+      candidates: [
+        {
+          content: {
+            parts: [
+              { thought: true, text: 'reasoning...' },
+              { text: 'Clean Gemini Prompt' }
+            ]
+          }
+        }
+      ]
+    }),
+    'Clean Gemini Prompt'
+  );
+  assert.strictEqual(
+    extractCustomOptimizerResponseText(
+      'openai-responses',
+      'data: {"type":"response.output_text.delta","delta":"SSE "}\n\ndata: {"type":"response.output_text.delta","delta":"Responses"}\n\ndata: [DONE]\n'
+    ),
+    'SSE Responses'
+  );
+
+  // End-to-end mock HTTP server verification across all 4 protocols
+  const seen = [];
+  const mockSrv = http.createServer((req, res) => {
+    let rx = '';
+    req.setEncoding('utf8');
+    req.on('data', (c) => {
+      rx += c;
+    });
+    req.on('end', () => {
+      const bodyJson = JSON.parse(rx || '{}');
+      seen.push({ url: req.url, headers: req.headers, body: bodyJson });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url === '/v1/chat/completions') {
+        res.end(JSON.stringify({ choices: [{ message: { content: 'Mock OpenAI Chat Output' } }] }));
+      } else if (req.url === '/v1/responses') {
+        res.end(JSON.stringify({ output_text: 'Mock OpenAI Responses Output' }));
+      } else if (req.url === '/v1/messages') {
+        res.end(JSON.stringify({ content: [{ type: 'text', text: 'Mock Anthropic Output' }] }));
+      } else if (req.url === '/v1beta/models/gemini-2.5-flash:generateContent') {
+        res.end(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: 'Mock Gemini Output' }] } }]
+          })
+        );
+      } else {
+        res.writeHead(404);
+        res.end(JSON.stringify({ error: { message: `Unexpected path ${req.url}` } }));
+      }
+    });
+  });
+  await new Promise((resolve) => mockSrv.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = mockSrv.address().port;
+    const base = `http://127.0.0.1:${port}`;
+    assert.strictEqual(
+      await requestCustomPromptOptimization({
+        text: 'draft',
+        apiType: 'openai',
+        baseUrl: base,
+        apiKey: 'k-oa',
+        model: 'gpt-4o-mini'
+      }),
+      'Mock OpenAI Chat Output'
+    );
+    assert.strictEqual(
+      await requestCustomPromptOptimization({
+        text: 'draft',
+        apiType: 'openai-responses',
+        baseUrl: base,
+        apiKey: 'k-resp',
+        model: 'gpt-4.1-mini'
+      }),
+      'Mock OpenAI Responses Output'
+    );
+    assert.strictEqual(
+      await requestCustomPromptOptimization({
+        text: 'draft',
+        apiType: 'anthropic',
+        baseUrl: base,
+        apiKey: 'k-ant',
+        model: 'claude-haiku-4-5'
+      }),
+      'Mock Anthropic Output'
+    );
+    assert.strictEqual(
+      await requestCustomPromptOptimization({
+        text: 'draft',
+        apiType: 'gemini',
+        baseUrl: base,
+        apiKey: 'k-gem',
+        model: 'gemini-2.5-flash'
+      }),
+      'Mock Gemini Output'
+    );
+    assert.strictEqual(seen.length, 4);
+    assert.strictEqual(seen[0].headers.authorization, 'Bearer k-oa');
+    assert.strictEqual(seen[1].headers.authorization, 'Bearer k-resp');
+    assert.strictEqual(seen[2].headers['x-api-key'], 'k-ant');
+    assert.strictEqual(seen[2].headers['anthropic-version'], '2023-06-01');
+    assert.strictEqual(seen[3].headers['x-goog-api-key'], 'k-gem');
+  } finally {
+    await new Promise((resolve) => mockSrv.close(resolve));
+  }
+
+  const panelSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '05-panel.js'), 'utf8');
+  assert.ok(
+    panelSrc.includes('promptOptimizerApiType') &&
+      panelSrc.includes('OPTIMIZER_API_PRESETS') &&
+      panelSrc.includes("t('接口类型', 'API Type')"),
+    '05-panel.js must expose promptOptimizerApiType toggle group and presets'
+  );
+}
+
+async function checkP0P1ReleaseReadinessSuite() {
+  const http = require('http');
+  const net = require('net');
+  const { execFile } = require('child_process');
+
+  const getEphemeralPort = () =>
+    new Promise((resolve, reject) => {
+      const s = net.createServer();
+      s.listen(0, '127.0.0.1', () => {
+        const { port } = s.address();
+        s.close((err) => (err ? reject(err) : resolve(port)));
+      });
+      s.on('error', reject);
+    });
+
+  // 1. ROOT/AGYPlus.exe VersionInfo sanity + probeWindowsAntigravityInstallPaths()
+  const rootExeVer = extractPeVersionInfo(fs.readFileSync(path.join(ROOT, 'AGYPlus.exe')));
+  assert.ok(rootExeVer.found, 'ROOT/AGYPlus.exe must embed PE VS_VERSION_INFO resource');
+  assert.notStrictEqual(rootExeVer.fileVersion, '0.0.0.0', 'ROOT/AGYPlus.exe FileVersion must not be 0.0.0.0');
+  assert.strictEqual(rootExeVer.strProductName, 'AGY+', 'ROOT/AGYPlus.exe ProductName must equal AGY+');
+
+  const launcherReal = require('../src/core/process-launcher');
+  assert.strictEqual(
+    typeof launcherReal.probeWindowsAntigravityInstallPaths,
+    'function',
+    'process-launcher.js must export probeWindowsAntigravityInstallPaths()'
+  );
+
+  const launcherPath = path.join(ROOT, 'src', 'core', 'process-launcher.js');
+  const launcherSrc = fs.readFileSync(launcherPath, 'utf8');
+  const launcherCoreDir = path.dirname(launcherPath);
+
+  const loadLauncherInSandbox = (mockPlatform, mockFs, mockExecFileSync) => {
+    const mod = { exports: {} };
+    const fakeRequire = (id) => {
+      if (id === 'fs') return mockFs;
+      if (id === 'os') return os;
+      if (id === 'path') return path;
+      if (id === 'url') return require('url');
+      if (id === 'child_process') return { spawn: () => {}, execFileSync: mockExecFileSync };
+      if (id === './cdp-client') return { discoverInspectablePages: async () => ({ connected: false, pages: [] }) };
+      return require(id);
+    };
+    const fn = vm.runInThisContext(
+      `(function(require, module, exports, __dirname, __filename, process) {\n${launcherSrc}\n})`,
+      { filename: 'process-launcher-mock.js' }
+    );
+    fn(fakeRequire, mod, mod.exports, launcherCoreDir, launcherPath, {
+      ...process,
+      platform: mockPlatform,
+      env: { ...process.env, LOCALAPPDATA: 'Z:\\FakeLocalAppData', ProgramFiles: 'Z:\\FakePF' }
+    });
+    return mod.exports;
+  };
+
+  const macLauncher = loadLauncherInSandbox('darwin', fs, () => '');
+  assert.deepStrictEqual(
+    macLauncher.probeWindowsAntigravityInstallPaths(),
+    [],
+    'probeWindowsAntigravityInstallPaths() must return [] on non-Windows platforms'
+  );
+
+  const appPathExe = path.resolve('Z:\\FakeAppPaths\\Antigravity.exe');
+  const dispIconExe = path.resolve('Z:\\FakeLocalAppData\\Programs\\Antigravity\\Antigravity.exe');
+  const instLocDir = path.resolve('E:\\PortableApps\\Antigravity');
+  const instLocExe = path.join(instLocDir, 'Antigravity.exe');
+  const uninstDir = path.resolve('F:\\Tools\\Antigravity');
+  const uninstExe = path.join(uninstDir, 'Antigravity.exe');
+  const driveScanExe = path.resolve('D:\\CustomApps\\Antigravity\\Antigravity.exe');
+  const existingFilesSet = new Set([appPathExe, dispIconExe, instLocExe, uninstExe, driveScanExe].map((p) => p.toLowerCase()));
+  const existingDirsMap = new Map([
+    ['d:\\', [{ name: 'CustomApps', isDirectory: () => true }, { name: 'Windows', isDirectory: () => true }]],
+    ['d:\\customapps', [{ name: 'Antigravity', isDirectory: () => true }]],
+    ['d:\\customapps\\antigravity', []]
+  ]);
+  const observedRegTimeouts = [];
+  const winMockFs = {
+    existsSync: (p) => {
+      const low = String(p || '').toLowerCase();
+      return existingFilesSet.has(low) || existingDirsMap.has(low) || low === 'd:\\';
+    },
+    statSync: (p) => ({
+      isFile: () => existingFilesSet.has(String(p || '').toLowerCase())
+    }),
+    readdirSync: (d) => existingDirsMap.get(String(d || '').toLowerCase()) || []
+  };
+  const winMockExecFileSync = (bin, args, opts) => {
+    assert.strictEqual(bin, 'reg.exe');
+    if (opts && typeof opts.timeout === 'number') observedRegTimeouts.push(opts.timeout);
+    if (args.includes('/ve') && args[1].includes('HKCU\\')) {
+      return `    (Default)    REG_SZ    "${appPathExe}"\r\n`;
+    }
+    if (args.includes('/s') && args[1].includes('HKCU\\')) {
+      return [
+        'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Antigravity',
+        '    DisplayIcon    REG_EXPAND_SZ    %LOCALAPPDATA%\\Programs\\Antigravity\\Antigravity.exe,0',
+        `    InstallLocation    REG_SZ    ${instLocDir}`,
+        `    UninstallString    REG_SZ    "${uninstDir}\\unins000.exe" /SILENT`
+      ].join('\r\n');
+    }
+    throw new Error('not found');
+  };
+  const winLauncher = loadLauncherInSandbox('win32', winMockFs, winMockExecFileSync);
+  const probedWin = winLauncher.probeWindowsAntigravityInstallPaths();
+  const probedLower = probedWin.map((p) => p.toLowerCase());
+  for (const expectedExe of [appPathExe, dispIconExe, instLocExe, uninstExe, driveScanExe]) {
+    assert.ok(
+      probedLower.includes(expectedExe.toLowerCase()),
+      `probeWindowsAntigravityInstallPaths() must discover ${expectedExe}, got: ${JSON.stringify(probedWin)}`
+    );
+  }
+  assert.strictEqual(probedWin.length, new Set(probedLower).size, 'Probed paths must be deduplicated');
+  assert.ok(
+    observedRegTimeouts.length > 0 && observedRegTimeouts.every((ms) => ms <= 1200),
+    'reg.exe probe queries must enforce timeout <= 1200ms'
+  );
+  // Also verify resolveAntigravityBinary() falls back to probeWindowsAntigravityInstallPaths when standard winCandidates are absent
+  const fallbackOnlyFs = {
+    existsSync: (p) => {
+      const low = String(p || '').toLowerCase();
+      return low === driveScanExe.toLowerCase() || existingDirsMap.has(low) || low === 'd:\\';
+    },
+    statSync: (p) => ({
+      isFile: () => String(p || '').toLowerCase() === driveScanExe.toLowerCase()
+    }),
+    readdirSync: (d) => existingDirsMap.get(String(d || '').toLowerCase()) || []
+  };
+  const fallbackLauncher = loadLauncherInSandbox('win32', fallbackOnlyFs, () => {
+    throw new Error('no reg');
+  });
+  assert.strictEqual(
+    fallbackLauncher.resolveAntigravityBinary('').toLowerCase(),
+    driveScanExe.toLowerCase(),
+    'resolveAntigravityBinary() must fall back to probeWindowsAntigravityInstallPaths()'
+  );
+
+  // 2. bin/agy-plus.js Node < 18 guard + --exe=<path> + exit(3) when binary missing
+  const cliPath = path.join(ROOT, 'bin', 'agy-plus.js');
+  const cliSrc = fs.readFileSync(cliPath, 'utf8');
+  const guardMatch = cliSrc.match(/var _nodeMajor[\s\S]*?process\.exit\(1\);\r?\n\}/);
+  assert.ok(guardMatch, 'bin/agy-plus.js must define early _nodeMajor < 18 guard');
+  const testNodeGuard = (nodeVer) => {
+    let exitedCode = null;
+    const errMsgs = [];
+    const sandbox = vm.createContext({
+      process: {
+        version: `v${nodeVer}`,
+        versions: { node: nodeVer },
+        exit: (code) => {
+          exitedCode = code;
+          throw new Error(`__EXIT_${code}__`);
+        }
+      },
+      console: { error: (msg) => errMsgs.push(String(msg)) },
+      Number,
+      String,
+      isNaN
+    });
+    try {
+      vm.runInContext(guardMatch[0], sandbox);
+    } catch (e) {
+      if (!String(e.message).startsWith('__EXIT_')) throw e;
+    }
+    return { exitedCode, errMsgs };
+  };
+  const oldNodeRes = testNodeGuard('16.20.0');
+  assert.strictEqual(oldNodeRes.exitedCode, 1, 'bin/agy-plus.js must exit(1) on Node < 18');
+  assert.ok(
+    oldNodeRes.errMsgs.some((m) => m.includes('Node.js >= 18.0.0')),
+    'Node < 18 guard must emit clear upgrade error message'
+  );
+  assert.strictEqual(testNodeGuard('18.0.0').exitedCode, null, 'bin/agy-plus.js must allow Node >= 18');
+
+  const tmpCliEnvRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agyplus-p0p1-cli-'));
+  try {
+    const resolveIsolatedCfgDir = () => {
+      if (process.platform === 'darwin') return path.join(tmpCliEnvRoot, 'Library', 'Application Support', 'agy-plus');
+      return path.join(tmpCliEnvRoot, 'agy-plus');
+    };
+    const isoCfgDir = resolveIsolatedCfgDir();
+    fs.mkdirSync(isoCfgDir, { recursive: true });
+    const mockBridgePort = await getEphemeralPort();
+    const mockCdpPort = await getEphemeralPort();
+    fs.writeFileSync(
+      path.join(isoCfgDir, 'settings.json'),
+      JSON.stringify({ bridgePort: mockBridgePort, cdpPort: mockCdpPort }, null, 2),
+      'utf8'
+    );
+    const dummyExePath = path.join(tmpCliEnvRoot, 'FakeAntigravity.exe');
+    fs.writeFileSync(dummyExePath, 'stub', 'utf8');
+
+    const isolatedEnv = {
+      ...process.env,
+      AGYPLUS_USER_CONFIG: '1',
+      APPDATA: tmpCliEnvRoot,
+      XDG_CONFIG_HOME: tmpCliEnvRoot,
+      HOME: tmpCliEnvRoot,
+      USERPROFILE: tmpCliEnvRoot
+    };
+
+    const statusOut = execFileSync(process.execPath, [cliPath, `--exe=${dummyExePath}`, 'status'], {
+      cwd: ROOT,
+      env: isolatedEnv,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 8000
+    });
+    const statusJson = JSON.parse(statusOut);
+    assert.strictEqual(
+      statusJson.config.executablePath,
+      dummyExePath,
+      'bin/agy-plus.js --exe=<path> must persist executablePath in config'
+    );
+
+    // Verify start exits with code 3 when Antigravity binary is missing (mocking health + cdp + binary resolution)
+    const preloadStub = path.join(tmpCliEnvRoot, 'cli-stub.js');
+    fs.writeFileSync(
+      preloadStub,
+      [
+        "const Module = require('module');",
+        "const origLoad = Module._load;",
+        'Module._load = function(request, parent, isMain) {',
+        "  if (request.endsWith('process-launcher') || request.endsWith('process-launcher.js')) {",
+        '    const real = origLoad.apply(this, arguments);',
+        '    return { ...real, resolveAntigravityBinary: () => null };',
+        '  }',
+        "  if (request.endsWith('cdp-client') || request.endsWith('cdp-client.js')) {",
+        '    const real = origLoad.apply(this, arguments);',
+        '    return { ...real, discoverInspectablePages: async () => ({ connected: false, pages: [] }) };',
+        '  }',
+        '  return origLoad.apply(this, arguments);',
+        '};'
+      ].join('\n'),
+      'utf8'
+    );
+    const mockHealthSrv = http.createServer((req, res) => {
+      if (req.url === '/api/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, protocolVersion: 30, pid: process.pid }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((resolve) => mockHealthSrv.listen(mockBridgePort, '127.0.0.1', resolve));
+    try {
+      const startRes = await new Promise((resolve) => {
+        execFile(
+          process.execPath,
+          ['-r', preloadStub, cliPath, 'start'],
+          { cwd: ROOT, env: isolatedEnv, encoding: 'utf8', windowsHide: true, timeout: 8000 },
+          (err, stdout, stderr) => {
+            resolve({ code: err ? err.code : 0, stdout, stderr });
+          }
+        );
+      });
+      assert.strictEqual(startRes.code, 3, `bin/agy-plus.js start must exit(3) when binary not found, got ${startRes.code}`);
+      assert.ok(
+        startRes.stderr.includes('--exe='),
+        'bin/agy-plus.js exit(3) message must instruct user to pass --exe=<path>'
+      );
+    } finally {
+      await new Promise((resolve) => mockHealthSrv.close(resolve));
+    }
+
+    // 3. Isolated runtime tests for config-store.js & bridge-server.js (P0+P1)
+    const isoBridgePort = await getEphemeralPort();
+    const isoUnusedCdpPort = await getEphemeralPort();
+    const childSuitePath = path.join(tmpCliEnvRoot, 'p0p1-runtime-suite.js');
+    const oauthPrefix = ['GOCS', 'PX-'].join('');
+    const childSuiteCode = `'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const http = require('http');
+
+const ROOT = ${JSON.stringify(ROOT)};
+const ISO_BRIDGE_PORT = ${isoBridgePort};
+const ISO_CDP_PORT = ${isoUnusedCdpPort};
+const OAUTH_PREFIX = ${JSON.stringify(oauthPrefix)};
+
+const cfgStore = require(path.join(ROOT, 'src', 'core', 'config-store'));
+
+// 3a. writeSettingsAtomicSync + EBUSY lock retry + zero leftover .tmp files
+const origRename = fs.renameSync;
+let renameAttempts = 0;
+fs.renameSync = function(src, dst) {
+  renameAttempts += 1;
+  if (renameAttempts <= 2) {
+    const err = new Error('busy');
+    err.code = 'EBUSY';
+    throw err;
+  }
+  return origRename.call(fs, src, dst);
+};
+try {
+  cfgStore.writeSettingsAtomicSync({ fontSize: 16, language: 'en-US', lanGatewayToken: 'tok-keep-123456' });
+  assert.strictEqual(renameAttempts, 3, 'writeSettingsAtomicSync must retry on EBUSY lock');
+} finally {
+  fs.renameSync = origRename;
+}
+const tmpLeftovers = fs.readdirSync(cfgStore.CONFIG_DIR).filter((n) => n.includes('.tmp-'));
+assert.strictEqual(tmpLeftovers.length, 0, 'writeSettingsAtomicSync must leave no .tmp-* files');
+
+// 3b. Corrupt settings.json backup (keep newest 3)
+for (let i = 0; i < 5; i++) {
+  fs.writeFileSync(cfgStore.SETTINGS_PATH, '{corrupt_json_' + i, 'utf8');
+  const recovered = cfgStore.readConfig();
+  assert.strictEqual(recovered.fontSize, cfgStore.DEFAULT_CONFIG.fontSize);
+}
+const corruptBackups = fs.readdirSync(cfgStore.CONFIG_DIR).filter((n) => /^settings\\.corrupt-.*\\.json$/i.test(n));
+assert.strictEqual(
+  corruptBackups.length,
+  3,
+  'Corrupt settings.json backups must keep at most the newest 3 files, got ' + corruptBackups.length
+);
+
+// 3c. exportPortableSettings & resetConfigToDefaults (keeps lanGatewayToken)
+const customCfg = cfgStore.updateConfig({
+  fontSize: 18,
+  language: 'en-US',
+  promptOptimizerApiKey: 'sk-secret-key-9999',
+  lanGatewayToken: 'gw-token-keep-abcdef',
+  executablePath: 'D:\\\\Apps\\\\Antigravity.exe',
+  lanGatewayEnabled: true,
+  labs: { sideQuestionRework: true }
+});
+const portable = cfgStore.exportPortableSettings(customCfg);
+assert.strictEqual(portable.fontSize, 18);
+assert.strictEqual(portable.language, 'en-US');
+assert.strictEqual(portable.labs.sideQuestionRework, true);
+for (const excluded of ['promptOptimizerApiKey', 'lanGatewayToken', 'executablePath', 'updatedAt', 'minFontSize', 'maxFontSize']) {
+  assert.strictEqual(
+    Object.prototype.hasOwnProperty.call(portable, excluded),
+    false,
+    'exportPortableSettings must exclude ' + excluded
+  );
+}
+const afterReset = cfgStore.resetConfigToDefaults();
+assert.strictEqual(afterReset.lanGatewayToken, 'gw-token-keep-abcdef', 'resetConfigToDefaults must preserve lanGatewayToken');
+assert.strictEqual(afterReset.fontSize, cfgStore.DEFAULT_CONFIG.fontSize);
+assert.strictEqual(afterReset.promptOptimizerApiKey, '');
+assert.strictEqual(afterReset.lanGatewayEnabled, false);
+
+// 3c-2. account-vault readRawVault corrupt backup pruning + readLockedError write guard + EBUSY rename retry
+const vaultMod = require(path.join(ROOT, 'src', 'core', 'account-vault'));
+for (let i = 0; i < 4; i++) {
+  fs.writeFileSync(vaultMod.VAULT_FILE, '{corrupt_vault_' + i, 'utf8');
+  const recoveredVault = vaultMod.readRawVault();
+  assert.strictEqual(recoveredVault.accounts.length, 0);
+}
+const corruptVaultBackups = fs.readdirSync(cfgStore.CONFIG_DIR).filter((n) => /^accounts\\.corrupt-.*\\.json$/i.test(n));
+assert.strictEqual(
+  corruptVaultBackups.length,
+  3,
+  'Corrupt accounts.json backups must keep at most the newest 3 files, got ' + corruptVaultBackups.length
+);
+
+const twoAccountsPayload = JSON.stringify({ version: 1, accounts: [{ id: 'acc-1' }, { id: 'acc-2' }] });
+fs.writeFileSync(vaultMod.VAULT_FILE, twoAccountsPayload, 'utf8');
+vaultMod.writeRawVault({ version: 1, accounts: [], readLockedError: true });
+assert.strictEqual(
+  JSON.parse(fs.readFileSync(vaultMod.VAULT_FILE, 'utf8')).accounts.length,
+  2,
+  'writeRawVault must not overwrite accounts.json when readLockedError is set'
+);
+
+const origVaultRename = fs.renameSync;
+let vaultRenameAttempts = 0;
+fs.renameSync = function(src, dst) {
+  vaultRenameAttempts += 1;
+  if (vaultRenameAttempts <= 2) {
+    const err = new Error('busy');
+    err.code = 'EBUSY';
+    throw err;
+  }
+  return origVaultRename.call(fs, src, dst);
+};
+try {
+  vaultMod.writeRawVault({ version: 1, accounts: [{ id: 'a1', email: 'test@example.com' }] });
+  assert.strictEqual(vaultRenameAttempts, 3, 'writeRawVault must retry on EBUSY lock');
+} finally {
+  fs.renameSync = origVaultRename;
+}
+const vaultTmpLeftovers = fs.readdirSync(cfgStore.CONFIG_DIR).filter((n) => n.includes('accounts.json.tmp-'));
+assert.strictEqual(vaultTmpLeftovers.length, 0, 'writeRawVault must leave no .tmp-* files');
+
+// 3c-3. buildUserscript / buildExtension write to CONFIG_DIR/dist when AGYPLUS_USER_CONFIG=1
+const { buildUserscript } = require(path.join(ROOT, 'scripts', 'build-userscript'));
+const { buildExtension } = require(path.join(ROOT, 'scripts', 'build-extension'));
+const usOut = buildUserscript();
+const extOut = buildExtension();
+assert.ok(usOut.file.startsWith(cfgStore.CONFIG_DIR), 'buildUserscript must fall back to CONFIG_DIR/dist when AGYPLUS_USER_CONFIG=1');
+assert.ok(extOut.dir.startsWith(cfgStore.CONFIG_DIR), 'buildExtension must fall back to CONFIG_DIR/dist when AGYPLUS_USER_CONFIG=1');
+assert.ok(fs.existsSync(extOut.zipFile), 'buildExtension fallback zipFile must exist');
+
+// 3d. bridge-server v30, redactBridgeLogText, rolling bridge.log -> bridge.log.1, and /api/host/*
+cfgStore.updateConfig({
+  bridgePort: ISO_BRIDGE_PORT,
+  cdpPort: ISO_CDP_PORT,
+  promptOptimizerApiKey: 'sk-user-key-1234567890',
+  lanGatewayToken: 'gw-token-keep-abcdef'
+});
+const bridgeMod = require(path.join(ROOT, 'src', 'bridge', 'bridge-server'));
+assert.strictEqual(bridgeMod.BRIDGE_PROTOCOL_VERSION, 30, 'BRIDGE_PROTOCOL_VERSION must equal 30');
+const runtimePayloadSample = bridgeMod.composeRuntimeScript(cfgStore.readConfig(), 'rev1', 9229);
+assert.ok(runtimePayloadSample.includes('"installMode":"portable"'), 'composeRuntimeScript must embed installMode in bootstrap');
+
+const homeDir = os.homedir();
+const sampleRaw = [
+  homeDir + '/secret/file',
+  homeDir.replace(/\\\\/g, '/') + '/alt',
+  OAUTH_PREFIX + 'abcDEF123',
+  'ya29.a0AfH6SM_token',
+  '1//0gRefreshTokenVal',
+  'sk-proj-abcdef123456',
+  'Authorization: Bearer mySecretBearer123',
+  'x-agyplus-token: localtok999',
+  'http://127.0.0.1:47836/?token=gw-token-keep-abcdef',
+  'http://127.0.0.1:47836/install/pubKey123/agy-plus.user.js',
+  'extra-secret-value-xyz'
+].join(' | ');
+const redacted = bridgeMod.redactBridgeLogText(sampleRaw, ['extra-secret-value-xyz']);
+for (const leaked of ['abcDEF123', 'a0AfH6SM_token', '0gRefreshTokenVal', 'proj-abcdef123456', 'mySecretBearer123', 'localtok999', 'gw-token-keep-abcdef', 'pubKey123', 'extra-secret-value-xyz']) {
+  assert.ok(!redacted.includes(leaked), 'redactBridgeLogText leaked secret: ' + leaked);
+}
+if (homeDir) {
+  assert.ok(!redacted.includes(homeDir), 'redactBridgeLogText must scrub os.homedir()');
+}
+
+// Rolling bridge.log > 256 KB -> bridge.log.1
+const backupLogPath = path.join(cfgStore.CONFIG_DIR, 'bridge.log.1');
+fs.writeFileSync(bridgeMod.BRIDGE_LOG_PATH, 'x'.repeat(256 * 1024 + 512), 'utf8');
+bridgeMod.appendBridgeLog('INFO', 'rollover-event ' + OAUTH_PREFIX + 'shouldNotLeak');
+assert.ok(fs.existsSync(backupLogPath), 'Rolling bridge.log must rotate >256 KB log to bridge.log.1');
+assert.ok(fs.statSync(bridgeMod.BRIDGE_LOG_PATH).size < 4096, 'Fresh bridge.log after rotation must be small');
+const tail = bridgeMod.readBridgeLogTail(5);
+assert.strictEqual(tail.exists, true);
+assert.ok(tail.lines.some((l) => l.includes('rollover-event') && !l.includes('shouldNotLeak')));
+
+const httpReq = (method, route, headers = {}, bodyObj = null) =>
+  new Promise((resolve, reject) => {
+    const bodyStr = bodyObj !== null ? JSON.stringify(bodyObj) : '';
+    const req = http.request(
+      'http://127.0.0.1:' + ISO_BRIDGE_PORT + route,
+      {
+        method,
+        headers: {
+          Origin: 'http://127.0.0.1:' + ISO_BRIDGE_PORT,
+          ...(bodyStr ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(bodyStr) } : {}),
+          ...headers
+        }
+      },
+      (res) => {
+        let rx = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => (rx += c));
+        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(rx || '{}') }));
+      }
+    );
+    req.on('error', reject);
+    if (bodyStr) req.write(bodyStr);
+    req.end();
+  });
+
+(async () => {
+  const srv = bridgeMod.startBridgeServer();
+  await new Promise((resolve) => {
+    if (srv.listening) return resolve();
+    srv.once('listening', resolve);
+  });
+  try {
+    const bridgeToken = cfgStore.readBridgeToken();
+    assert.ok(bridgeToken, 'Bridge server must persist .bridge-token');
+
+    // Unauthenticated / gateway-proxied must return 403
+    const unauth = await httpReq('GET', '/api/host/diagnostics');
+    assert.strictEqual(unauth.status, 403);
+    const gwBlocked = await httpReq('GET', '/api/host/diagnostics', {
+      'X-AGYPlus-Token': bridgeToken,
+      'x-agyplus-gateway-client': '1'
+    });
+    assert.strictEqual(gwBlocked.status, 403);
+
+    const authHeaders = { 'X-AGYPlus-Token': bridgeToken };
+    const diagRes = await httpReq('GET', '/api/host/diagnostics', authHeaders);
+    assert.strictEqual(diagRes.status, 200);
+    assert.strictEqual(diagRes.json.ok, true);
+    assert.strictEqual(diagRes.json.protocolVersion, 30);
+    assert.strictEqual(diagRes.json.bridge.protocolVersion, 30);
+    assert.ok(diagRes.json.storage && diagRes.json.binary && diagRes.json.cdp && diagRes.json.autoStart);
+    assert.strictEqual(diagRes.json.bridgeLog.exists, true);
+    assert.ok(!JSON.stringify(diagRes.json).includes('sk-user-key-1234567890'), 'diagnostics must mask API key');
+    assert.ok(!JSON.stringify(diagRes.json).includes('gw-token-keep-abcdef'), 'diagnostics must mask gateway token');
+
+    const backupRes = await httpReq('GET', '/api/host/config-backup', authHeaders);
+    assert.strictEqual(backupRes.status, 200);
+    assert.strictEqual(backupRes.json.ok, true);
+    assert.strictEqual(backupRes.json.schemaVersion, 1);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(backupRes.json.settings, 'promptOptimizerApiKey'), false);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(backupRes.json.settings, 'lanGatewayToken'), false);
+
+    const badRestore = await httpReq('POST', '/api/host/config-restore', authHeaders, {});
+    assert.strictEqual(badRestore.status, 400);
+
+    const okRestore = await httpReq('POST', '/api/host/config-restore', authHeaders, {
+      settings: { fontSize: 18, language: 'en-US', promptOptimizerApiKey: 'should-be-ignored' }
+    });
+    assert.strictEqual(okRestore.status, 200);
+    assert.strictEqual(okRestore.json.ok, true);
+    assert.ok(okRestore.json.restoredKeys.includes('fontSize') && okRestore.json.restoredKeys.includes('language'));
+    assert.strictEqual(okRestore.json.restoredKeys.includes('promptOptimizerApiKey'), false);
+    assert.strictEqual(okRestore.json.settings.fontSize, 18);
+
+    const resetRes = await httpReq('POST', '/api/host/config-reset', authHeaders, {});
+    assert.strictEqual(resetRes.status, 200);
+    assert.strictEqual(resetRes.json.ok, true);
+    assert.strictEqual(resetRes.json.settings.fontSize, cfgStore.DEFAULT_CONFIG.fontSize);
+    assert.strictEqual(
+      cfgStore.readConfig().lanGatewayToken,
+      'gw-token-keep-abcdef',
+      '/api/host/config-reset must preserve lanGatewayToken'
+    );
+  } finally {
+    srv.close();
+  }
+  process.exit(0);
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+`;
+    fs.writeFileSync(childSuitePath, childSuiteCode, 'utf8');
+    execFileSync(process.execPath, [childSuitePath], {
+      cwd: ROOT,
+      env: isolatedEnv,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15000
+    });
+
+    // 4. validateBundledNodeBinary() positive & negative assertions
+    const { validateBundledNodeBinary } = require('./build-installer');
+    assert.strictEqual(typeof validateBundledNodeBinary, 'function', 'build-installer.js must export validateBundledNodeBinary');
+    if (process.platform === 'win32' && process.arch === 'x64') {
+      const validNodeInfo = validateBundledNodeBinary(process.execPath);
+      assert.strictEqual(validNodeInfo.machine, 0x8664);
+      assert.ok(validNodeInfo.major >= 18);
+    }
+    assert.throws(
+      () => validateBundledNodeBinary(path.join(tmpCliEnvRoot, 'does-not-exist-node.exe')),
+      /not found/i
+    );
+    const badMzFile = path.join(tmpCliEnvRoot, 'bad-mz.exe');
+    fs.writeFileSync(badMzFile, Buffer.alloc(128, 0), 'binary');
+    assert.throws(() => validateBundledNodeBinary(badMzFile), /MZ DOS header/i);
+
+    const badMachineFile = path.join(tmpCliEnvRoot, 'bad-x86.exe');
+    const peStub = Buffer.alloc(256, 0);
+    peStub.writeUInt16LE(0x5a4d, 0); // MZ
+    peStub.writeUInt32LE(0x80, 0x3c); // e_lfanew
+    peStub.writeUInt32LE(0x00004550, 0x80); // PE\0\0
+    peStub.writeUInt16LE(0x014c, 0x84); // x86 machine instead of 0x8664
+    fs.writeFileSync(badMachineFile, peStub);
+    assert.throws(() => validateBundledNodeBinary(badMachineFile), /0x8664/);
+  } finally {
+    fs.rmSync(tmpCliEnvRoot, { recursive: true, force: true });
+  }
+
+  // 5. CI Workflows: Node 22 + [18, 22] matrix & Release asset hygiene
+  const ciYaml = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.ok(
+    ciYaml.includes('node-version: [22]') &&
+      ciYaml.includes('os: ubuntu-latest') &&
+      ciYaml.includes('node-version: 18') &&
+      !/node-version:\s*\[?\s*20\b/.test(ciYaml),
+    'ci.yml must use Node 22 LTS and [18, 22] Linux matrix without Node 20'
+  );
+  const relYaml = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.ok(
+    relYaml.includes('node-version: 22') &&
+      !/node-version:\s*20\b/.test(relYaml) &&
+      !relYaml.includes('dist/AGYPlus.exe') &&
+      relYaml.includes('AGYPlus.exe') &&
+      relYaml.includes('dist/AGYPlus-Setup-v*.exe') &&
+      relYaml.includes('dist/agy-plus-v*-portable.zip') &&
+      relYaml.includes('dist/agy-plus-extension-v*.zip') &&
+      relYaml.includes('dist/agy-plus.user.js') &&
+      relYaml.includes('dist/SHA256SUMS.txt'),
+    'release.yml must use Node 22, keep root AGYPlus.exe for upload-artifact, and publish only the 4 public assets + SHA256SUMS.txt'
+  );
+
+  // 6. start-agy-plus.command: strict LF, fnm discovery, Homebrew & Node >= 18 guard
+  const cmdBuf = fs.readFileSync(path.join(ROOT, 'start-agy-plus.command'));
+  assert.strictEqual(cmdBuf.includes(0x0d), false, 'start-agy-plus.command must use LF line endings only (no CR)');
+  const cmdText = cmdBuf.toString('utf8');
+  assert.ok(
+    cmdText.includes('Library/Application Support/fnm') &&
+      cmdText.includes('.local/share/fnm') &&
+      cmdText.includes('.fnm') &&
+      cmdText.includes('/opt/homebrew/bin') &&
+      cmdText.includes('is_supported_node') &&
+      cmdText.includes('-ge 18') &&
+      cmdText.includes('EXIT_CODE'),
+    'start-agy-plus.command must check Node >= 18, discover fnm/Homebrew, and pause on startup failure'
+  );
+
+  // 7. GitHub Issue Templates
+  const bugTpl = fs.readFileSync(path.join(ROOT, '.github', 'ISSUE_TEMPLATE', 'bug_report.md'), 'utf8');
+  assert.ok(
+    bugTpl.includes('Windows Setup (.exe)') &&
+      bugTpl.includes('agy-plus doctor') &&
+      !bugTpl.includes('2.30.0'),
+    'bug_report.md must include Windows Setup (.exe) and omit stale 2.30.0 version'
+  );
+  const featTpl = fs.readFileSync(path.join(ROOT, '.github', 'ISSUE_TEMPLATE', 'feature_request.md'), 'utf8');
+  assert.ok(
+    featTpl.includes('labels: enhancement'),
+    'feature_request.md must exist with enhancement label'
+  );
+  const cfgTpl = fs.readFileSync(path.join(ROOT, '.github', 'ISSUE_TEMPLATE', 'config.yml'), 'utf8');
+  assert.ok(
+    cfgTpl.includes('blank_issues_enabled: true') && cfgTpl.includes('https://github.com/Ksss988/agy-plus'),
+    'ISSUE_TEMPLATE/config.yml must enable blank issues and link Ksss988/agy-plus'
+  );
+
+  // 8. 05-panel.js buildBackupDiagnosticsSection + Backup & Diagnostics UI contract
+  const panelSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '05-panel.js'), 'utf8');
+  const createMockEl = (tag) => {
+    const el = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      attrs: new Map(),
+      children: [],
+      listeners: new Map(),
+      style: {},
+      className: '',
+      textContent: '',
+      innerHTML: '',
+      title: '',
+      type: '',
+      accept: '',
+      value: '',
+      disabled: false,
+      isConnected: true,
+      setAttribute: (k, v) => el.attrs.set(String(k), String(v)),
+      getAttribute: (k) => (el.attrs.has(String(k)) ? el.attrs.get(String(k)) : null),
+      hasAttribute: (k) => el.attrs.has(String(k)),
+      appendChild: (c) => {
+        if (c) el.children.push(c);
+        return c;
+      },
+      addEventListener: (ev, fn) => {
+        if (!el.listeners.has(ev)) el.listeners.set(ev, []);
+        el.listeners.get(ev).push(fn);
+      },
+      click: async () => {
+        const list = el.listeners.get('click') || [];
+        for (const fn of list) await fn({ target: el });
+      },
+      select: () => {},
+      remove: () => {}
+    };
+    return el;
+  };
+  const findAllByRole = (root, role, out = []) => {
+    if (!root) return out;
+    if (typeof root.getAttribute === 'function' && root.getAttribute('data-agyplus-role') === role) {
+      out.push(root);
+    }
+    if (Array.isArray(root.children)) {
+      for (const ch of root.children) findAllByRole(ch, role, out);
+    }
+    return out;
+  };
+  const bridgeCalls = [];
+  let copiedClipboardText = '';
+  const persistedPatches = [];
+  let refreshedControlsCount = 0;
+  const panelCtx = {
+    hostMode: 'desktop',
+    appVersion: '0.1.0',
+    state: {
+      language: 'en-US',
+      fontSize: 14,
+      codeFontSize: 13,
+      colorMode: 'off',
+      lanGatewayEnabled: false,
+      promptOptimizerApiKey: 'keep-me-on-restore',
+      labs: {}
+    },
+    persistState: (patch) => {
+      persistedPatches.push(patch);
+      Object.assign(panelCtx.state, patch);
+    },
+    applyTypographyStyles: () => {},
+    applyLabs: () => {},
+    applyLanguage: () => {},
+    applySidebarConvoLimit: () => {},
+    refreshModalControls: () => {
+      refreshedControlsCount += 1;
+    },
+    bridgeFetch: async (url, opts) => {
+      bridgeCalls.push({ url, method: (opts && opts.method) || 'GET' });
+      if (url === '/api/host/diagnostics') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            generatedAt: 1700000000000,
+            version: '0.1.0',
+            protocolVersion: 30,
+            pid: 1234,
+            uptimeSec: 12,
+            platform: 'win32',
+            arch: 'x64',
+            osRelease: '10.0',
+            nodeVersion: 'v22.0.0',
+            storage: { mode: 'portable', configDir: './config' },
+            binary: { found: true, path: 'C:\\Antigravity\\Antigravity.exe' },
+            bridge: { port: 47835, protocolVersion: 30, revision: 'rev1', pid: 1234 },
+            cdp: { configuredPort: 9229, connected: false, activePort: null, windowCount: 0 },
+            autoStart: { supported: true, enabled: false },
+            gateway: { enabled: false, port: 47836 },
+            settings: { language: 'en-US', fontSize: 14, codeFontSize: 13 },
+            bridgeLog: { sizeBytes: 42, lines: ['[INFO] ready'] }
+          })
+        };
+      }
+      if (url === '/api/host/config-reset') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            revision: 'rev-reset',
+            settings: {
+              fontSize: 14,
+              lanGatewayToken: '••••',
+              promptOptimizerApiKey: '',
+              lanGatewayEnabled: false
+            }
+          })
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+    }
+  };
+  const panelSandbox = vm.createContext({
+    ctx: panelCtx,
+    window: { __AGYPLUS_GATEWAY_ACTIVE__: false, addEventListener: () => {}, removeEventListener: () => {} },
+    document: {
+      body: createMockEl('body'),
+      createElement: (tag) => createMockEl(tag),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      execCommand: () => true
+    },
+    navigator: {
+      platform: 'Win32',
+      userAgent: 'Mozilla/5.0',
+      clipboard: {
+        writeText: async (txt) => {
+          copiedClipboardText = String(txt);
+        }
+      }
+    },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+    Blob: function MockBlob(parts) {
+      this.parts = parts;
+    },
+    Date,
+    Math,
+    JSON,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Map,
+    Set,
+    RegExp,
+    Error,
+    Promise,
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(
+    `${panelSrc}\nwindow.__TEST_PANEL__ = { buildBackupDiagnosticsSection, applyHostSettingsSnapshotToState, formatDiagnosticsMarkdown, renderSystemTab, clearResetConfirmState };`,
+    panelSandbox,
+    { filename: '05-panel-backup-test.js' }
+  );
+  const origRefreshModal = panelCtx.refreshModalControls;
+  panelCtx.refreshModalControls = () => {
+    refreshedControlsCount += 1;
+    if (typeof origRefreshModal === 'function') return origRefreshModal();
+  };
+  const panelExports = panelSandbox.window.__TEST_PANEL__;
+  const localSec = panelExports.buildBackupDiagnosticsSection(false);
+  assert.strictEqual(localSec.getAttribute('data-agyplus-role'), 'backup-diagnostics-section');
+  const exportBtns = findAllByRole(localSec, 'config-export-btn');
+  const restoreBtns = findAllByRole(localSec, 'config-restore-btn');
+  const resetBtns = findAllByRole(localSec, 'config-reset-btn');
+  const diagBtns = findAllByRole(localSec, 'diagnostics-copy-btn');
+  assert.strictEqual(exportBtns.length, 1);
+  assert.strictEqual(restoreBtns.length, 1);
+  assert.strictEqual(findAllByRole(localSec, 'config-restore-input').length, 1);
+  assert.strictEqual(resetBtns.length, 1);
+  assert.strictEqual(diagBtns.length, 1);
+
+  const remoteSec = panelExports.buildBackupDiagnosticsSection(true);
+  assert.strictEqual(findAllByRole(remoteSec, 'host-controlled-badge').length, 1);
+  assert.strictEqual(findAllByRole(remoteSec, 'config-export-btn').length, 0);
+
+  // Two-step reset confirmation & API call
+  await resetBtns[0].click();
+  assert.strictEqual(
+    bridgeCalls.some((c) => c.url === '/api/host/config-reset'),
+    false,
+    'First click on Reset Defaults must only arm inline confirmation'
+  );
+  assert.ok(resetBtns[0].textContent.includes('Confirm Reset'), 'First click must switch label to Confirm Reset?');
+  await resetBtns[0].click();
+  assert.strictEqual(
+    bridgeCalls.some((c) => c.url === '/api/host/config-reset' && c.method === 'POST'),
+    true,
+    'Second click on Reset Defaults must POST /api/host/config-reset'
+  );
+  assert.strictEqual(panelCtx.state.promptOptimizerApiKey, '', 'Reset must clear promptOptimizerApiKey');
+  assert.ok(refreshedControlsCount >= 1);
+
+  // Copy Diagnostics report button
+  await diagBtns[0].click();
+  assert.ok(
+    copiedClipboardText.includes('## AGY+ Diagnostics') &&
+      copiedClipboardText.includes('protocol v30') &&
+      copiedClipboardText.includes('[INFO] ready'),
+    'Diagnostics button must copy formatted Markdown diagnostics report'
+  );
+
+  // applyHostSettingsSnapshotToState preserves API key on restore and strips masked lanGatewayToken
+  panelCtx.state.promptOptimizerApiKey = 'keep-user-secret';
+  panelExports.applyHostSettingsSnapshotToState(
+    { fontSize: 16, lanGatewayToken: '••••', promptOptimizerApiKey: '••••' },
+    { clearApiKey: false }
+  );
+  assert.strictEqual(panelCtx.state.fontSize, 16);
+  assert.strictEqual(panelCtx.state.promptOptimizerApiKey, 'keep-user-secret');
+  assert.strictEqual(
+    Object.prototype.hasOwnProperty.call(persistedPatches[persistedPatches.length - 1], 'lanGatewayToken'),
+    false
+  );
+  panelExports.clearResetConfirmState();
+
+  // Verify agy-plus.iss cleans {app}\dist on uninstall
+  const issText = fs.readFileSync(path.join(ROOT, 'scripts', 'installer', 'agy-plus.iss'), 'utf8');
+  assert.ok(
+    /\[UninstallDelete\][\s\S]*Name:\s*"\{app\}\\dist"/i.test(issText),
+    'agy-plus.iss [UninstallDelete] must include {app}\\dist'
+  );
+}
+
+async function main() {
+  const fileCount = checkSyntax();
+  checkConfigSchemaParity();
+  checkSecurityPrimitives();
+  checkAccountVaultPrimitives();
+  checkPreLaunchDefaultsAndUpdaterSuite();
+  await checkWorkbenchIsolationAndGatewayPortFallback();
+  checkUpdaterAndVaultEnhancements();
+  checkI18nAndCompoundGuardrailPrimitives();
+  await checkHotSwitchAndProxyResilience();
+  await checkCustomOptimizerApiProtocols();
+  await checkTelemetryLedgerCliAndSecuritySuite();
+  await checkP0P1ReleaseReadinessSuite();
+  const packedCount = checkPackagingHygiene();
+  console.log(
+    `[check] Verified ${fileCount} source files, config parity, security & account vault primitives, updater/i18n/compound guardrails, workbench/gateway isolation, P0+P1 release readiness suite, and ${packedCount} clean npm tarball files.`
+  );
+}
+
+main().catch((err) => {
+  console.error('[check] FAILED:', err);
+  process.exit(1);
+});

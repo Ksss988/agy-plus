@@ -59,7 +59,11 @@ const reverseMap = new Map();
 const LOWER_WORDS_EXCLUDE = new Set([
   'on', 'in', 'to', 'at', 'by', 'for', 'with', 'as', 'system',
   'review', 'active', 'browser', 'global', 'including', 'and',
-  'or', 'file', 'files', 'help', 'app', 'plan', 'search'
+  'or', 'file', 'files', 'help', 'app', 'plan', 'search',
+  'schedule', 'automation', 'project', 'compact', 'swarm',
+  'goal', 'boost', 'learn', 'teamwork', 'plugin', 'plugins',
+  'self', 'research', 'clear', 'reset', 'new', 'open', 'edit',
+  'run', 'test', 'build', 'debug', 'status', 'doctor', 'update'
 ]);
 
 for (const [k, v] of map.entries()) {
@@ -81,6 +85,25 @@ for (const [oldZh, enKey] of Object.entries(legacyReverseSource)) {
 const longEntries = Array.from(map.entries())
   .filter(([k, v]) => k.length > 15 && k.includes(' ') && k !== v && !v.includes(k))
   .sort((a, b) => b[0].length - a[0].length);
+
+const longEntriesByLeadToken = new Map();
+const miscLongEntries = [];
+for (let i = 0; i < longEntries.length; i += 1) {
+  const [k, v] = longEntries[i];
+  const leadMatch = k.match(/^([A-Za-z0-9]+)(?=[^A-Za-z0-9])/);
+  const record = [k, v, i];
+  if (leadMatch && leadMatch[1].length <= 24) {
+    const token = leadMatch[1].toLowerCase();
+    let bucket = longEntriesByLeadToken.get(token);
+    if (!bucket) {
+      bucket = [];
+      longEntriesByLeadToken.set(token, bucket);
+    }
+    bucket.push(record);
+  } else {
+    miscLongEntries.push(record);
+  }
+}
 
 const i18nCache = window.__AGYPLUS_I18N_CACHE__ || {
   origTextMap: new WeakMap(),
@@ -205,17 +228,49 @@ function translateSubTerm(s) {
   return map.get(n) || lowerMap.get(n.toLowerCase()) || s;
 }
 
+function translateUsageLimitPhrase(text) {
+  const trimmed = text.trim();
+  if (/^daily\s+limit$/i.test(trimmed)) return '每日限额';
+  if (/^weekly\s+limit$/i.test(trimmed)) return map.get('Weekly limit') || '周限额';
+  const limit = trimmed.match(/^([0-9]+)(?:[- ]*(s|sec|seconds?|m|min|minutes?|h|hr|hours?|d|days?|w|weeks?))\s+limit$/i);
+  if (!limit) return null;
+  const u = limit[2].toLowerCase();
+  const unitZh = /^w/.test(u)
+    ? '周'
+    : /^d/.test(u)
+    ? '天'
+    : /^h/.test(u)
+    ? '小时'
+    : /^m/.test(u)
+    ? '分钟'
+    : '秒';
+  return `${limit[1]} ${unitZh}限额`;
+}
+
+function translateUsageResetPhrase(text) {
+  const reset = text.trim().match(/^(?:Resets|Refreshes)\s+in\s+(.+)$/i);
+  if (!reset) return null;
+  const rawDur = reset[1].trim().replace(/\.$/, '');
+  if (/^(?:less than a minute|<\s*1\s*m(?:in(?:ute)?s?)?)$/i.test(rawDur)) {
+    return '不到 1 分钟后重置';
+  }
+  const duration = formatUsageDuration(rawDur);
+  return duration ? duration + ' 后重置' : null;
+}
+
 function translateUsageText(value) {
-  const limit = value.match(/^([0-9]+)(?:h|[- ]hours?)\s+limit$/i);
-  if (limit) return limit[1] + ' 小时限额';
+  const combined = value.match(/^(.+?),\s*((?:resets|refreshes)\s+in\s+.+)$/i);
+  if (combined) {
+    const leftZh = translateUsageLimitPhrase(combined[1]);
+    const rightZh = translateUsageResetPhrase(combined[2]);
+    if (leftZh && rightZh) return `${leftZh}，${rightZh}`;
+  }
+  const limitOnly = translateUsageLimitPhrase(value);
+  if (limitOnly && !/^(?:daily|weekly)\s+limit$/i.test(value.trim())) return limitOnly;
   const remaining = value.match(/^([0-9]+(?:\.[0-9]+)?\s*%|%)\s+left$/i);
   if (remaining) return remaining[1] + ' 剩余';
-  const reset = value.match(/^(?:Resets|Refreshes)\s+in\s+(.+)$/i);
-  if (reset) {
-    if (/^less than a minute\.?$/i.test(reset[1].trim())) return '不到 1 分钟后重置';
-    const duration = formatUsageDuration(reset[1].replace(/\.$/, ''));
-    if (duration) return duration + ' 后重置';
-  }
+  const resetOnly = translateUsageResetPhrase(value);
+  if (resetOnly) return resetOnly;
   const quotaDesc = value.match(
     /^You (?:have )?(used some of|used all of|reached|not used any of|haven't used any of) your (weekly|5-hour|five-hour|daily) limit(?:,\s*it will fully refresh in\s+(.+?))?\.?$/i
   );
@@ -240,7 +295,7 @@ function translateUsageText(value) {
       return `您${stateZh}${periodZh}。`;
     }
     const durRaw = quotaDesc[3].trim().replace(/\.$/, '');
-    const durZh = /^less than a minute$/i.test(durRaw)
+    const durZh = /^(?:less than a minute|<\s*1\s*m(?:in(?:ute)?s?)?)$/i.test(durRaw)
       ? '不到 1 分钟'
       : formatUsageDuration(durRaw) || durRaw;
     return `您${stateZh}${periodZh}，将在 ${durZh} 后完全刷新。`;
@@ -248,12 +303,42 @@ function translateUsageText(value) {
   return null;
 }
 
+const PERMISSION_TARGET_ZH = {
+  'read access to this path': '读取此路径',
+  'write access to this path': '写入此路径',
+  'reading this url': '读取此 URL',
+  'executing actions on this url': '在此 URL 上执行操作',
+  'browser downloads from this site': '从此站点通过浏览器下载文件',
+  'running this command': '运行此命令',
+  'running this command outside the sandbox': '在沙盒外运行此命令',
+  'using this mcp tool': '使用此 MCP 工具',
+  'a one-time administrator (uac) elevation': '一次性管理员 (UAC) 提权',
+  'access to this resource': '访问此资源'
+};
+
 function translateDynamicString(valNorm, node) {
   if (!valNorm || isFilePathOrUri(valNorm)) return null;
+  if (/^\/[a-z][a-z0-9_:-]*$/.test(valNorm)) return null;
+  if (node) {
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    if (el && typeof el.closest === 'function') {
+      if (
+        (el.closest('[data-testid="menu-option-label"]') &&
+          !el.closest('[data-testid="menu-category-row"]') &&
+          !/^(?:Sign in to |Reconnect |Authentication required$)/i.test(valNorm)) ||
+        el.closest('[data-mention-menu] [data-testid="hover-card-title"]')
+      ) {
+        return null;
+      }
+    }
+  }
   const valLower = valNorm.toLowerCase();
 
   if (valLower === 'yet' && node && node.parentElement && node.parentElement.closest('[data-testid="sidecar-list-empty"]')) {
     return '';
+  }
+  if (valLower === 'new' && node && node.parentElement && node.parentElement.closest('[data-testid="sidecar-new-button"]')) {
+    return '新建';
   }
   if (valNorm === 'Type' && node && node.parentElement && node.parentElement.querySelector('code')) {
     return '输入';
@@ -351,7 +436,13 @@ function translateDynamicString(valNorm, node) {
   if (/^Hide\s+breakdown(s)?$/i.test(valNorm)) return '收起细目';
   if (/^Show\s+breakdown(s)?$/i.test(valNorm)) return '显示细目';
   if (/^Hide\s+tools$/i.test(valNorm)) return '收起工具';
+  if ((m = valNorm.match(/^Expand\s*\((\d+)\)$/i))) return `展开 (${m[1]})`;
   if ((m = valNorm.match(/^See all\s*\((\d+)\)$/i))) return `显示全部 (${m[1]})`;
+  if ((m = valNorm.match(/^(\d+)\s+tasks?\s+running$/i))) return `${m[1]} 个任务运行中`;
+  if ((m = valNorm.match(/^Forked from\s+(.+)$/i))) return `分叉自 ${m[1]}`;
+  if ((m = valNorm.match(/^Updated\s+(.+)$/i))) return `更新于 ${m[1]}`;
+  if ((m = valNorm.match(/^Marked\s+(\d+)\s+conversations?\s+as\s+read$/i))) return `已将 ${m[1]} 个会话标为已读`;
+  if ((m = valNorm.match(/^(\d+)\s+unread\s+conversations?$/i))) return `${m[1]} 个未读会话已在上方展示`;
   if ((m = valNorm.match(/^(?:\+\s*)?See\s+(\d+)\s+more(?:\s+(.+))?$/i))) {
     return (/^\+/.test(valNorm) ? '+ ' : '') + `展开另外 ${m[1]} 项`;
   }
@@ -375,6 +466,83 @@ function translateDynamicString(valNorm, node) {
     return m[1] + (uMap[m[2].toLowerCase()] || m[2]);
   }
   if (/^just now$/i.test(valNorm)) return '刚刚';
+  if ((m = valNorm.match(/^(Low|Medium|High|Extra|Max)\s*\u00b7\s*(.+)$/i))) {
+    return `${translateSubTerm(m[1])} \u00b7 ${m[2]}`;
+  }
+  if ((m = valNorm.match(/^(\d+)\s+models\s+selected$/i))) return `已选择 ${m[1]} 个模型`;
+  if ((m = valNorm.match(/^Select model with\s+(.+)$/i))) return `使用 ${m[1]} 选择模型`;
+  if ((m = valNorm.match(/^(.+?)\s+will be removed from Antigravity on\s+(.+?)\.?$/i))) {
+    return `${m[1]} 将于 ${m[2]} 从 Antigravity 下线。`;
+  }
+  if ((m = valNorm.match(/^([A-Za-z]+),\s*voice\s+(\d+)\s+of\s+(\d+)$/i))) {
+    return `${m[1]}，第 ${m[2]} / ${m[3]} 个音色`;
+  }
+  if ((m = valNorm.match(/^Use\s+(Fola|Arlo|Cleo|Finn|Gero|Lora|Neno|Olin|Tari)$/))) {
+    return `使用 ${m[1]}`;
+  }
+  if ((m = valNorm.match(/^Voice speed,\s*(.+)$/i))) return `语速，${m[1]}`;
+  if ((m = valNorm.match(/^(Mute|Unmute)\s+(.+)$/i))) {
+    return `${/^mute$/i.test(m[1]) ? '静音' : '取消静音'} ${translateSubTerm(m[2])}`;
+  }
+  if ((m = valNorm.match(/^(\d+)\s+calls?\s*\u00b7\s*([\d.]+\s*MB)$/i))) return `${m[1]} 通通话 \u00b7 ${m[2]}`;
+  if ((m = valNorm.match(/^Deleted\s+(\d+)\s+recordings?\s*\(([\d.]+\s*MB)\)$/i))) {
+    return `已删除 ${m[1]} 条录音（${m[2]}）`;
+  }
+  if ((m = valNorm.match(/^This deletes\s+(\d+)\s+call recordings?\s*\(([\d.]+\s*MB)\)\s+from your machine\.\s*You can't undo this\.$/i))) {
+    return `这将从您的设备删除 ${m[1]} 条通话录音（${m[2]}），此操作无法撤销。`;
+  }
+  if ((m = valNorm.match(/^Save rule to always allow\s+(.+)\?$/i))) {
+    const tZh = PERMISSION_TARGET_ZH[m[1].trim().toLowerCase()];
+    return tZh ? `保存规则以始终允许${tZh}吗？` : `保存规则以始终允许 ${m[1]} 吗？`;
+  }
+  if ((m = valNorm.match(/^Allow\s+(.+)\?$/i))) {
+    const tZh = PERMISSION_TARGET_ZH[m[1].trim().toLowerCase()];
+    return tZh ? `允许${tZh}吗？` : `允许 ${m[1]} 吗？`;
+  }
+  if ((m = valNorm.match(/^Requesting permission to\s+(read|write|run \(unsandboxed\)|run|use|download from|grant administrator access for|access)\s+(.+)$/i))) {
+    const actMap = {
+      read: '读取',
+      write: '写入',
+      run: '运行',
+      'run (unsandboxed)': '在沙盒外运行',
+      use: '使用',
+      'download from': '从此来源下载',
+      'grant administrator access for': '授予管理员权限给',
+      access: '访问'
+    };
+    return `正在请求权限以${actMap[m[1].toLowerCase()] || '访问'} ${m[2]}`;
+  }
+  if ((m = valNorm.match(/^Agent needs permission to act on\s+(.+)$/i))) return `智能体需要权限才能操作 ${m[1]}`;
+  if ((m = valNorm.match(/^Yes,\s*allow downloads from\s+(.+?)\s+for this run$/i))) return `是，本次运行允许从 ${m[1]} 下载`;
+  if ((m = valNorm.match(/^Yes,\s*allow downloads from\s+(.+?)\s+in this conversation$/i))) return `是，在当前对话中允许从 ${m[1]} 下载`;
+  if ((m = valNorm.match(/^Yes,\s*always allow downloads from\s+(.+)$/i))) return `是，始终允许从 ${m[1]} 下载`;
+  if ((m = valNorm.match(/^Yes,\s*save rule for\s+'(.+?)'\s+in this conversation$/i))) return `是，在当前对话中为 '${m[1]}' 保存规则`;
+  if ((m = valNorm.match(/^Yes,\s*save rule for\s+'(.+?)'\s+globally$/i))) return `是，为 '${m[1]}' 保存全局规则`;
+  if ((m = valNorm.match(/^Yes,\s*and always allow\s+'(.+?)'\s+in this conversation$/i))) return `是，并在当前对话中始终允许 '${m[1]}'`;
+  if ((m = valNorm.match(/^Yes,\s*and always allow\s+'(.+?)'$/i))) return `是，并始终允许 '${m[1]}'`;
+  if ((m = valNorm.match(/^Yes,\s*allow\s+(.+?)\s+in this conversation$/i))) return `是，在当前对话中允许 ${m[1]}`;
+  if ((m = valNorm.match(/^Yes,\s*always allow\s+(.+)$/i))) return `是，始终允许 ${m[1]}`;
+  if ((m = valNorm.match(/^Conflicts with your configured Ask permission:\s*(.+)$/i))) return `与您配置的询问权限规则冲突：${m[1]}`;
+  if ((m = valNorm.match(/^Requires manual confirmation:\s*(.+)$/i))) return `需要手动确认：${m[1]}`;
+  if ((m = valNorm.match(/^Failed to save cloud permission settings:\s*(.+)$/i))) return `保存云端权限设置失败：${m[1]}`;
+  if ((m = valNorm.match(/^(\d+)\s+projects$/i))) return `${m[1]} 个项目`;
+  if ((m = valNorm.match(/^(\d+)\s+tools?\s+disabled$/i))) return `${m[1]} 个工具已禁用`;
+  if ((m = valNorm.match(/^(Enable|Disable)\s+(.+?)\s+tool for\s+(.+)$/i))) {
+    return `为 ${m[3]} ${/^enable$/i.test(m[1]) ? '启用' : '禁用'} ${m[2]} 工具`;
+  }
+  if ((m = valNorm.match(/^Auth code for\s+(.+)$/i))) return `${m[1]} 的授权码`;
+  if ((m = valNorm.match(/^Searching as\s+(.+)$/i))) return `正在以 ${m[1]} 身份搜索`;
+  if ((m = valNorm.match(/^Sign in to\s+(.+)$/i))) return `登录 ${m[1]}`;
+  if ((m = valNorm.match(/^Reconnect\s+(.+)$/i))) return `重新连接 ${m[1]}`;
+  if ((m = valNorm.match(/^Unable to search\s+(@\S+)$/i))) return `无法搜索 ${m[1]}`;
+  if ((m = valNorm.match(/^System default\s*\((.+)\)$/i))) return `系统默认（${m[1]}）`;
+  if ((m = valNorm.match(/^No audio from\s+(.+)$/i))) return `未检测到来自 ${m[1]} 的音频`;
+  if ((m = valNorm.match(/^Show\s+(\d+)\s+earlier steps?$/i))) return `显示前 ${m[1]} 个步骤`;
+  if ((m = valNorm.match(/^(\d+)\s+browser steps?$/i))) return `${m[1]} 个浏览器步骤`;
+  if ((m = valNorm.match(/^Start Best-of-(\d+)$/i))) return `启动 ${m[1]} 模型对比 (Best-of-${m[1]})`;
+  if ((m = valNorm.match(/^Hey\s+(.+?),\s*what should we build today\?$/i))) return `你好 ${m[1]}，今天我们构建点什么？`;
+  if ((m = valNorm.match(/^Welcome back,\s*(.+?)\.\s*Where should we pick up\?$/i))) return `欢迎回来，${m[1]}。我们从哪里继续？`;
+  if ((m = valNorm.match(/^Good to see you,\s*(.+?)\.\s*What's next\?$/i))) return `很高兴见到你，${m[1]}。接下来做什么？`;
   if (
     /^(?:(Exploring|Explored|Editing|Edited|Running|Ran)\s+)?(\d+)\s+(files?|folders?|searches?|commands?|tasks?|pages?|browsers?|images?|actions?|artifacts?)(?:,\s*(?:(Exploring|Explored|Editing|Edited|Running|Ran)\s+)?(\d+)\s+(files?|folders?|searches?|commands?|tasks?|pages?|browsers?|images?|actions?|artifacts?))*$/i.test(
       valNorm
@@ -412,11 +580,46 @@ function translateDynamicString(valNorm, node) {
   if (valNorm.length > 15 && valNorm.includes(' ')) {
     const isTruncated = (valNorm.endsWith('...') || valNorm.endsWith('…')) && valNorm.length >= 35;
     const cleanVal = isTruncated ? valNorm.replace(/(\.\.\.|…)$/, '').trim().toLowerCase() : '';
-    for (const [key, translated] of longEntries) {
-      if (key.length <= valNorm.length && valNorm.includes(key)) {
-        return valNorm.split(key).join(translated);
-      } else if (isTruncated && cleanVal.length >= 30 && key.toLowerCase().startsWith(cleanVal)) {
-        return translated;
+    const wordTokens = valNorm.toLowerCase().match(/[a-z0-9]+/g);
+    let candidateBuckets = null;
+    if (wordTokens && wordTokens.length > 0) {
+      let seenTokens = null;
+      for (let ti = 0; ti < wordTokens.length; ti += 1) {
+        const tok = wordTokens[ti];
+        const b = longEntriesByLeadToken.get(tok);
+        if (!b) continue;
+        if (!candidateBuckets) {
+          candidateBuckets = [b];
+          seenTokens = new Set([tok]);
+        } else if (!seenTokens.has(tok)) {
+          seenTokens.add(tok);
+          candidateBuckets.push(b);
+        }
+      }
+    }
+    if (miscLongEntries.length > 0) {
+      if (!candidateBuckets) candidateBuckets = [miscLongEntries];
+      else candidateBuckets.push(miscLongEntries);
+    }
+    if (candidateBuckets) {
+      let candidates;
+      if (candidateBuckets.length === 1) {
+        candidates = candidateBuckets[0];
+      } else {
+        candidates = [];
+        for (let bi = 0; bi < candidateBuckets.length; bi += 1) {
+          const arr = candidateBuckets[bi];
+          for (let ai = 0; ai < arr.length; ai += 1) candidates.push(arr[ai]);
+        }
+        candidates.sort((a, b) => a[2] - b[2]);
+      }
+      for (let ci = 0; ci < candidates.length; ci += 1) {
+        const [key, translated] = candidates[ci];
+        if (key.length <= valNorm.length && valNorm.includes(key)) {
+          return valNorm.split(key).join(translated);
+        } else if (isTruncated && cleanVal.length >= 30 && key.toLowerCase().startsWith(cleanVal)) {
+          return translated;
+        }
       }
     }
   }
@@ -426,8 +629,13 @@ function translateDynamicString(valNorm, node) {
 }
 
 function translateContextMenuItems(items) {
-  if (!Array.isArray(items) || ctx.state.language === 'en-US') return items;
-  return items.map((item) => {
+  if (!Array.isArray(items)) return items;
+  const isNativePreview = Boolean(ctx.state && ctx.state.nativePreviewMode);
+  const isEn = isNativePreview || ctx.state.language === 'en-US';
+  const filtered = isNativePreview
+    ? items.filter((item) => !item || item.id !== 'agyplus-project-pin')
+    : items;
+  return filtered.map((item) => {
     if (!item || typeof item !== 'object') return item;
     const next = { ...item };
     if (typeof next.label === 'string') {
@@ -437,9 +645,17 @@ function translateContextMenuItems(items) {
         trimmed = trimmed.replace(/\s*\((?:Default|默认)\)$/i, '').trim();
         isDefault = true;
       }
-      const zh = translateDynamicString(trimmed, null);
-      if (zh) {
-        next.label = isDefault ? `${zh} (默认)` : zh;
+      if (isEn) {
+        const en = reverseMap.get(trimmed);
+        if (en) {
+          next.label = isDefault ? `${en} (Default)` : en;
+        }
+      } else {
+        const origEn = reverseMap.get(trimmed) || trimmed;
+        const zh = translateDynamicString(origEn, null);
+        if (zh) {
+          next.label = isDefault ? `${zh} (默认)` : zh;
+        }
       }
     }
     if (Array.isArray(next.submenu)) next.submenu = translateContextMenuItems(next.submenu);
@@ -448,20 +664,56 @@ function translateContextMenuItems(items) {
   });
 }
 
-try {
-  if (window.electronNative && !window.electronNative._agyplusCtxMenuHooked) {
-    const origShow = window.electronNative.showContextMenu;
-    if (typeof origShow === 'function') {
-      window.electronNative._agyplusCtxMenuHooked = true;
-      window.electronNative.showContextMenu = function (items) {
-        try {
-          items = translateContextMenuItems(items);
-        } catch {}
-        return origShow.call(this, items);
-      };
+ctx.translateContextMenuItems = translateContextMenuItems;
+
+ctx.installContextMenuI18nHook = function installContextMenuI18nHook() {
+  try {
+    let ryaName = window.__AGYPLUS_CTX_MENU_BUILDER_NAME__;
+    let origRya = window.__AGYPLUS_ORIG_CTX_MENU_BUILDER__;
+    if (!origRya || !ryaName) {
+      if (
+        typeof window.RYa === 'function' &&
+        !window.RYa.__agyplusWrapped &&
+        Function.prototype.toString.call(window.RYa).includes('-sub')
+      ) {
+        ryaName = 'RYa';
+        origRya = window.RYa;
+      } else {
+        for (const k of Object.getOwnPropertyNames(window)) {
+          try {
+            const v = window[k];
+            if (typeof v === 'function' && !v.__agyplusWrapped) {
+              const s = Function.prototype.toString.call(v);
+              if (s.includes('-sub') && s.includes('.submenu=') && s.includes('accelerator:')) {
+                ryaName = k;
+                origRya = v;
+                break;
+              }
+            }
+          } catch {}
+        }
+      }
+      if (ryaName && origRya) {
+        window.__AGYPLUS_CTX_MENU_BUILDER_NAME__ = ryaName;
+        window.__AGYPLUS_ORIG_CTX_MENU_BUILDER__ = origRya;
+      }
     }
-  }
-} catch {}
+    if (ryaName && typeof origRya === 'function') {
+      const wrappedRya = function agyplusNativeMenuBuilderWrapper(a, b, c) {
+        const res = origRya.call(this, a, b, c);
+        try {
+          return translateContextMenuItems(res);
+        } catch {
+          return res;
+        }
+      };
+      wrappedRya.__agyplusWrapped = true;
+      window[ryaName] = wrappedRya;
+    }
+  } catch {}
+};
+
+ctx.installContextMenuI18nHook();
 
 function isIsolatedElementSelf(el) {
   if (!el || el.nodeType !== 1) return false;
@@ -530,7 +782,7 @@ function processTextNode(node, targetLang, skipIsolationCheck = false) {
       node.nodeValue = nextVal;
     }
   } else {
-    const fallbackVal = raw || origRec.raw || origRec.origEn;
+    const fallbackVal = (origRec && (origRec.raw || origRec.origEn)) || raw;
     lastZhTextMap.set(node, fallbackVal);
     if (node.nodeValue !== fallbackVal) {
       node.nodeValue = fallbackVal;
@@ -604,7 +856,7 @@ function processElementAttrs(el, targetLang, skipIsolationCheck = false) {
         entry.lastZh = zh;
         if (current !== zh) el.setAttribute(attr, zh);
       } else {
-        const fallbackAttr = current || entry.origRaw || entry.origEn;
+        const fallbackAttr = (entry && (entry.origRaw || entry.origEn)) || current;
         entry.lastZh = fallbackAttr;
         if (current !== fallbackAttr) el.setAttribute(attr, fallbackAttr);
       }
@@ -676,11 +928,12 @@ ctx.setLanguage = function setLanguage(nextLang, notifyBridge = true) {
   if (typeof ctx.syncAllComposerQuotaPills === 'function') ctx.syncAllComposerQuotaPills();
   if (typeof ctx.syncDraftQueueUi === 'function') ctx.syncDraftQueueUi();
   if (typeof ctx.syncConvoQuickTools === 'function') ctx.syncConvoQuickTools();
+  if (typeof ctx.syncProjectPinRowIndicators === 'function') ctx.syncProjectPinRowIndicators();
   if (typeof ctx.refreshModalControls === 'function') ctx.refreshModalControls();
 };
 
 ctx.handleDomMutations = function handleDomMutations(mutations) {
-  const lang = ctx.state.language;
+  const lang = ctx.state.nativePreviewMode ? 'en-US' : ctx.state.language;
   for (const m of mutations) {
     if (ctx.isInsideExt(m.target)) continue;
     if (m.type === 'childList') {

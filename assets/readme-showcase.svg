@@ -1,0 +1,90 @@
+<svg width="960" height="440" viewBox="0 0 960 440" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect width="960" height="440" rx="16" fill="#0B101B" />
+  <rect x="0.75" y="0.75" width="958.5" height="438.5" rx="15.25" stroke="#1E293B" stroke-width="1.5" />
+  <!-- Top Window Bar -->
+  <rect x="1" y="1" width="958" height="36" rx="15" fill="#0F172A" />
+  <circle cx="22" cy="19" r="5" fill="#EF4444" opacity="0.85" />
+  <circle cx="38" cy="19" r="5" fill="#F59E0B" opacity="0.85" />
+  <circle cx="54" cy="19" r="5" fill="#10B981" opacity="0.85" />
+  <text x="480" y="23" text-anchor="middle" fill="#94A3B8" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" font-weight="600">Antigravity Workbench  ·  AGY+ 零侵入增强已挂载</text>
+  <rect x="836" y="9" width="106" height="20" rx="10" fill="#172554" stroke="#38BDF8" stroke-opacity="0.4" />
+  <text x="889" y="23" text-anchor="middle" fill="#7DD3FC" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11" font-weight="600">Alt+N 原版对比</text>
+
+  <!-- Left Sidebar -->
+  <rect x="1" y="37" width="248" height="402" fill="#0D1424" />
+  <line x1="249" y1="37" x2="249" y2="439" stroke="#1E293B" />
+  <!-- 3-State Monitor Bar -->
+  <rect x="14" y="50" width="68" height="24" rx="6" fill="#132238" stroke="#38BDF8" stroke-opacity="0.35" />
+  <circle cx="25" cy="62" r="3.5" fill="#38BDF8" />
+  <text x="34" y="66" fill="#E2E8F0" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11">运行 2</text>
+  <rect x="88" y="50" width="68" height="24" rx="6" fill="#112428" stroke="#34D399" stroke-opacity="0.35" />
+  <circle cx="99" cy="62" r="3.5" fill="#34D399" />
+  <text x="108" y="66" fill="#E2E8F0" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11">后台 1</text>
+  <rect x="162" y="50" width="74" height="24" rx="6" fill="#1E1B38" stroke="#818CF8" stroke-opacity="0.4" />
+  <circle cx="173" cy="62" r="3.5" fill="#818CF8" />
+  <text x="182" y="66" fill="#E2E8F0" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11">未读 3</text>
+
+  <!-- Sidebar Sections -->
+  <text x="16" y="98" fill="#64748B" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11" font-weight="600">项目 · 支持项目内独立置顶</text>
+  <rect x="12" y="108" width="224" height="30" rx="7" fill="#162033" />
+  <text x="24" y="127" fill="#F8FAFC" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12">★ 核心架构重构与性能优化</text>
+  <rect x="12" y="144" width="224" height="28" rx="7" fill="transparent" />
+  <text x="24" y="162" fill="#94A3B8" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12">多端响应式面板交互适配</text>
+  <text x="24" y="192" fill="#94A3B8" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12">自动化回归测试门禁补齐</text>
+
+  <!-- Bottom Multi-Account & AGY+ Card -->
+  <rect x="12" y="274" width="224" height="106" rx="10" fill="#111A2E" stroke="#334155" />
+  <text x="24" y="295" fill="#F8FAFC" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" font-weight="600">多账号秒切 · 免关窗重登</text>
+  <rect x="176" y="282" width="48" height="17" rx="5" fill="#312E81" />
+  <text x="200" y="294" text-anchor="middle" fill="#C7D2FE" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="10" font-weight="700">ULTRA</text>
+  <text x="24" y="319" fill="#38BDF8" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11">Gemini   周 86%  ·  5h 94%</text>
+  <text x="24" y="339" fill="#34D399" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11">Claude   周 79%  ·  5h 91%</text>
+  <rect x="24" y="350" width="200" height="22" rx="6" fill="#1E293B" />
+  <text x="124" y="365" text-anchor="middle" fill="#93C5FD" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11">⚡ 智能推荐：优先消耗临期额度</text>
+
+  <rect x="12" y="390" width="224" height="34" rx="8" fill="url(#btnGrad)" />
+  <text x="124" y="411" text-anchor="middle" fill="#090E1A" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12" font-weight="700">AGY+ 控制中心  (Alt+P)</text>
+
+  <!-- Main Chat Area -->
+  <!-- Top-Right Quick Tools -->
+  <rect x="708" y="50" width="232" height="26" rx="7" fill="#111A2E" stroke="#1E293B" />
+  <text x="824" y="67" text-anchor="middle" fill="#94A3B8" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11">会话监测  ·  轮次大纲  ·  导出 MD</text>
+
+  <!-- User Bubble -->
+  <rect x="440" y="92" width="500" height="42" rx="10" fill="#172554" />
+  <text x="458" y="117" fill="#E0F2FE" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12.5">帮我梳理当前模块的异步并发瓶颈，并给出零破坏性的重构方案</text>
+
+  <!-- Assistant Response Card -->
+  <rect x="274" y="150" width="666" height="118" rx="12" fill="#111827" stroke="#1E293B" />
+  <text x="294" y="178" fill="#F1F5F9" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="13" font-weight="600">已完成调用链路分析，定位到 2 处串行阻塞点：</text>
+  <text x="294" y="202" fill="#94A3B8" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12">1. 批量状态刷新已改为按需合并请求，消除重复轮询开销；</text>
+  <text x="294" y="222" fill="#94A3B8" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12">2. 界面字号、代码高亮与中英双语词条支持实时无感切换。</text>
+  <!-- Per-Turn Telemetry Bar -->
+  <rect x="294" y="236" width="292" height="22" rx="6" fill="#0B1324" stroke="#1E293B" />
+  <text x="440" y="251" text-anchor="middle" fill="#38BDF8" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11">耗时 42秒  |  输出 14.8k  |  56.4 tok/s</text>
+
+  <!-- Composer Area -->
+  <rect x="274" y="286" width="666" height="136" rx="12" fill="#111A2E" stroke="#334155" />
+  <text x="294" y="315" fill="#cbd5e1" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="12.5">继续补充边界单元测试，完成后运行全量校验...</text>
+  <!-- Queue Badge -->
+  <rect x="780" y="298" width="144" height="24" rx="6" fill="#1E293B" />
+  <text x="852" y="314" text-anchor="middle" fill="#FBBF24" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11">待发指令队列 (2 条)</text>
+
+  <!-- Composer Bottom Pills -->
+  <line x1="274" y1="376" x2="940" y2="376" stroke="#1E293B" />
+  <rect x="290" y="387" width="92" height="24" rx="6" fill="#172554" />
+  <text x="336" y="403" text-anchor="middle" fill="#7DD3FC" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11" font-weight="600">✨ 一键润色</text>
+  <rect x="390" y="387" width="92" height="24" rx="6" fill="#1E293B" />
+  <text x="436" y="403" text-anchor="middle" fill="#CBD5E1" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11">⚡ 快捷模板</text>
+  <rect x="572" y="387" width="168" height="24" rx="6" fill="#0F2922" stroke="#10B981" stroke-opacity="0.35" />
+  <text x="656" y="403" text-anchor="middle" fill="#6EE7B7" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11">配额 94% · 3h18m 重置</text>
+  <rect x="748" y="387" width="176" height="24" rx="6" fill="#172036" stroke="#818CF8" stroke-opacity="0.35" />
+  <text x="836" y="403" text-anchor="middle" fill="#C7D2FE" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="11">◉ 上下文 64k / 256k · 压缩</text>
+
+  <defs>
+    <linearGradient id="btnGrad" x1="12" y1="390" x2="236" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#34D399" />
+    </linearGradient>
+  </defs>
+</svg>

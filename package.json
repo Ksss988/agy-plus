@@ -1,17 +1,59 @@
 {
   "name": "agy-plus",
   "version": "0.1.0",
-  "description": "AgyPlus (AGY+) — Non-invasive CDP Desktop Enhancer & Companion for Google Antigravity IDE / App / agy CLI",
+  "description": "AGY+ (Unofficial) — Zero-Invasion Productivity Companion for Google Antigravity Desktop, CLI & Web",
+  "author": "Ksss988",
   "main": "src/bridge/bridge-server.js",
   "bin": {
     "agy-plus": "./bin/agy-plus.js"
   },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "scripts/build-launcher.js",
+    "scripts/build-extension.js",
+    "scripts/build-userscript.js",
+    "scripts/serve-userscript.js",
+    "assets/",
+    "docs/",
+    "AGYPlus.exe",
+    "start-agy-plus.command",
+    "README*.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
   "scripts": {
     "start": "node bin/agy-plus.js start",
+    "stop": "node bin/agy-plus.js stop",
     "daemon": "node bin/agy-plus.js daemon",
     "reload": "node bin/agy-plus.js reload",
+    "off": "node bin/agy-plus.js off",
+    "on": "node bin/agy-plus.js on",
+    "autostart": "node bin/agy-plus.js autostart",
     "status": "node bin/agy-plus.js status",
-    "test": "node scripts/check.js"
+    "doctor": "node bin/agy-plus.js doctor",
+    "update": "node bin/agy-plus.js update",
+    "test": "node scripts/check.js",
+    "build:launcher": "node scripts/build-launcher.js",
+    "build:installer": "node scripts/build-installer.js",
+    "build:userscript": "node scripts/build-userscript.js",
+    "build:extension": "node scripts/build-extension.js",
+    "build:portable": "node scripts/build-portable.js",
+    "build:release": "node scripts/build-portable.js",
+    "serve:userscript": "node scripts/serve-userscript.js"
+  },
+  "homepage": "https://github.com/Ksss988/agy-plus#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ksss988/agy-plus.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Ksss988/agy-plus/issues"
   },
   "keywords": [
     "antigravity",

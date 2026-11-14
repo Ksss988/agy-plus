@@ -1,9 +1,11 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const PORTABLE_CONFIG_DIR = path.join(PROJECT_ROOT, 'config');
+const IS_INSTALLED_IN_NODE_MODULES = /[\\/](node_modules|_npx)([\\/]|$)/i.test(PROJECT_ROOT);
 
 function resolveUserOsConfigDir() {
   const home = os.homedir();
@@ -19,7 +21,7 @@ function resolveUserOsConfigDir() {
 }
 
 function resolveStoragePaths() {
-  if (process.env.AGYPLUS_USER_CONFIG !== '1') {
+  if (process.env.AGYPLUS_USER_CONFIG !== '1' && !IS_INSTALLED_IN_NODE_MODULES) {
     try {
       if (!fs.existsSync(PORTABLE_CONFIG_DIR)) {
         fs.mkdirSync(PORTABLE_CONFIG_DIR, { recursive: true });
@@ -42,15 +44,39 @@ function resolveStoragePaths() {
 }
 
 const { configDir: CONFIG_DIR, settingsPath: SETTINGS_PATH } = resolveStoragePaths();
+const BRIDGE_TOKEN_PATH = path.join(CONFIG_DIR, '.bridge-token');
+
+function generateRandomToken(byteLen = 18) {
+  return crypto.randomBytes(byteLen).toString('base64url');
+}
+
+function writeBridgeToken(token) {
+  ensureStorageDir();
+  const value = String(token || '').trim() || crypto.randomBytes(24).toString('hex');
+  try {
+    fs.writeFileSync(BRIDGE_TOKEN_PATH, value, { encoding: 'utf8', mode: 0o600 });
+  } catch {}
+  return value;
+}
+
+function readBridgeToken() {
+  try {
+    if (fs.existsSync(BRIDGE_TOKEN_PATH)) {
+      return fs.readFileSync(BRIDGE_TOKEN_PATH, 'utf8').trim();
+    }
+  } catch {}
+  return '';
+}
 
 const DEFAULT_LABS = {
-  conversationForking: true,
-  selectionQuoting: true,
-  chapterNavigator: true,
-  splitView: true,
-  bottomTerminal: true,
-  keybindingCustomization: true,
-  workspaceTools: true,
+  conversationForking: false,
+  sideQuestionRework: false,
+  selectionQuoting: false,
+  chapterNavigator: false,
+  splitView: false,
+  bottomTerminal: false,
+  keybindingCustomization: false,
+  workspaceTools: false,
   thoughtSteering: false,
   developerTools: false
 };
@@ -67,6 +93,8 @@ const DEFAULT_CONFIG = {
   customChatWidthEnabled: false,
   customChatWidthPx: 960,
   sidebarProjectMaxConvos: 6,
+  projectStepwiseExpandEnabled: true,
+  projectPinnedCascadeIds: [],
   colorMode: 'off',
   colorfulMode: false,
   compactMode: false,
@@ -75,21 +103,39 @@ const DEFAULT_CONFIG = {
   pastePlainTextFix: false,
   promptOptimizerEnabled: true,
   promptOptimizerProvider: 'native',
+  promptOptimizerApiType: 'openai',
   promptOptimizerBaseUrl: 'https://api.openai.com/v1',
   promptOptimizerApiKey: '',
   promptOptimizerModel: 'gpt-4o-mini',
   quotaMonitorEnabled: true,
   draftQueueEnabled: true,
-  taskCompleteNotify: true,
+  taskCompleteNotify: false,
   convoQuickToolsEnabled: true,
   telemetryPillEnabled: true,
+  turnTelemetryBadgeEnabled: true,
   promptSnippetsEnabled: true,
   thinScrollbars: true,
+  stickyCodeHeader: true,
+  codeSyntaxTheme: 'default',
+  sendKeyMode: 'enter',
+  smartScrollLock: true,
+  streamerPrivacyMode: false,
+  unreadSectionTopEnabled: true,
+  sidebarMonitorBarEnabled: true,
+  sharedBrowserSessionEnabled: true,
+  quotaSwitchBannerEnabled: true,
+  codeBlockActionsEnabled: true,
+  chimeSoundPreset: 'harmonic',
   language: 'zh-CN',
   labs: { ...DEFAULT_LABS },
   cdpPort: 9229,
   bridgePort: 47835,
+  lanGatewayEnabled: false,
+  lanGatewayToken: '',
   proxyUrl: '',
+  githubRepo: '',
+  autoCheckUpdate: true,
+  autoInstallUpdate: false,
   autoAcceptSafe: false,
   autoRetryInterrupted: false,
   executablePath: '',
@@ -117,6 +163,66 @@ function normalizeColorMode(mode) {
 function normalizeLanguage(lang) {
   if (lang === 'en-US' || lang === 'en') return 'en-US';
   return 'zh-CN';
+}
+
+function detectDefaultLanguage() {
+  const envLocale = String(
+    process.env.AGYPLUS_LANG || process.env.LC_ALL || process.env.LANG || ''
+  ).trim();
+  if (envLocale && !/^(?:C|POSIX)(?:\.|$)/i.test(envLocale)) {
+    return /^zh/i.test(envLocale) ? 'zh-CN' : 'en-US';
+  }
+  try {
+    const intlLocale = String(Intl.DateTimeFormat().resolvedOptions().locale || '').trim();
+    if (intlLocale) {
+      return /^zh/i.test(intlLocale) ? 'zh-CN' : 'en-US';
+    }
+  } catch {}
+  return 'zh-CN';
+}
+
+function normalizeGithubRepo(rawRepo) {
+  const raw = String(rawRepo ?? '').trim();
+  if (!raw || /[<>\\\r\n\0]/.test(raw)) return '';
+
+  let candidate = raw;
+  const urlMatch = candidate.match(
+    /^(?:git\+)?https?:\/\/(?:www\.)?github\.com\/([^/\s#?]+)\/([^/\s#?]+?)(?:\.git)?(?:\/.*)?$/i
+  );
+  if (urlMatch) {
+    candidate = `${urlMatch[1]}/${urlMatch[2]}`;
+  } else if (/^github:/i.test(candidate)) {
+    candidate = candidate.slice('github:'.length).replace(/\.git$/i, '').replace(/\/+$/, '');
+  } else {
+    candidate = candidate.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
+  }
+
+  const parts = candidate.split('/');
+  if (parts.length !== 2) return '';
+  const [owner, repo] = parts;
+  if (
+    !owner ||
+    !repo ||
+    owner === '.' ||
+    owner === '..' ||
+    repo === '.' ||
+    repo === '..' ||
+    !/^[A-Za-z0-9_.-]+$/.test(owner) ||
+    !/^[A-Za-z0-9_.-]+$/.test(repo)
+  ) {
+    return '';
+  }
+  return `${owner}/${repo}`;
+}
+
+function normalizeOptimizerApiType(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'openai-responses' || s === 'openai_responses' || s === 'responses') {
+    return 'openai-responses';
+  }
+  if (s === 'anthropic' || s === 'claude') return 'anthropic';
+  if (s === 'gemini' || s === 'google') return 'gemini';
+  return 'openai';
 }
 
 function normalizeLabs(labsPatch) {
@@ -156,6 +262,10 @@ function normalizeConfig(raw = {}) {
     10,
     DEFAULT_CONFIG.sidebarProjectMaxConvos
   );
+  base.projectStepwiseExpandEnabled = base.projectStepwiseExpandEnabled !== false;
+  base.projectPinnedCascadeIds = Array.isArray(raw.projectPinnedCascadeIds)
+    ? [...new Set(raw.projectPinnedCascadeIds.map((id) => String(id || '').trim()).filter(Boolean))]
+    : [];
   base.customChatWidthEnabled = Boolean(base.customChatWidthEnabled);
   base.colorMode = normalizeColorMode(raw.colorMode);
   base.colorfulMode = base.colorMode !== 'off';
@@ -165,6 +275,7 @@ function normalizeConfig(raw = {}) {
   base.pastePlainTextFix = Boolean(base.pastePlainTextFix);
   base.promptOptimizerEnabled = base.promptOptimizerEnabled !== false;
   base.promptOptimizerProvider = base.promptOptimizerProvider === 'custom' ? 'custom' : 'native';
+  base.promptOptimizerApiType = normalizeOptimizerApiType(base.promptOptimizerApiType);
   base.promptOptimizerBaseUrl = String(
     base.promptOptimizerBaseUrl ?? DEFAULT_CONFIG.promptOptimizerBaseUrl
   ).trim();
@@ -173,17 +284,53 @@ function normalizeConfig(raw = {}) {
     String(base.promptOptimizerModel ?? '').trim() || DEFAULT_CONFIG.promptOptimizerModel;
   base.quotaMonitorEnabled = base.quotaMonitorEnabled !== false;
   base.draftQueueEnabled = base.draftQueueEnabled !== false;
-  base.taskCompleteNotify = base.taskCompleteNotify !== false;
+  base.taskCompleteNotify = Boolean(base.taskCompleteNotify);
   base.convoQuickToolsEnabled = base.convoQuickToolsEnabled !== false;
   base.telemetryPillEnabled = base.telemetryPillEnabled !== false;
+  base.turnTelemetryBadgeEnabled = base.turnTelemetryBadgeEnabled !== false;
   base.promptSnippetsEnabled = base.promptSnippetsEnabled !== false;
   base.autoAcceptSafe = Boolean(base.autoAcceptSafe);
   base.autoRetryInterrupted = Boolean(base.autoRetryInterrupted);
   base.thinScrollbars = base.thinScrollbars !== false;
+  base.stickyCodeHeader = base.stickyCodeHeader !== false;
+  base.codeSyntaxTheme = ['default', 'one-dark', 'github', 'dracula'].includes(base.codeSyntaxTheme)
+    ? base.codeSyntaxTheme
+    : 'default';
+  base.sendKeyMode = base.sendKeyMode === 'ctrl-enter' ? 'ctrl-enter' : 'enter';
+  base.smartScrollLock = base.smartScrollLock !== false;
+  base.streamerPrivacyMode = Boolean(base.streamerPrivacyMode);
+  base.unreadSectionTopEnabled = base.unreadSectionTopEnabled !== false;
+  base.sidebarMonitorBarEnabled = base.sidebarMonitorBarEnabled !== false;
+  base.sharedBrowserSessionEnabled = base.sharedBrowserSessionEnabled !== false;
+  base.quotaSwitchBannerEnabled = base.quotaSwitchBannerEnabled !== false;
+  base.codeBlockActionsEnabled = base.codeBlockActionsEnabled !== false;
+  base.lanGatewayEnabled = Boolean(base.lanGatewayEnabled);
+  base.lanGatewayToken = String(base.lanGatewayToken ?? '').trim();
+  base.githubRepo = normalizeGithubRepo(base.githubRepo);
+  base.autoCheckUpdate = base.autoCheckUpdate !== false;
+  base.autoInstallUpdate = Boolean(base.autoInstallUpdate);
+  base.chimeSoundPreset = ['harmonic', 'crystal', 'terminal'].includes(base.chimeSoundPreset)
+    ? base.chimeSoundPreset
+    : 'harmonic';
   base.language = normalizeLanguage(base.language);
   base.labs = normalizeLabs(raw.labs);
   base.updatedAt = Number(raw.updatedAt) || 0;
   return base;
+}
+
+function maskSecretValue(val) {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  if (s.length <= 8) return '••••••••';
+  return `${s.slice(0, 4)}••••${s.slice(-4)}`;
+}
+
+function maskSensitiveConfig(cfg = {}) {
+  return {
+    ...cfg,
+    promptOptimizerApiKey: maskSecretValue(cfg.promptOptimizerApiKey),
+    lanGatewayToken: maskSecretValue(cfg.lanGatewayToken)
+  };
 }
 
 function ensureStorageDir() {
@@ -192,19 +339,140 @@ function ensureStorageDir() {
   }
 }
 
+const WIN_LOCK_ERROR_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const PORTABLE_EXCLUDED_KEYS = new Set([
+  'promptOptimizerApiKey',
+  'lanGatewayToken',
+  'executablePath',
+  'updatedAt',
+  'minFontSize',
+  'maxFontSize',
+  'defaultFontSize',
+  'minCodeFontSize',
+  'maxCodeFontSize',
+  'defaultCodeFontSize'
+]);
+
+function sleepSyncMs(ms) {
+  try {
+    const sab = new SharedArrayBuffer(4);
+    const view = new Int32Array(sab);
+    Atomics.wait(view, 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {}
+  }
+}
+
+function writeSettingsAtomicSync(settingsObj, targetPath = SETTINGS_PATH) {
+  const dir = path.dirname(targetPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const payload = JSON.stringify(settingsObj, null, 2);
+  const tmpPath = path.join(dir, `${path.basename(targetPath)}.tmp-${process.pid}-${Date.now()}`);
+  fs.writeFileSync(tmpPath, payload, 'utf8');
+
+  const maxRetries = 5;
+  try {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        fs.renameSync(tmpPath, targetPath);
+        return targetPath;
+      } catch (err) {
+        if (!WIN_LOCK_ERROR_CODES.has(err && err.code) || attempt === maxRetries) {
+          throw err;
+        }
+        sleepSyncMs(35 * (attempt + 1));
+      }
+    }
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {}
+  }
+  return targetPath;
+}
+
+function parseCorruptBackupStamp(filename) {
+  const m = String(filename || '').match(/^settings\.corrupt-(\d+)(?:-(\d+))?\.json$/i);
+  if (!m) return { ts: 0, seq: 0 };
+  return { ts: Number(m[1]) || 0, seq: Number(m[2]) || 0 };
+}
+
+function backupCorruptSettingsSync() {
+  try {
+    if (!fs.existsSync(SETTINGS_PATH)) return '';
+    const ts = Date.now();
+    let backupPath = path.join(CONFIG_DIR, `settings.corrupt-${ts}.json`);
+    let seq = 1;
+    while (fs.existsSync(backupPath)) {
+      backupPath = path.join(CONFIG_DIR, `settings.corrupt-${ts}-${seq}.json`);
+      seq += 1;
+    }
+    fs.copyFileSync(SETTINGS_PATH, backupPath);
+
+    const corruptFiles = fs
+      .readdirSync(CONFIG_DIR, { withFileTypes: true })
+      .filter((e) => e.isFile() && /^settings\.corrupt-.*\.json$/i.test(e.name))
+      .map((e) => {
+        const full = path.join(CONFIG_DIR, e.name);
+        let mtimeMs = 0;
+        try {
+          mtimeMs = fs.statSync(full).mtimeMs || 0;
+        } catch {}
+        return { name: e.name, full, mtimeMs, stamp: parseCorruptBackupStamp(e.name) };
+      })
+      .sort((a, b) => {
+        if (b.stamp.ts !== a.stamp.ts) return b.stamp.ts - a.stamp.ts;
+        if (b.stamp.seq !== a.stamp.seq) return b.stamp.seq - a.stamp.seq;
+        if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
+        return b.name.localeCompare(a.name);
+      });
+
+    for (const stale of corruptFiles.slice(3)) {
+      try {
+        fs.unlinkSync(stale.full);
+      } catch {}
+    }
+    return backupPath;
+  } catch {
+    return '';
+  }
+}
+
 function readConfig() {
   ensureStorageDir();
   if (!fs.existsSync(SETTINGS_PATH)) {
-    const initial = normalizeConfig();
-    fs.writeFileSync(SETTINGS_PATH, JSON.stringify(initial, null, 2), 'utf8');
+    const initial = normalizeConfig({
+      lanGatewayToken: generateRandomToken(16),
+      language: detectDefaultLanguage()
+    });
+    writeSettingsAtomicSync(initial);
     return initial;
   }
   try {
     const raw = fs.readFileSync(SETTINGS_PATH, 'utf8');
     const parsed = JSON.parse(raw);
-    return normalizeConfig(parsed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Settings JSON root must be an object');
+    }
+    const normalized = normalizeConfig(parsed);
+    if (!normalized.lanGatewayToken) {
+      normalized.lanGatewayToken = generateRandomToken(16);
+      writeSettingsAtomicSync(normalized);
+    }
+    return normalized;
   } catch {
-    return normalizeConfig();
+    backupCorruptSettingsSync();
+    const reset = normalizeConfig({
+      lanGatewayToken: generateRandomToken(16),
+      language: detectDefaultLanguage()
+    });
+    writeSettingsAtomicSync(reset);
+    return reset;
   }
 }
 
@@ -220,18 +488,74 @@ function updateConfig(patch = {}) {
     labs: nextLabs,
     updatedAt: Date.now()
   });
+  if (!merged.lanGatewayToken) {
+    merged.lanGatewayToken = current.lanGatewayToken || generateRandomToken(16);
+  }
   ensureStorageDir();
-  fs.writeFileSync(SETTINGS_PATH, JSON.stringify(merged, null, 2), 'utf8');
+  writeSettingsAtomicSync(merged);
   return merged;
+}
+
+function exportPortableSettings(rawConfig) {
+  const source =
+    rawConfig && typeof rawConfig === 'object' && !Array.isArray(rawConfig)
+      ? normalizeConfig(rawConfig)
+      : readConfig();
+  const out = {};
+  for (const key of Object.keys(DEFAULT_CONFIG)) {
+    if (PORTABLE_EXCLUDED_KEYS.has(key)) continue;
+    const val = source[key];
+    if (key === 'labs' && val && typeof val === 'object') {
+      out.labs = { ...val };
+    } else if (Array.isArray(val)) {
+      out[key] = [...val];
+    } else {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function resetConfigToDefaults() {
+  const current = readConfig();
+  const activeGatewayToken = current.lanGatewayToken || generateRandomToken(16);
+  const reset = normalizeConfig({
+    ...DEFAULT_CONFIG,
+    labs: { ...DEFAULT_LABS },
+    language: detectDefaultLanguage(),
+    lanGatewayToken: activeGatewayToken,
+    updatedAt: Date.now()
+  });
+  writeSettingsAtomicSync(reset);
+  return reset;
+}
+
+function rotateGatewayToken() {
+  return updateConfig({ lanGatewayToken: generateRandomToken(16) });
 }
 
 module.exports = {
   PROJECT_ROOT,
   CONFIG_DIR,
   SETTINGS_PATH,
+  BRIDGE_TOKEN_PATH,
+  IS_INSTALLED_IN_NODE_MODULES,
   DEFAULT_LABS,
   DEFAULT_CONFIG,
+  PORTABLE_EXCLUDED_KEYS,
+  detectDefaultLanguage,
+  normalizeGithubRepo,
+  normalizeOptimizerApiType,
+  normalizeConfig,
+  generateRandomToken,
+  writeBridgeToken,
+  readBridgeToken,
+  maskSensitiveConfig,
+  rotateGatewayToken,
   ensureStorageDir,
+  writeSettingsAtomicSync,
   readConfig,
-  updateConfig
+  updateConfig,
+  exportPortableSettings,
+  resetConfigToDefaults
 };

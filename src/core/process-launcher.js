@@ -1,10 +1,208 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { fileURLToPath } = require('url');
+const { spawn, execFileSync } = require('child_process');
+const { discoverInspectablePages } = require('./cdp-client');
+
+function isExistingFile(filePath) {
+  if (!filePath) return false;
+  try {
+    return fs.existsSync(filePath) && fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function expandWindowsEnvVars(rawPath) {
+  return String(rawPath || '').replace(/%([^%]+)%/g, (full, name) => {
+    const val = process.env[name];
+    return val !== undefined ? val : full;
+  });
+}
+
+function normalizeRegistryExeValue(rawValue) {
+  let cleaned = String(rawValue || '').trim();
+  if (!cleaned) return '';
+  cleaned = cleaned.replace(/,\s*-?\d+\s*$/, '').trim();
+  cleaned = cleaned.replace(/^"+|"+$/g, '').trim();
+  return expandWindowsEnvVars(cleaned);
+}
+
+const SHALLOW_SCAN_SKIP_DIRS = new Set([
+  'windows',
+  'system volume information',
+  '$recycle.bin',
+  'recovery',
+  'perflogs',
+  'node_modules',
+  'msocache',
+  'boot'
+]);
+
+function scanDriveForAntigravity(driveRoot, addCandidate, deadlineMs) {
+  try {
+    if (!fs.existsSync(driveRoot)) return;
+  } catch {
+    return;
+  }
+
+  addCandidate(path.join(driveRoot, 'Antigravity.exe'));
+
+  let level1 = [];
+  try {
+    level1 = fs.readdirSync(driveRoot, { withFileTypes: true });
+  } catch {
+    return;
+  }
+
+  for (const entry1 of level1) {
+    if (Date.now() > deadlineMs) break;
+    if (!entry1 || !entry1.isDirectory()) continue;
+    const name1 = entry1.name;
+    if (!name1 || name1.startsWith('.') || name1.startsWith('$')) continue;
+    if (SHALLOW_SCAN_SKIP_DIRS.has(name1.toLowerCase())) continue;
+
+    const dir1 = path.join(driveRoot, name1);
+    addCandidate(path.join(dir1, 'Antigravity.exe'));
+
+    let level2 = [];
+    try {
+      level2 = fs.readdirSync(dir1, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry2 of level2) {
+      if (Date.now() > deadlineMs) break;
+      if (!entry2 || !entry2.isDirectory()) continue;
+      const name2 = entry2.name;
+      if (!name2 || name2.startsWith('.') || name2.startsWith('$')) continue;
+      if (SHALLOW_SCAN_SKIP_DIRS.has(name2.toLowerCase())) continue;
+
+      const dir2 = path.join(dir1, name2);
+      addCandidate(path.join(dir2, 'Antigravity.exe'));
+    }
+  }
+}
+
+function probeWindowsAntigravityInstallPaths() {
+  if (process.platform !== 'win32') return [];
+
+  const found = [];
+  const seen = new Set();
+  const addCandidate = (candidatePath) => {
+    const normalized = String(candidatePath || '').trim();
+    if (!normalized) return;
+    const resolved = path.resolve(normalized);
+    const key = resolved.toLowerCase();
+    if (seen.has(key)) return;
+    if (isExistingFile(resolved)) {
+      seen.add(key);
+      found.push(resolved);
+    }
+  };
+
+  const regOpts = {
+    encoding: 'utf8',
+    timeout: 1200,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore']
+  };
+
+  const appPathKeys = [
+    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Antigravity.exe',
+    'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Antigravity.exe'
+  ];
+  for (const regKey of appPathKeys) {
+    try {
+      const out = execFileSync('reg.exe', ['query', regKey, '/ve'], regOpts);
+      for (const line of String(out || '').split(/\r?\n/)) {
+        const m = line.match(/REG_(?:EXPAND_)?SZ\s+(.+)$/i);
+        if (m && m[1]) {
+          addCandidate(normalizeRegistryExeValue(m[1]));
+        }
+      }
+    } catch {}
+  }
+
+  const uninstallRoots = [
+    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\Software\\WOW6432Node\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'
+  ];
+
+  const extractCandidatesFromRegOutput = (regOutput) => {
+    const matchedSubkeys = [];
+    for (const rawLine of String(regOutput || '').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (/^HKEY_/i.test(line)) {
+        matchedSubkeys.push(line);
+        continue;
+      }
+      const iconMatch = line.match(/^DisplayIcon\s+REG_(?:EXPAND_)?SZ\s+(.+)$/i);
+      if (iconMatch && iconMatch[1]) {
+        const exe = normalizeRegistryExeValue(iconMatch[1]);
+        if (/antigravity\.exe$/i.test(exe)) {
+          addCandidate(exe);
+        }
+        continue;
+      }
+      const locMatch = line.match(/^InstallLocation\s+REG_(?:EXPAND_)?SZ\s+(.+)$/i);
+      if (locMatch && locMatch[1]) {
+        const dir = normalizeRegistryExeValue(locMatch[1]);
+        if (dir) {
+          addCandidate(path.join(dir, 'Antigravity.exe'));
+        }
+        continue;
+      }
+      const uninstMatch = line.match(/^UninstallString\s+REG_(?:EXPAND_)?SZ\s+(.+)$/i);
+      if (uninstMatch && uninstMatch[1]) {
+        const rawUninst = String(uninstMatch[1]).trim();
+        const exeToken = rawUninst.startsWith('"')
+          ? rawUninst.slice(1, rawUninst.indexOf('"', 1))
+          : rawUninst.split(/\s+/)[0];
+        const uninstExe = normalizeRegistryExeValue(exeToken);
+        if (uninstExe) {
+          addCandidate(path.join(path.dirname(uninstExe), 'Antigravity.exe'));
+        }
+      }
+    }
+    return matchedSubkeys;
+  };
+
+  const visitedSubkeys = new Set();
+  for (const root of uninstallRoots) {
+    try {
+      const out = execFileSync('reg.exe', ['query', root, '/s', '/f', 'Antigravity'], regOpts);
+      const subkeys = extractCandidatesFromRegOutput(out);
+      for (const subkey of subkeys.slice(0, 6)) {
+        const subLower = subkey.toLowerCase();
+        if (visitedSubkeys.has(subLower)) continue;
+        visitedSubkeys.add(subLower);
+        try {
+          const detailOut = execFileSync('reg.exe', ['query', subkey], {
+            ...regOpts,
+            timeout: 1000
+          });
+          extractCandidatesFromRegOutput(detailOut);
+        } catch {}
+      }
+    } catch {}
+  }
+
+  const scanDeadline = Date.now() + 1500;
+  for (const driveRoot of ['D:\\', 'E:\\', 'F:\\']) {
+    if (Date.now() > scanDeadline) break;
+    scanDriveForAntigravity(driveRoot, addCandidate, scanDeadline);
+  }
+
+  return found;
+}
 
 function resolveAntigravityBinary(configuredPath) {
-  if (configuredPath && fs.existsSync(configuredPath)) {
+  if (configuredPath && isExistingFile(configuredPath)) {
     return configuredPath;
   }
 
@@ -22,7 +220,14 @@ function resolveAntigravityBinary(configuredPath) {
     ];
 
     for (const candidate of winCandidates) {
-      if (candidate && fs.existsSync(candidate)) {
+      if (candidate && isExistingFile(candidate)) {
+        return candidate;
+      }
+    }
+
+    const probedPaths = probeWindowsAntigravityInstallPaths();
+    for (const candidate of probedPaths) {
+      if (candidate && isExistingFile(candidate)) {
         return candidate;
       }
     }
@@ -53,26 +258,1088 @@ function resolveAntigravityBinary(configuredPath) {
   return '';
 }
 
+function detectSystemProxyUrl() {
+  if (process.env.HTTP_PROXY || process.env.http_proxy) {
+    return process.env.HTTP_PROXY || process.env.http_proxy;
+  }
+  if (process.env.HTTPS_PROXY || process.env.https_proxy) {
+    return process.env.HTTPS_PROXY || process.env.https_proxy;
+  }
+
+  if (process.platform === 'win32') {
+    try {
+      const { execSync } = require('child_process');
+      const regCmd = 'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer';
+      const output = execSync(regCmd, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const match = output.match(/ProxyServer\s+REG_SZ\s+([^\r\n]+)/i);
+      if (match && match[1]) {
+        let raw = match[1].trim();
+        if (raw.includes(';')) {
+          const httpMatch = raw.match(/https?=\s*([^;]+)/i);
+          if (httpMatch) raw = httpMatch[1].trim();
+        }
+        if (!/^https?:\/\//i.test(raw)) {
+          raw = `http://${raw}`;
+        }
+        return raw;
+      }
+    } catch {}
+  }
+  return '';
+}
+
+function resolveActiveProxyUrl(configuredProxyUrl) {
+  if (configuredProxyUrl && String(configuredProxyUrl).trim()) {
+    let p = String(configuredProxyUrl).trim();
+    if (!/^https?:\/\//i.test(p)) p = `http://${p}`;
+    return p;
+  }
+  return detectSystemProxyUrl();
+}
+
+const LOOPBACK_PROXY_BYPASS_LIST = 'localhost,127.0.0.1,::1,<-loopback>';
+
 function buildLaunchFlags(config) {
   const flags = [`--remote-debugging-port=${config.cdpPort}`];
-  if (config.proxyUrl && String(config.proxyUrl).trim()) {
-    flags.push(`--proxy-server=${String(config.proxyUrl).trim()}`);
+  const activeProxy = config && config.disableProxy ? '' : resolveActiveProxyUrl(config && config.proxyUrl);
+  if (activeProxy) {
+    flags.push(`--proxy-server=${activeProxy}`);
+    flags.push(`--proxy-bypass-list=${LOOPBACK_PROXY_BYPASS_LIST}`);
   }
   return flags;
 }
 
 function launchAntigravityClient(binaryPath, config) {
   const flags = buildLaunchFlags(config);
+  const activeProxy = resolveActiveProxyUrl(config.proxyUrl);
+  
+  const childEnv = { ...process.env };
+  if (activeProxy) {
+    childEnv.HTTP_PROXY = activeProxy;
+    childEnv.HTTPS_PROXY = activeProxy;
+    childEnv.http_proxy = activeProxy;
+    childEnv.https_proxy = activeProxy;
+    childEnv.NO_PROXY = childEnv.NO_PROXY || 'localhost,127.0.0.1,::1';
+    childEnv.no_proxy = childEnv.no_proxy || 'localhost,127.0.0.1,::1';
+  }
+
   const child = spawn(binaryPath, flags, {
     detached: true,
-    stdio: 'ignore'
+    stdio: 'ignore',
+    env: childEnv
   });
   child.unref();
-  return { binaryPath, flags };
+  return { binaryPath, flags, activeProxy };
+}
+
+const UNSAFE_SHARED_DIRS = new Set([
+  '/',
+  '/bin',
+  '/sbin',
+  '/usr',
+  '/usr/bin',
+  '/usr/sbin',
+  '/usr/local',
+  '/usr/local/bin',
+  '/opt',
+  'c:\\',
+  'c:\\windows',
+  'c:\\windows\\system32',
+  'c:\\program files',
+  'c:\\program files (x86)'
+]);
+
+function resolveSafeInstallDir(binaryPath) {
+  if (!binaryPath || !fs.existsSync(binaryPath)) return '';
+  let realBin;
+  try {
+    realBin = fs.realpathSync(binaryPath);
+  } catch {
+    realBin = path.resolve(binaryPath);
+  }
+
+  let installDir = path.dirname(realBin);
+  if (process.platform === 'darwin') {
+    const macMatch = realBin.match(/^(.+?\.app\/Contents)\/MacOS\/[^/]+$/i);
+    if (macMatch && macMatch[1]) {
+      installDir = macMatch[1];
+    }
+  }
+
+  const normalized = path.resolve(installDir).replace(/[\\/]+$/, '');
+  const lower = normalized.toLowerCase();
+  const homeNorm = path.resolve(os.homedir()).replace(/[\\/]+$/, '').toLowerCase();
+  if (!normalized || UNSAFE_SHARED_DIRS.has(lower) || lower === homeNorm) {
+    return '';
+  }
+  const segments = normalized.split(/[\\/]+/).filter(Boolean);
+  if (segments.length < 2) {
+    return '';
+  }
+  if (!/antigravity/i.test(normalized) && !/^antigravity(\.exe)?$/i.test(path.basename(realBin))) {
+    return '';
+  }
+  return normalized;
+}
+
+const installExeSetCache = new Map();
+
+function collectInstallExeNames(installDir, maxDepth = 4, depth = 0, out = new Set()) {
+  if (depth > maxDepth || !installDir) return out;
+  if (depth === 0 && installExeSetCache.has(installDir)) {
+    return installExeSetCache.get(installDir);
+  }
+  try {
+    for (const entry of fs.readdirSync(installDir, { withFileTypes: true })) {
+      const full = path.join(installDir, entry.name);
+      if (entry.isDirectory()) {
+        collectInstallExeNames(full, maxDepth, depth + 1, out);
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.exe')) {
+        out.add(entry.name.toLowerCase());
+      }
+    }
+  } catch {}
+  if (depth === 0 && out.size > 0) {
+    installExeSetCache.set(installDir, out);
+  }
+  return out;
+}
+
+const WIN_PROC_GUARD_CSHARP = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Text;
+using System.Security.Principal;
+using System.Runtime.InteropServices;
+
+public static class AgyPlusProcGuard {
+  private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+  private const uint PROCESS_TERMINATE = 0x0001;
+  private const uint TOKEN_QUERY = 0x0008;
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool CloseHandle(IntPtr h);
+
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  private static extern bool QueryFullProcessImageNameW(IntPtr hProc, int flags, StringBuilder buf, ref int size);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool GetProcessTimes(IntPtr hProc, out long creation, out long exit, out long kernel, out long user);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool TerminateProcess(IntPtr hProc, uint exitCode);
+
+  [DllImport("advapi32.dll", SetLastError = true)]
+  private static extern bool OpenProcessToken(IntPtr hProc, uint access, out IntPtr hToken);
+
+  public static bool InspectOwned(int pid, string prefix, string expectedSid, out string exePath, out string creationToken) {
+    exePath = "";
+    creationToken = "";
+    IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+    if (hProc == IntPtr.Zero) return false;
+    try {
+      StringBuilder sb = new StringBuilder(1024);
+      int cap = sb.Capacity;
+      if (!QueryFullProcessImageNameW(hProc, 0, sb, ref cap)) return false;
+      string img = sb.ToString();
+      if (!img.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+
+      long cTime, eTime, kTime, uTime;
+      if (!GetProcessTimes(hProc, out cTime, out eTime, out kTime, out uTime) || cTime <= 0) return false;
+
+      IntPtr hTok;
+      if (!OpenProcessToken(hProc, TOKEN_QUERY, out hTok)) return false;
+      try {
+        using (WindowsIdentity id = new WindowsIdentity(hTok)) {
+          if (id.User == null || !string.Equals(id.User.Value, expectedSid, StringComparison.OrdinalIgnoreCase)) return false;
+        }
+      } finally {
+        CloseHandle(hTok);
+      }
+
+      exePath = img;
+      creationToken = cTime.ToString();
+      return true;
+    } finally {
+      CloseHandle(hProc);
+    }
+  }
+
+  public static bool VerifyAndTerminate(int pid, string prefix, string expectedSid, string expectedCreation) {
+    IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, false, pid);
+    if (hProc == IntPtr.Zero) return false;
+    try {
+      StringBuilder sb = new StringBuilder(1024);
+      int cap = sb.Capacity;
+      if (!QueryFullProcessImageNameW(hProc, 0, sb, ref cap)) return false;
+      if (!sb.ToString().StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+
+      long cTime, eTime, kTime, uTime;
+      if (!GetProcessTimes(hProc, out cTime, out eTime, out kTime, out uTime)) return false;
+      if (cTime.ToString() != expectedCreation) return false;
+
+      IntPtr hTok;
+      if (!OpenProcessToken(hProc, TOKEN_QUERY, out hTok)) return false;
+      try {
+        using (WindowsIdentity id = new WindowsIdentity(hTok)) {
+          if (id.User == null || !string.Equals(id.User.Value, expectedSid, StringComparison.OrdinalIgnoreCase)) return false;
+        }
+      } finally {
+        CloseHandle(hTok);
+      }
+
+      return TerminateProcess(hProc, 1);
+    } finally {
+      CloseHandle(hProc);
+    }
+  }
+}
+"@
+`;
+
+const WIN_LIST_OWNED_PS =
+  WIN_PROC_GUARD_CSHARP +
+  [
+    '$dir = [string]$env:AGYPLUS_INSTALL_DIR',
+    '$pidCsv = [string]$env:AGYPLUS_CANDIDATE_PIDS',
+    'if ([string]::IsNullOrWhiteSpace($dir) -or [string]::IsNullOrWhiteSpace($pidCsv)) { Write-Output "[]"; exit 0 }',
+    '$sep = [System.IO.Path]::DirectorySeparatorChar',
+    '$prefix = $dir.TrimEnd($sep) + $sep',
+    '$mySid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+    '$out = @()',
+    'foreach ($rawPid in ($pidCsv -split ",")) {',
+    '  $id = 0',
+    '  if (-not [int]::TryParse($rawPid, [ref]$id) -or $id -le 0) { continue }',
+    '  $exe = ""; $ct = ""',
+    '  if ([AgyPlusProcGuard]::InspectOwned($id, $prefix, $mySid, [ref]$exe, [ref]$ct)) {',
+    '    $out += [PSCustomObject]@{ pid = $id; ppid = 0; name = [System.IO.Path]::GetFileName($exe); exePath = $exe; creationToken = $ct }',
+    '  }',
+    '}',
+    'if ($out.Count -eq 0) { Write-Output "[]" } else { Write-Output (@($out) | ConvertTo-Json -Compress) }'
+  ].join('\n');
+
+const WIN_LIST_OWNED_ENCODED = Buffer.from(WIN_LIST_OWNED_PS, 'utf16le').toString('base64');
+
+function listOwnedInstallProcesses(installDir) {
+  if (!installDir) return [];
+  const excludedPids = new Set([process.pid, process.ppid]);
+
+  if (process.platform === 'win32') {
+    try {
+      const exeNames = collectInstallExeNames(installDir);
+      if (exeNames.size === 0) return [];
+      const csvOut = execFileSync('tasklist.exe', ['/FO', 'CSV', '/NH'], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 3000,
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+      const candidatePids = [];
+      for (const line of csvOut.split(/\r?\n/)) {
+        const m = line.match(/^"([^"]+)","(\d+)"/);
+        if (!m) continue;
+        const imgLower = m[1].toLowerCase();
+        const pid = Number(m[2]);
+        if (exeNames.has(imgLower) && pid > 0 && !excludedPids.has(pid) && !/agyplus/i.test(imgLower)) {
+          candidatePids.push(pid);
+        }
+      }
+      if (candidatePids.length === 0) return [];
+
+      const raw = execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', WIN_LIST_OWNED_ENCODED],
+        {
+          env: {
+            ...process.env,
+            AGYPLUS_INSTALL_DIR: installDir,
+            AGYPLUS_CANDIDATE_PIDS: candidatePids.slice(0, 64).join(',')
+          },
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 6000,
+          stdio: ['ignore', 'pipe', 'ignore']
+        }
+      ).trim();
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      const rows = Array.isArray(parsed) ? parsed : [parsed];
+      return rows
+        .filter((r) => r && Number.isInteger(Number(r.pid)) && Number(r.pid) > 0 && r.creationToken)
+        .map((r) => ({
+          pid: Number(r.pid),
+          ppid: Number(r.ppid) || 0,
+          name: String(r.name || ''),
+          exePath: String(r.exePath || ''),
+          creationToken: String(r.creationToken)
+        }))
+        .filter((r) => !excludedPids.has(r.pid) && !/agyplus/i.test(r.name));
+    } catch {
+      return [];
+    }
+  }
+
+  // POSIX (macOS / Linux): filter strictly by current UID + installDir prefix
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (uid === null) return [];
+  const prefix = `${installDir}${path.sep}`;
+  try {
+    const psOut = execFileSync('ps', ['-u', String(uid), '-o', 'pid=,ppid=,lstart=,args='], {
+      encoding: 'utf8',
+      timeout: 4000,
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    const matches = [];
+    for (const line of psOut.split(/\r?\n/)) {
+      const m = line.match(
+        /^\s*(\d+)\s+(\d+)\s+([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d+\s+\d+:\d+:\d+\s+\d{4})\s+(.*)$/
+      );
+      if (!m) continue;
+      const pid = Number(m[1]);
+      const ppid = Number(m[2]);
+      const creationToken = m[3].trim();
+      const args = m[4].trim();
+      if (!pid || excludedPids.has(pid) || !creationToken) continue;
+
+      let exePath = '';
+      if (process.platform === 'linux') {
+        try {
+          exePath = fs.readlinkSync(`/proc/${pid}/exe`);
+        } catch {}
+      }
+      if (!exePath && args.startsWith(prefix)) {
+        const rest = args.slice(prefix.length);
+        const spaceIdx = rest.indexOf(' --');
+        exePath = spaceIdx > 0 ? args.slice(0, prefix.length + spaceIdx) : args.split(/\s+/)[0];
+      }
+      if (!exePath || !exePath.startsWith(prefix)) continue;
+      const name = path.basename(exePath);
+      if (/agy-plus|agyplus/i.test(name)) continue;
+      matches.push({ pid, ppid, name, exePath, creationToken });
+    }
+    return matches;
+  } catch {
+    return [];
+  }
+}
+
+const WIN_TERMINATE_VERIFIED_PS =
+  WIN_PROC_GUARD_CSHARP +
+  [
+    '$dir = [string]$env:AGYPLUS_INSTALL_DIR',
+    '$rawTargets = [string]$env:AGYPLUS_ORPHAN_TARGETS',
+    'if ([string]::IsNullOrWhiteSpace($dir) -or [string]::IsNullOrWhiteSpace($rawTargets)) { Write-Output "[]"; exit 0 }',
+    '$sep = [System.IO.Path]::DirectorySeparatorChar',
+    '$prefix = $dir.TrimEnd($sep) + $sep',
+    '$mySid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+    '$targets = @($rawTargets | ConvertFrom-Json)',
+    '$killed = @()',
+    'foreach ($t in $targets) {',
+    '  try {',
+    '    $pidNum = [int]$t.pid',
+    '    $expectedCreation = [string]$t.creationToken',
+    '    if ($pidNum -le 0 -or [string]::IsNullOrWhiteSpace($expectedCreation)) { continue }',
+    '    if ([AgyPlusProcGuard]::VerifyAndTerminate($pidNum, $prefix, $mySid, $expectedCreation)) {',
+    '      $killed += $pidNum',
+    '    }',
+    '  } catch {}',
+    '}',
+    'if ($killed.Count -eq 0) { Write-Output "[]" } else { Write-Output (@($killed) | ConvertTo-Json -Compress) }'
+  ].join('\n');
+
+const WIN_TERMINATE_VERIFIED_ENCODED = Buffer.from(WIN_TERMINATE_VERIFIED_PS, 'utf16le').toString('base64');
+
+function orderProcessesChildrenFirst(processes) {
+  const sidecars = processes.filter((p) => !/^antigravity(\.exe)?$/i.test(p.name));
+  const mainProcs = processes.filter((p) => /^antigravity(\.exe)?$/i.test(p.name));
+  const orderedMain = [...mainProcs].sort((a, b) =>
+    String(b.creationToken).localeCompare(String(a.creationToken))
+  );
+  return [...sidecars, ...orderedMain];
+}
+
+function terminateVerifiedOrphanProcesses(installDir, candidates) {
+  const ordered = orderProcessesChildrenFirst(candidates);
+  if (!installDir || ordered.length === 0) return [];
+
+  if (process.platform === 'win32') {
+    try {
+      const payload = JSON.stringify(
+        ordered.map((c) => ({ pid: c.pid, creationToken: c.creationToken }))
+      );
+      const raw = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-EncodedCommand',
+          WIN_TERMINATE_VERIFIED_ENCODED
+        ],
+        {
+          env: {
+            ...process.env,
+            AGYPLUS_INSTALL_DIR: installDir,
+            AGYPLUS_ORPHAN_TARGETS: payload
+          },
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 8000,
+          stdio: ['ignore', 'pipe', 'ignore']
+        }
+      ).trim();
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return (Array.isArray(parsed) ? parsed : [parsed])
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n > 0);
+    } catch {
+      return [];
+    }
+  }
+
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (uid === null) return [];
+  const prefix = `${installDir}${path.sep}`;
+  const terminated = [];
+
+  for (const item of ordered) {
+    try {
+      const verifyOut = execFileSync(
+        'ps',
+        ['-p', String(item.pid), '-o', 'uid=,lstart=,args='],
+        { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }
+      ).trim();
+      const m = verifyOut.match(
+        /^\s*(\d+)\s+([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d+\s+\d+:\d+:\d+\s+\d{4})\s+(.*)$/
+      );
+      if (!m) continue;
+      if (Number(m[1]) !== uid || m[2].trim() !== item.creationToken) continue;
+      let exeCheck = m[3].trim();
+      if (process.platform === 'linux') {
+        try {
+          exeCheck = fs.readlinkSync(`/proc/${item.pid}/exe`);
+        } catch {}
+      }
+      if (!exeCheck.startsWith(prefix)) continue;
+      process.kill(item.pid, 'SIGTERM');
+      terminated.push(item.pid);
+    } catch {}
+  }
+  return terminated;
+}
+
+function normalizeConflictArgs(binaryOrOptions, maybeOptions = {}) {
+  let rawBinary = '';
+  let opts = maybeOptions || {};
+  if (binaryOrOptions && typeof binaryOrOptions === 'object') {
+    opts = binaryOrOptions;
+    rawBinary = String(opts.binaryPath || opts.executablePath || '');
+  } else if (typeof binaryOrOptions === 'string') {
+    rawBinary = binaryOrOptions;
+  }
+
+  let cfgCdpPort = 9229;
+  let cfgExe = '';
+  try {
+    const { readConfig } = require('./config-store');
+    const cfg = readConfig();
+    cfgCdpPort = Number(cfg.cdpPort) || 9229;
+    cfgExe = String(cfg.executablePath || '');
+  } catch {}
+
+  const binaryPath = resolveAntigravityBinary(rawBinary || cfgExe);
+  const cdpPort = Number(opts.cdpPort) || cfgCdpPort || 9229;
+  const probeWorkbench =
+    typeof opts._probeWorkbench === 'function'
+      ? opts._probeWorkbench
+      : (port) => discoverInspectablePages(port);
+
+  return {
+    binaryPath,
+    cdpPort,
+    dryRun: Boolean(opts.dryRun),
+    probeWorkbench
+  };
+}
+
+async function inspectHostProcessConflict(binaryPath, options = {}) {
+  const norm = normalizeConflictArgs(binaryPath, options);
+  const discovery = await norm.probeWorkbench(norm.cdpPort);
+  const workbenchActive = Boolean(
+    discovery && discovery.connected && Array.isArray(discovery.pages) && discovery.pages.length > 0
+  );
+
+  if (!norm.binaryPath) {
+    return {
+      ok: true,
+      hasConflict: false,
+      workbenchActive,
+      activeCdpPort: discovery ? discovery.activePort || null : null,
+      windowCount: workbenchActive ? discovery.pages.length : 0,
+      binaryPath: '',
+      installDir: '',
+      orphanCount: 0,
+      processes: [],
+      skippedReason: workbenchActive ? 'workbench-active' : 'binary-not-found'
+    };
+  }
+
+  const installDir = resolveSafeInstallDir(norm.binaryPath);
+  if (workbenchActive) {
+    return {
+      ok: true,
+      hasConflict: false,
+      workbenchActive: true,
+      activeCdpPort: discovery.activePort || null,
+      windowCount: discovery.pages.length,
+      binaryPath: norm.binaryPath,
+      installDir,
+      orphanCount: 0,
+      processes: [],
+      skippedReason: 'workbench-active'
+    };
+  }
+
+  if (!installDir) {
+    return {
+      ok: true,
+      hasConflict: false,
+      workbenchActive: false,
+      activeCdpPort: null,
+      windowCount: 0,
+      binaryPath: norm.binaryPath,
+      installDir: '',
+      orphanCount: 0,
+      processes: [],
+      skippedReason: 'unsafe-install-dir'
+    };
+  }
+
+  const processes = listOwnedInstallProcesses(installDir);
+  return {
+    ok: true,
+    hasConflict: processes.length > 0,
+    workbenchActive: false,
+    activeCdpPort: null,
+    windowCount: 0,
+    binaryPath: norm.binaryPath,
+    installDir,
+    orphanCount: processes.length,
+    processes
+  };
+}
+
+async function cleanupOrphanHostProcesses(binaryPath, options = {}) {
+  const norm = normalizeConflictArgs(binaryPath, options);
+  const inspection = await inspectHostProcessConflict(norm.binaryPath, {
+    cdpPort: norm.cdpPort,
+    _probeWorkbench: norm.probeWorkbench
+  });
+
+  if (inspection.workbenchActive) {
+    return {
+      ok: true,
+      cleaned: false,
+      hasConflict: false,
+      workbenchActive: true,
+      activeCdpPort: inspection.activeCdpPort,
+      windowCount: inspection.windowCount,
+      binaryPath: inspection.binaryPath,
+      installDir: inspection.installDir,
+      orphanCount: 0,
+      terminatedCount: 0,
+      terminatedPids: [],
+      skippedReason: 'workbench-active',
+      message: 'Active Antigravity workbench window detected; skipped orphan process cleanup.'
+    };
+  }
+
+  if (!inspection.hasConflict || inspection.processes.length === 0) {
+    return {
+      ok: true,
+      cleaned: false,
+      hasConflict: false,
+      workbenchActive: false,
+      binaryPath: inspection.binaryPath,
+      installDir: inspection.installDir,
+      orphanCount: 0,
+      terminatedCount: 0,
+      terminatedPids: [],
+      skippedReason: inspection.skippedReason || 'no-orphans',
+      message: 'No orphan Antigravity background processes found.'
+    };
+  }
+
+  if (norm.dryRun) {
+    return {
+      ok: true,
+      cleaned: false,
+      dryRun: true,
+      hasConflict: true,
+      workbenchActive: false,
+      binaryPath: inspection.binaryPath,
+      installDir: inspection.installDir,
+      orphanCount: inspection.processes.length,
+      candidates: inspection.processes,
+      terminatedCount: 0,
+      terminatedPids: [],
+      message: `Dry-run: ${inspection.processes.length} orphan process(es) matched.`
+    };
+  }
+
+  // Re-verify CDP reachability immediately before terminating so a freshly opened window is never touched
+  const finalCheck = await norm.probeWorkbench(norm.cdpPort);
+  if (finalCheck && finalCheck.connected && Array.isArray(finalCheck.pages) && finalCheck.pages.length > 0) {
+    return {
+      ok: true,
+      cleaned: false,
+      hasConflict: false,
+      workbenchActive: true,
+      activeCdpPort: finalCheck.activePort || null,
+      windowCount: finalCheck.pages.length,
+      binaryPath: inspection.binaryPath,
+      installDir: inspection.installDir,
+      orphanCount: 0,
+      terminatedCount: 0,
+      terminatedPids: [],
+      skippedReason: 'workbench-active',
+      message: 'Antigravity workbench became active; aborted orphan cleanup.'
+    };
+  }
+
+  const terminatedPids = terminateVerifiedOrphanProcesses(
+    inspection.installDir,
+    inspection.processes
+  );
+
+  return {
+    ok: true,
+    cleaned: terminatedPids.length > 0,
+    hasConflict: inspection.hasConflict,
+    workbenchActive: false,
+    binaryPath: inspection.binaryPath,
+    installDir: inspection.installDir,
+    orphanCount: inspection.processes.length,
+    terminatedCount: terminatedPids.length,
+    terminatedPids,
+    message:
+      terminatedPids.length > 0
+        ? `Terminated ${terminatedPids.length} orphan Antigravity process(es).`
+        : 'No verified orphan processes remained at termination time.'
+  };
+}
+
+function fileUriToLocalPath(rawUriOrPath) {
+  if (rawUriOrPath === null || rawUriOrPath === undefined) return '';
+  const trimmed = String(rawUriOrPath).trim();
+  if (!trimmed || /[\0\r\n]/.test(trimmed)) return '';
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      return path.normalize(fileURLToPath(trimmed));
+    } catch {
+      try {
+        const decoded = decodeURIComponent(trimmed.replace(/^file:\/\/\/?/i, ''));
+        if (process.platform === 'win32' && /^[a-zA-Z]:/.test(decoded)) {
+          return path.normalize(decoded);
+        }
+        return path.normalize(process.platform === 'win32' ? decoded : `/${decoded}`);
+      } catch {
+        return '';
+      }
+    }
+  }
+  return path.resolve(trimmed);
+}
+
+function findExecutableInPath(names) {
+  const pathEnv = String(process.env.PATH || process.env.Path || '');
+  if (!pathEnv) return '';
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    for (const name of names) {
+      const cand = path.join(dir.trim().replace(/^"|"$/g, ''), name);
+      try {
+        if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+          return cand;
+        }
+      } catch {}
+    }
+  }
+  return '';
+}
+
+function resolveAgyCliBinary(customCliPath = '', configuredHostBinary = '') {
+  if (customCliPath && String(customCliPath).trim()) {
+    const explicit = fileUriToLocalPath(customCliPath);
+    try {
+      if (explicit && fs.existsSync(explicit) && fs.statSync(explicit).isFile()) {
+        return explicit;
+      }
+    } catch {}
+    return '';
+  }
+
+  const home = os.homedir();
+  const candidates = [];
+  const hostBin = resolveAntigravityBinary(configuredHostBinary);
+  if (hostBin) {
+    const hostDir = path.dirname(hostBin);
+    if (process.platform === 'win32') {
+      candidates.push(
+        path.join(hostDir, 'bin', 'agy.cmd'),
+        path.join(hostDir, 'bin', 'agy.exe'),
+        path.join(hostDir, 'resources', 'app', 'bin', 'agy.cmd')
+      );
+    } else if (process.platform === 'darwin') {
+      const contentsDir = path.resolve(hostDir, '..');
+      candidates.push(
+        path.join(contentsDir, 'Resources', 'app', 'bin', 'agy'),
+        path.join(hostDir, 'bin', 'agy')
+      );
+    } else {
+      candidates.push(
+        path.join(hostDir, 'bin', 'agy'),
+        path.join(hostDir, 'resources', 'app', 'bin', 'agy')
+      );
+    }
+  }
+
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    candidates.push(
+      path.join(localAppData, 'agy', 'bin', 'agy.exe'),
+      path.join(localAppData, 'agy', 'bin', 'agy.cmd'),
+      path.join(home, '.agy', 'bin', 'agy.exe'),
+      path.join(home, '.agy', 'bin', 'agy.cmd'),
+      path.join(localAppData, 'Programs', 'Antigravity', 'bin', 'agy.cmd'),
+      path.join(localAppData, 'Programs', 'Antigravity', 'bin', 'agy.exe'),
+      path.join(localAppData, 'Antigravity', 'bin', 'agy.cmd'),
+      path.join(programFiles, 'Antigravity', 'bin', 'agy.cmd'),
+      path.join(home, '.antigravity', 'bin', 'agy.cmd'),
+      path.join(appData, 'npm', 'agy.cmd')
+    );
+  } else if (process.platform === 'darwin') {
+    candidates.push(
+      path.join(home, '.agy', 'bin', 'agy'),
+      '/Applications/Antigravity.app/Contents/Resources/app/bin/agy',
+      path.join(home, 'Applications', 'Antigravity.app', 'Contents', 'Resources', 'app', 'bin', 'agy'),
+      '/opt/homebrew/bin/agy',
+      '/usr/local/bin/agy',
+      path.join(home, '.local', 'bin', 'agy'),
+      path.join(home, '.antigravity', 'bin', 'agy')
+    );
+  } else {
+    candidates.push(
+      path.join(home, '.agy', 'bin', 'agy'),
+      '/usr/share/antigravity/bin/agy',
+      '/opt/Antigravity/bin/agy',
+      '/usr/local/bin/agy',
+      path.join(home, '.local', 'bin', 'agy'),
+      path.join(home, '.antigravity', 'bin', 'agy')
+    );
+  }
+
+  for (const cand of candidates) {
+    try {
+      if (cand && fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+        return cand;
+      }
+    } catch {}
+  }
+
+  const binNames = process.platform === 'win32' ? ['agy.cmd', 'agy.exe', 'agy.bat', 'agy'] : ['agy'];
+  return findExecutableInPath(binNames);
+}
+
+function extractWorkspaceDirFromTranscript(transcriptFile) {
+  try {
+    if (!transcriptFile || !fs.existsSync(transcriptFile)) return '';
+    const fd = fs.openSync(transcriptFile, 'r');
+    let headText = '';
+    try {
+      const buf = Buffer.alloc(49152);
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+      headText = buf.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    const uriMatches = headText.match(/file:\/\/\/[^\s"'\\<>]+/gi) || [];
+    for (const rawUri of uriMatches) {
+      if (/\/\.gemini\/|\/AppData\/|\/\.system_generated\//i.test(rawUri)) continue;
+      const localPath = fileUriToLocalPath(rawUri);
+      if (!localPath) continue;
+      try {
+        const st = fs.statSync(localPath);
+        if (st.isDirectory()) return localPath;
+      } catch {}
+    }
+  } catch {}
+  return '';
+}
+
+function resolveAgyCliWorkspace({
+  workspacePath = '',
+  workspaceUri = '',
+  cascadeId = '',
+  strictWorkspace = false,
+  antigravityDir = ''
+} = {}) {
+  const rawExplicit = String(workspacePath || workspaceUri || '').trim();
+  if (rawExplicit) {
+    const resolved = fileUriToLocalPath(rawExplicit);
+    if (resolved) {
+      try {
+        if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+          return { ok: true, cwd: resolved, source: 'explicit' };
+        }
+      } catch {}
+    }
+    if (strictWorkspace) {
+      return {
+        ok: false,
+        cwd: resolved || rawExplicit,
+        source: 'explicit',
+        error: `Workspace directory does not exist: ${resolved || rawExplicit}`
+      };
+    }
+  }
+
+  const cleanCascade = String(cascadeId || '').trim().toLowerCase();
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(cleanCascade)) {
+    const home = os.homedir();
+    const baseAgDir = antigravityDir || path.join(home, '.gemini', 'antigravity');
+    const transcriptFile = path.join(
+      baseAgDir,
+      'brain',
+      cleanCascade,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl'
+    );
+    const fromLog = extractWorkspaceDirFromTranscript(transcriptFile);
+    if (fromLog) {
+      return { ok: true, cwd: fromLog, source: 'conversation_transcript' };
+    }
+  }
+
+  const fallbackHome = os.homedir();
+  return { ok: true, cwd: fallbackHome, source: 'homedir' };
+}
+
+function buildAgyCliEnv({ proxyUrl = '' } = {}, baseEnv = process.env) {
+  const env = { ...baseEnv };
+  for (const key of Object.keys(env)) {
+    if (/^(electron_run_as_node|vscode_ipc_hook|vscode_pid)$/i.test(key)) {
+      delete env[key];
+    }
+  }
+  env.COLORTERM = env.COLORTERM || 'truecolor';
+
+  const activeProxy = resolveActiveProxyUrl(proxyUrl);
+  if (activeProxy) {
+    env.HTTP_PROXY = activeProxy;
+    env.HTTPS_PROXY = activeProxy;
+    env.http_proxy = activeProxy;
+    env.https_proxy = activeProxy;
+    const baseNoProxy = String(env.NO_PROXY || env.no_proxy || '').trim();
+    const mergedNoProxy = baseNoProxy
+      ? Array.from(new Set([...baseNoProxy.split(','), 'localhost', '127.0.0.1', '::1']))
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .join(',')
+      : 'localhost,127.0.0.1,::1';
+    env.NO_PROXY = mergedNoProxy;
+    env.no_proxy = mergedNoProxy;
+  }
+
+  return { env, activeProxy };
+}
+
+function escapePosixSingleQuote(val) {
+  return `'${String(val ?? '').replace(/'/g, "'\\''")}'`;
+}
+
+function buildPosixCliShellLine({ cliBinary, cwd, env, activeProxy }) {
+  const exportsParts = [
+    'unset ELECTRON_RUN_AS_NODE VSCODE_IPC_HOOK VSCODE_PID',
+    'export COLORTERM=truecolor'
+  ];
+  if (activeProxy) {
+    const qProxy = escapePosixSingleQuote(activeProxy);
+    const qNoProxy = escapePosixSingleQuote((env && env.NO_PROXY) || 'localhost,127.0.0.1,::1');
+    exportsParts.push(
+      `export HTTP_PROXY=${qProxy} HTTPS_PROXY=${qProxy} http_proxy=${qProxy} https_proxy=${qProxy} NO_PROXY=${qNoProxy} no_proxy=${qNoProxy}`
+    );
+  }
+  return `${exportsParts.join('; ')}; cd ${escapePosixSingleQuote(
+    cwd
+  )} && exec ${escapePosixSingleQuote(cliBinary)}`;
+}
+
+function buildCliTerminalLaunchSpec({ cliBinary, cwd, env, activeProxy, platform = process.platform }) {
+  if (platform === 'win32') {
+    const winEnv = { ...env, AGYPLUS_CLI_BIN: String(cliBinary || '') };
+    const verbatimCmd =
+      '"start "AGY+ CLI" cmd.exe /v:on /d /k chcp 65001 ^>nul ^& call "!AGYPLUS_CLI_BIN!""';
+    return {
+      terminal: 'cmd-console',
+      command: process.env.ComSpec || 'cmd.exe',
+      args: ['/d', '/s', '/c', verbatimCmd],
+      spawnOptions: {
+        cwd,
+        env: winEnv,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        windowsVerbatimArguments: true
+      }
+    };
+  }
+
+  const posixShellLine = buildPosixCliShellLine({ cliBinary, cwd, env, activeProxy });
+
+  if (platform === 'darwin') {
+    const appleEscaped = posixShellLine.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    return {
+      terminal: 'macos-terminal',
+      command: 'osascript',
+      args: [
+        '-e',
+        'tell application "Terminal"',
+        '-e',
+        'activate',
+        '-e',
+        `do script "${appleEscaped}"`,
+        '-e',
+        'end tell'
+      ],
+      spawnOptions: {
+        cwd,
+        env,
+        detached: true,
+        stdio: 'ignore'
+      }
+    };
+  }
+
+  const linuxCandidates = [
+    { bin: 'x-terminal-emulator', buildArgs: (line) => ['-e', '/bin/sh', '-c', line] },
+    { bin: 'gnome-terminal', buildArgs: (line) => ['--working-directory', cwd, '--', '/bin/sh', '-c', line] },
+    { bin: 'konsole', buildArgs: (line) => ['--workdir', cwd, '-e', '/bin/sh', '-c', line] },
+    { bin: 'xfce4-terminal', buildArgs: (line) => ['--working-directory', cwd, '-x', '/bin/sh', '-c', line] },
+    { bin: 'kitty', buildArgs: (line) => ['--directory', cwd, '/bin/sh', '-c', line] },
+    { bin: 'alacritty', buildArgs: (line) => ['--working-directory', cwd, '-e', '/bin/sh', '-c', line] }
+  ];
+  let chosen = linuxCandidates[0];
+  for (const item of linuxCandidates) {
+    if (findExecutableInPath([item.bin])) {
+      chosen = item;
+      break;
+    }
+  }
+  return {
+    terminal: chosen.bin,
+    command: chosen.bin,
+    args: chosen.buildArgs(posixShellLine),
+    spawnOptions: {
+      cwd,
+      env,
+      detached: true,
+      stdio: 'ignore'
+    }
+  };
+}
+
+function launchAgyCliTerminal(options = {}) {
+  const cliBinary = resolveAgyCliBinary(options.cliPath || '', options.executablePath || '');
+  if (!cliBinary && !options.dryRun) {
+    return {
+      ok: false,
+      code: 'CLI_NOT_FOUND',
+      error: '未检测到本地 agy CLI 可执行文件，请确认已安装 Antigravity CLI 工具'
+    };
+  }
+
+  const wsRes = resolveAgyCliWorkspace({
+    workspacePath: options.workspacePath || '',
+    workspaceUri: options.workspaceUri || '',
+    cascadeId: options.cascadeId || '',
+    strictWorkspace: Boolean(options.strictWorkspace),
+    antigravityDir: options.antigravityDir || ''
+  });
+  if (!wsRes.ok) {
+    return {
+      ok: false,
+      code: 'WORKSPACE_NOT_FOUND',
+      error: wsRes.error || '指定的工作区目录不存在'
+    };
+  }
+
+  const { env, activeProxy } = buildAgyCliEnv(
+    { proxyUrl: options.proxyUrl || '' },
+    options.baseEnv || process.env
+  );
+  const effectiveCliBinary = cliBinary || (process.platform === 'win32' ? 'agy.cmd' : 'agy');
+  const launchSpec = buildCliTerminalLaunchSpec({
+    cliBinary: effectiveCliBinary,
+    cwd: wsRes.cwd,
+    env,
+    activeProxy,
+    platform: options.platform || process.platform
+  });
+
+  if (options.dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      cliBinary: effectiveCliBinary,
+      cwd: wsRes.cwd,
+      workspaceSource: wsRes.source,
+      activeProxy,
+      terminal: launchSpec.terminal,
+      launchSpec
+    };
+  }
+
+  const child = spawn(launchSpec.command, launchSpec.args, launchSpec.spawnOptions);
+  child.on('error', () => {});
+  child.unref();
+
+  return {
+    ok: true,
+    cliBinary: effectiveCliBinary,
+    cwd: wsRes.cwd,
+    workspaceSource: wsRes.source,
+    activeProxy,
+    terminal: launchSpec.terminal
+  };
 }
 
 module.exports = {
+  LOOPBACK_PROXY_BYPASS_LIST,
+  probeWindowsAntigravityInstallPaths,
   resolveAntigravityBinary,
+  detectSystemProxyUrl,
+  resolveActiveProxyUrl,
   buildLaunchFlags,
-  launchAntigravityClient
+  launchAntigravityClient,
+  resolveSafeInstallDir,
+  inspectHostProcessConflict,
+  cleanupOrphanHostProcesses,
+  fileUriToLocalPath,
+  resolveAgyCliBinary,
+  resolveAgyCliWorkspace,
+  buildAgyCliEnv,
+  buildCliTerminalLaunchSpec,
+  launchAgyCliTerminal
 };

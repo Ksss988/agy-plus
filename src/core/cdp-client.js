@@ -184,32 +184,251 @@ function readDevToolsActivePort() {
   return null;
 }
 
-function filterInspectablePages(targets) {
-  if (!Array.isArray(targets)) return [];
-  return targets.filter((target) => {
-    if (!target || !target.webSocketDebuggerUrl || target.type !== 'page') {
-      return false;
-    }
-    const url = String(target.url || '');
-    if (url.startsWith('devtools://') || url.startsWith('data:')) {
-      return false;
-    }
-    return url.includes('127.0.0.1') || url.includes('localhost') || url.includes('workbench');
-  });
+const targetVerificationCache = new Map();
+const NON_WORKBENCH_TTL_MS = 15000;
+
+function scoreTargetCandidate(target) {
+  const url = String((target && target.url) || '');
+  const title = String((target && target.title) || '');
+  const hasAntigravityTitle = /\bAntigravity\b/i.test(title);
+  if (url.startsWith('vscode-file://') || url.startsWith('app://')) return 0;
+  if (/^https:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(url) && hasAntigravityTitle) {
+    return 0;
+  }
+  if (/^https:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(url)) return 1;
+  if (hasAntigravityTitle) return 2;
+  return 3;
 }
 
-async function discoverInspectablePages(preferredPort = 9229) {
+function filterInspectablePages(targets, options = {}) {
+  if (!Array.isArray(targets)) return [];
+  const excludedPortSet = new Set(
+    Array.isArray(options.excludePorts)
+      ? options.excludePorts.map((p) => Number(p)).filter((p) => Number.isInteger(p) && p > 0)
+      : []
+  );
+
+  const matched = [];
+  targets.forEach((target, idx) => {
+    if (!target || !target.webSocketDebuggerUrl || target.type !== 'page') {
+      return;
+    }
+    const url = String(target.url || '');
+    if (
+      !url ||
+      url.startsWith('devtools://') ||
+      url.startsWith('data:') ||
+      url.startsWith('about:') ||
+      url.startsWith('chrome://') ||
+      url.startsWith('edge://') ||
+      url.startsWith('blob:')
+    ) {
+      return;
+    }
+
+    if (url.startsWith('vscode-file://') || url.startsWith('app://') || url.includes('workbench')) {
+      matched.push({ target, score: scoreTargetCandidate(target), idx });
+      return;
+    }
+
+    if (/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(url)) {
+      try {
+        const parsed = new URL(url);
+        const portNum = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
+        if (excludedPortSet.has(portNum)) {
+          return;
+        }
+      } catch {
+        return;
+      }
+      matched.push({ target, score: scoreTargetCandidate(target), idx });
+    }
+  });
+
+  matched.sort((a, b) => a.score - b.score || a.idx - b.idx);
+  return matched.map((item) => item.target);
+}
+
+function getTargetOriginKey(url) {
+  const raw = String(url || '');
+  if (raw.startsWith('vscode-file://')) return 'vscode-file://';
+  if (raw.startsWith('app://')) return 'app://';
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return raw.slice(0, 64);
+  }
+}
+
+async function detachStaleNonWorkbenchInjection(wsUrl) {
+  try {
+    await executeCdpBatch(
+      wsUrl,
+      [
+        {
+          method: 'Runtime.evaluate',
+          params: {
+            expression: `(() => {
+              try {
+                if (window.__AGYPLUS_OBSERVER__) {
+                  window.__AGYPLUS_OBSERVER__.disconnect();
+                  delete window.__AGYPLUS_OBSERVER__;
+                }
+                for (const k of [
+                  '__AGYPLUS_EFFICIENCY_TIMER__',
+                  '__AGYPLUS_QUOTA_TIMER__',
+                  '__AGYPLUS_TELEMETRY_TIMER__',
+                  '__AGYPLUS_ACCOUNT_OAUTH_TIMER__'
+                ]) {
+                  if (window[k]) {
+                    clearInterval(window[k]);
+                    delete window[k];
+                  }
+                }
+                if (window.__AGYPLUS_KEYDOWN__) {
+                  window.removeEventListener('keydown', window.__AGYPLUS_KEYDOWN__, true);
+                  delete window.__AGYPLUS_KEYDOWN__;
+                }
+                if (window.__AGYPLUS_PASTE__) {
+                  document.removeEventListener('paste', window.__AGYPLUS_PASTE__, true);
+                  delete window.__AGYPLUS_PASTE__;
+                }
+                for (const id of ['agyplus-theme-patch', 'agyplus-svg-defs']) {
+                  const el = document.getElementById(id);
+                  if (el) el.remove();
+                }
+                document.querySelectorAll('[data-agyplus-ext]').forEach((el) => el.remove());
+                if (document.documentElement) {
+                  document.documentElement.removeAttribute('data-agyplus-host');
+                }
+                delete window.__AGYPLUS_REVISION__;
+                delete window.__AGYPLUS_CTX__;
+              } catch {}
+            })()`,
+            returnByValue: true
+          }
+        }
+      ],
+      800
+    );
+  } catch {}
+}
+
+async function verifyWorkbenchPageTarget(target) {
+  const url = String((target && target.url) || '');
+  if (url.startsWith('vscode-file://') || url.startsWith('app://')) {
+    return { allowed: true, isVerifiedWorkbench: true };
+  }
+
+  const cacheKey = String(target.id || target.webSocketDebuggerUrl || '');
+  const originKey = getTargetOriginKey(url);
+  const now = Date.now();
+  const cached = cacheKey ? targetVerificationCache.get(cacheKey) : null;
+  if (cached && cached.originKey === originKey) {
+    if (cached.state === 'workbench') {
+      return { allowed: true, isVerifiedWorkbench: true };
+    }
+    if (cached.state === 'non-workbench' && now - cached.ts < NON_WORKBENCH_TTL_MS) {
+      return { allowed: false, isVerifiedWorkbench: false };
+    }
+  }
+
+  try {
+    const probeRes = await executeCdpBatch(
+      target.webSocketDebuggerUrl,
+      [
+        {
+          method: 'Runtime.evaluate',
+          params: {
+            expression: `(() => {
+              const href = String(location.href || '');
+              const isChromeError = href.startsWith('chrome-error://');
+              const en = window.electronNative;
+              const isWorkbench =
+                Boolean(
+                  en &&
+                    typeof en === 'object' &&
+                    (Object.isFrozen(en) ||
+                      typeof en.getZoomLevel === 'function' ||
+                      typeof en.openExternal === 'function')
+                ) ||
+                location.protocol === 'vscode-file:' ||
+                location.protocol === 'app:';
+              const hasStaleAgyPlus = Boolean(
+                window.__AGYPLUS_REVISION__ ||
+                  (typeof document !== 'undefined' && document.getElementById('agyplus-theme-patch'))
+              );
+              return { isChromeError, isWorkbench, hasStaleAgyPlus };
+            })()`,
+            returnByValue: true
+          }
+        }
+      ],
+      900
+    );
+    const val = probeRes[1]?.result?.result?.value;
+    if (val && val.isWorkbench) {
+      if (cacheKey) {
+        if (targetVerificationCache.size > 128) targetVerificationCache.clear();
+        targetVerificationCache.set(cacheKey, { originKey, state: 'workbench', ts: now });
+      }
+      return { allowed: true, isVerifiedWorkbench: true };
+    }
+
+    if (val && val.isChromeError) {
+      const likelyHostWindow =
+        /^https:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(url) ||
+        /\bAntigravity\b/i.test(String(target.title || ''));
+      return { allowed: likelyHostWindow, isVerifiedWorkbench: false };
+    }
+
+    if (val && val.hasStaleAgyPlus) {
+      await detachStaleNonWorkbenchInjection(target.webSocketDebuggerUrl);
+    }
+    if (cacheKey) {
+      if (targetVerificationCache.size > 128) targetVerificationCache.clear();
+      targetVerificationCache.set(cacheKey, { originKey, state: 'non-workbench', ts: now });
+    }
+    return { allowed: false, isVerifiedWorkbench: false };
+  } catch {
+    const likelyHostWindow =
+      /^https:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(url) ||
+      /\bAntigravity\b/i.test(String(target.title || ''));
+    return { allowed: likelyHostWindow, isVerifiedWorkbench: false };
+  }
+}
+
+async function discoverInspectablePages(preferredPort = 9229, options = {}) {
   const dynamicPort = readDevToolsActivePort();
   const portCandidates = [...new Set([dynamicPort, Number(preferredPort) || 9229].filter(Boolean))];
+  const shouldVerify = options.verifyWorkbench !== false;
 
   for (const port of portCandidates) {
     try {
       const targets = await fetchJson(`http://127.0.0.1:${port}/json`, 900);
       if (Array.isArray(targets)) {
+        const candidates = filterInspectablePages(targets, options);
+        if (!shouldVerify || candidates.length === 0) {
+          return {
+            connected: true,
+            activePort: port,
+            pages: candidates
+          };
+        }
+        const verifiedPages = [];
+        for (const candidate of candidates) {
+          const check = await verifyWorkbenchPageTarget(candidate);
+          if (check.allowed) {
+            verifiedPages.push({
+              ...candidate,
+              isVerifiedWorkbench: check.isVerifiedWorkbench
+            });
+          }
+        }
         return {
           connected: true,
           activePort: port,
-          pages: filterInspectablePages(targets)
+          pages: verifiedPages
         };
       }
     } catch {}
@@ -222,8 +441,8 @@ async function discoverInspectablePages(preferredPort = 9229) {
   };
 }
 
-async function listInspectablePages(cdpPort) {
-  const res = await discoverInspectablePages(cdpPort);
+async function listInspectablePages(cdpPort, options = {}) {
+  const res = await discoverInspectablePages(cdpPort, options);
   if (!res.connected) {
     throw new Error(`No active CDP endpoint found (checked DevToolsActivePort and ${cdpPort})`);
   }
@@ -233,7 +452,9 @@ async function listInspectablePages(cdpPort) {
 module.exports = {
   fetchJson,
   executeCdpBatch,
+  getDevToolsActivePortFiles,
   readDevToolsActivePort,
+  filterInspectablePages,
   discoverInspectablePages,
   listInspectablePages
 };

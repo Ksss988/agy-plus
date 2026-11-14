@@ -2,25 +2,42 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
-    branches: [main]
+    branches: [main, master]
 
 jobs:
-  check:
+  verify:
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
+        node-version: [22]
+        include:
+          - os: ubuntu-latest
+            node-version: 18
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
-      - name: Verify syntax and assembled runtime payload
+          node-version: ${{ matrix.node-version }}
+      - name: Compile & verify native Windows launcher (AGYPlus.exe)
+        if: matrix.os == 'windows-latest'
+        run: |
+          node scripts/build-launcher.js
+          ./AGYPlus.exe --version
+      - name: Ensure Inno Setup 6 (ISCC.exe) is installed on Windows
+        if: matrix.os == 'windows-latest'
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and -not (Test-Path "${env:ProgramFiles}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+      - name: Build portable ZIP, Windows installer, MV3 extension & userscript artifacts
+        run: npm run build:release
+      - name: Run syntax, schema parity, security, installer & package integrity checks
         run: npm test
-      - name: Verify cross-platform user config fallback
+      - name: Verify cross-platform OS user config fallback
         env:
           AGYPLUS_USER_CONFIG: '1'
-        run: node -e "const cs = require('./src/core/config-store'); const cfg = cs.readConfig(); if (!cfg || !cfg.labs) process.exit(1); console.log('Config OK on', process.platform, cs.SETTINGS_PATH);"
+        run: node bin/agy-plus.js doctor

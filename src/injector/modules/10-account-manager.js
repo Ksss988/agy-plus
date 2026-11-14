@@ -1,0 +1,3424 @@
+// Multi-Account Vault UI: Quick Switcher Popover & AGY+ Accounts Control Center
+const ACCOUNT_POPOVER_EXT = 'account-popover';
+const SHARED_BROWSER_PARTITION = 'persist:hub-browser-shared';
+
+function shouldUseSharedBrowserPartition() {
+  const cur = window.__AGYPLUS_CTX__;
+  if (!cur || cur.hostMode === 'web') return false;
+  if (cur.state && cur.state.nativePreviewMode) return false;
+  return !cur.state || cur.state.sharedBrowserSessionEnabled !== false;
+}
+
+function wrapNativeWcvBridge(bridge) {
+  if (!bridge || typeof bridge !== 'object' || typeof bridge.acquire !== 'function') {
+    return bridge;
+  }
+  if (bridge.__agyplusWcvWrapped) return bridge;
+  if (!window.__AGYPLUS_WCV_WRAP_MAP__) {
+    window.__AGYPLUS_WCV_WRAP_MAP__ = new WeakMap();
+  }
+  const cached = window.__AGYPLUS_WCV_WRAP_MAP__.get(bridge);
+  if (cached) return cached;
+
+  const wrapper = {};
+  for (const key of Object.keys(bridge)) {
+    const val = bridge[key];
+    if (key === 'acquire' && typeof val === 'function') {
+      wrapper.acquire = function agyplusWcvAcquire(req) {
+        let nextReq = req;
+        if (
+          shouldUseSharedBrowserPartition() &&
+          req &&
+          typeof req === 'object' &&
+          typeof req.partition === 'string' &&
+          req.partition.startsWith('persist:hub-browser-') &&
+          req.partition !== SHARED_BROWSER_PARTITION
+        ) {
+          nextReq = { ...req, partition: SHARED_BROWSER_PARTITION };
+        }
+        return val.call(bridge, nextReq);
+      };
+    } else if (typeof val === 'function') {
+      wrapper[key] = val.bind(bridge);
+    } else {
+      wrapper[key] = val;
+    }
+  }
+  Object.defineProperty(wrapper, '__agyplusWcvWrapped', {
+    value: true,
+    enumerable: false
+  });
+  window.__AGYPLUS_WCV_WRAP_MAP__.set(bridge, wrapper);
+  return wrapper;
+}
+
+async function seedSharedBrowserHistoryOnce() {
+  if (window.__AGYPLUS_SHARED_BROWSER_HISTORY_SEEDED__) return;
+  window.__AGYPLUS_SHARED_BROWSER_HISTORY_SEEDED__ = true;
+  try {
+    const ns = window.nativeStorage;
+    if (!ns || typeof ns.updateItems !== 'function') return;
+    let items = null;
+    if (typeof ns.getAllItems === 'function') {
+      items = await ns.getAllItems();
+    } else if (typeof ns.getItems === 'function') {
+      items = await ns.getItems();
+    }
+    if (!items || typeof items !== 'object') return;
+    const sharedKey = `jetski.browser.history.${SHARED_BROWSER_PARTITION}`;
+    if (items[sharedKey]) {
+      try {
+        const existingArr = JSON.parse(items[sharedKey]);
+        if (Array.isArray(existingArr) && existingArr.length > 0) return;
+      } catch {}
+    }
+    const byUrl = new Map();
+    for (const [k, rawVal] of Object.entries(items)) {
+      if (!k.startsWith('jetski.browser.history.persist:hub-browser-') || k === sharedKey) {
+        continue;
+      }
+      if (typeof rawVal !== 'string' || !rawVal) continue;
+      let arr = null;
+      try {
+        arr = JSON.parse(rawVal);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(arr)) continue;
+      for (const entry of arr) {
+        if (!entry || typeof entry.url !== 'string' || !entry.url) continue;
+        const prev = byUrl.get(entry.url);
+        if (!prev) {
+          byUrl.set(entry.url, { ...entry });
+        } else {
+          byUrl.set(entry.url, {
+            ...prev,
+            ...entry,
+            visitCount: Math.max(Number(prev.visitCount) || 0, Number(entry.visitCount) || 0),
+            typedCount: Math.max(Number(prev.typedCount) || 0, Number(entry.typedCount) || 0),
+            lastVisitTime: Math.max(
+              Number(prev.lastVisitTime) || 0,
+              Number(entry.lastVisitTime) || 0
+            ),
+            faviconDataUrl: entry.faviconDataUrl || prev.faviconDataUrl
+          });
+        }
+      }
+    }
+    if (byUrl.size > 0) {
+      const merged = Array.from(byUrl.values())
+        .sort((a, b) => (Number(b.lastVisitTime) || 0) - (Number(a.lastVisitTime) || 0))
+        .slice(0, 500);
+      await ns.updateItems({ [sharedKey]: JSON.stringify(merged) });
+    }
+  } catch {}
+}
+
+function getHostBrowserPoolInstance() {
+  let getterFn = window.__AGYPLUS_BROWSER_POOL_GETTER__;
+  if (!getterFn) {
+    if (typeof window.sF === 'function') {
+      try {
+        const s = Function.prototype.toString.call(window.sF);
+        if (s.length < 120 && s.includes('new ')) {
+          getterFn = window.sF;
+        }
+      } catch {}
+    }
+    if (!getterFn) {
+      for (const k of Object.getOwnPropertyNames(window)) {
+        if (/^\d+$/.test(k)) continue;
+        try {
+          const fn = window[k];
+          if (typeof fn !== 'function' || fn.length !== 0) continue;
+          const s = Function.prototype.toString.call(fn);
+          if (s.length < 100 && /\|\|=\s*new\s+[a-zA-Z0-9_$]+/.test(s)) {
+            const probe = fn();
+            if (
+              probe &&
+              probe.entries instanceof Map &&
+              typeof probe.acquire === 'function' &&
+              typeof probe.dispose === 'function'
+            ) {
+              getterFn = fn;
+              break;
+            }
+          }
+        } catch {}
+      }
+    }
+    if (getterFn) {
+      window.__AGYPLUS_BROWSER_POOL_GETTER__ = getterFn;
+    }
+  }
+  try {
+    return typeof getterFn === 'function' ? getterFn() : null;
+  } catch {
+    return null;
+  }
+}
+
+ctx.ensureSharedBrowserPartitionHook = function ensureSharedBrowserPartitionHook() {
+  if (ctx.hostMode === 'web') return false;
+
+  // 1. Hook partition resolver function (e.g. window.TB(email) -> 'persist:hub-browser-shared')
+  let resolverName = window.__AGYPLUS_PARTITION_RESOLVER_NAME__;
+  let origResolver = window.__AGYPLUS_ORIG_PARTITION_RESOLVER__;
+  if (!resolverName || !origResolver) {
+    const isPartitionResolverFn = (fn) => {
+      if (typeof fn !== 'function' || fn.__agyplusPartitionWrapped) return false;
+      const s = Function.prototype.toString.call(fn);
+      return (
+        s.length < 600 &&
+        s.includes('persist:hub-browser-') &&
+        s.includes('persist:hub-browser-anonymous') &&
+        !s.includes('jetski.browser.history.')
+      );
+    };
+    if (isPartitionResolverFn(window.TB)) {
+      resolverName = 'TB';
+      origResolver = window.TB;
+    } else {
+      for (const k of Object.getOwnPropertyNames(window)) {
+        if (/^\d+$/.test(k)) continue;
+        try {
+          if (isPartitionResolverFn(window[k])) {
+            resolverName = k;
+            origResolver = window[k];
+            break;
+          }
+        } catch {}
+      }
+    }
+    if (resolverName && origResolver) {
+      window.__AGYPLUS_PARTITION_RESOLVER_NAME__ = resolverName;
+      window.__AGYPLUS_ORIG_PARTITION_RESOLVER__ = origResolver;
+    }
+  }
+
+  let resolverReady = false;
+  if (resolverName && origResolver) {
+    if (!window[resolverName]?.__agyplusPartitionWrapped) {
+      try {
+        const wrappedResolver = function agyplusSharedPartitionResolver() {
+          if (shouldUseSharedBrowserPartition()) {
+            return SHARED_BROWSER_PARTITION;
+          }
+          return origResolver.apply(this, arguments);
+        };
+        wrappedResolver.__agyplusPartitionWrapped = true;
+        window[resolverName] = wrappedResolver;
+      } catch {}
+    }
+    resolverReady = Boolean(window[resolverName]?.__agyplusPartitionWrapped);
+  }
+
+  // 2. Hook WCV bridge getter (e.g. window.Qeb -> wraps wcvBrowser.acquire)
+  let wcvGetterName = window.__AGYPLUS_WCV_GETTER_NAME__;
+  let origWcvGetter = window.__AGYPLUS_ORIG_WCV_GETTER__;
+  if (!wcvGetterName || !origWcvGetter) {
+    const isWcvGetterFn = (fn) => {
+      if (typeof fn !== 'function' || fn.__agyplusWcvGetterWrapped) return false;
+      const s = Function.prototype.toString.call(fn);
+      return (
+        s.length < 320 &&
+        s.includes('electronNative') &&
+        s.includes('wcvBrowser') &&
+        s.includes('acquire')
+      );
+    };
+    if (isWcvGetterFn(window.Qeb)) {
+      wcvGetterName = 'Qeb';
+      origWcvGetter = window.Qeb;
+    } else {
+      for (const k of Object.getOwnPropertyNames(window)) {
+        if (/^\d+$/.test(k)) continue;
+        try {
+          if (isWcvGetterFn(window[k])) {
+            wcvGetterName = k;
+            origWcvGetter = window[k];
+            break;
+          }
+        } catch {}
+      }
+    }
+    if (wcvGetterName && origWcvGetter) {
+      window.__AGYPLUS_WCV_GETTER_NAME__ = wcvGetterName;
+      window.__AGYPLUS_ORIG_WCV_GETTER__ = origWcvGetter;
+    }
+  }
+  if (wcvGetterName && origWcvGetter && !window[wcvGetterName]?.__agyplusWcvGetterWrapped) {
+    try {
+      const wrappedWcvGetter = function agyplusWcvGetterWrapper() {
+        const rawBridge = origWcvGetter.apply(this, arguments);
+        return wrapNativeWcvBridge(rawBridge);
+      };
+      wrappedWcvGetter.__agyplusWcvGetterWrapped = true;
+      window[wcvGetterName] = wrappedWcvGetter;
+    } catch {}
+  }
+
+  // 3. Hook built-in browser pool prototype acquire (e.g. egb.prototype.acquire)
+  let poolProto = null;
+  const poolInst = getHostBrowserPoolInstance();
+  if (poolInst) {
+    poolProto = Object.getPrototypeOf(poolInst);
+    if (poolInst.defaultWcvBridge) {
+      try {
+        poolInst.defaultWcvBridge = wrapNativeWcvBridge(poolInst.defaultWcvBridge);
+      } catch {}
+    }
+  } else if (typeof window.egb === 'function' && window.egb.prototype?.acquire) {
+    poolProto = window.egb.prototype;
+  } else {
+    for (const k of Object.getOwnPropertyNames(window)) {
+      if (/^\d+$/.test(k)) continue;
+      try {
+        const fn = window[k];
+        if (typeof fn === 'function' && fn.prototype && typeof fn.prototype.acquire === 'function') {
+          const s = Function.prototype.toString.call(fn);
+          if (s.includes('builtin-browser-overlay-host')) {
+            poolProto = fn.prototype;
+            break;
+          }
+        }
+      } catch {}
+    }
+  }
+
+  let poolReady = false;
+  if (poolProto && typeof poolProto.acquire === 'function') {
+    if (!poolProto.acquire.__agyplusPoolAcquireWrapped) {
+      const origAcquire = window.__AGYPLUS_ORIG_POOL_ACQUIRE__ || poolProto.acquire;
+      window.__AGYPLUS_ORIG_POOL_ACQUIRE__ = origAcquire;
+      const wrappedAcquire = function agyplusSharedPoolAcquire(tabKey, opts) {
+        let nextOpts = opts;
+        if (
+          shouldUseSharedBrowserPartition() &&
+          opts &&
+          typeof opts === 'object' &&
+          typeof opts.partition === 'string' &&
+          opts.partition.startsWith('persist:hub-browser-') &&
+          opts.partition !== SHARED_BROWSER_PARTITION
+        ) {
+          nextOpts = { ...opts, partition: SHARED_BROWSER_PARTITION };
+        }
+        if (this && this.defaultWcvBridge && !this.defaultWcvBridge.__agyplusWcvWrapped) {
+          try {
+            this.defaultWcvBridge = wrapNativeWcvBridge(this.defaultWcvBridge);
+          } catch {}
+        }
+        return origAcquire.call(this, tabKey, nextOpts);
+      };
+      wrappedAcquire.__agyplusPoolAcquireWrapped = true;
+      poolProto.acquire = wrappedAcquire;
+    }
+    poolReady = Boolean(poolProto.acquire.__agyplusPoolAcquireWrapped);
+  }
+
+  if (resolverReady && poolReady) {
+    window.__AGYPLUS_BROWSER_PARTITION_HOOKED__ = true;
+    if (shouldUseSharedBrowserPartition()) {
+      seedSharedBrowserHistoryOnce();
+    }
+  }
+  return Boolean(window.__AGYPLUS_BROWSER_PARTITION_HOOKED__);
+};
+
+ctx.syncSharedBrowserPartition = function syncSharedBrowserPartition() {
+  ctx.ensureSharedBrowserPartitionHook();
+  const poolInst = getHostBrowserPoolInstance();
+  if (!poolInst || !(poolInst.entries instanceof Map)) return;
+
+  const useShared = shouldUseSharedBrowserPartition();
+  if (useShared) {
+    seedSharedBrowserHistoryOnce();
+  }
+
+  for (const [key, entry] of [...poolInst.entries.entries()]) {
+    if (!entry || entry.pinned || entry.placeholder !== null) continue;
+    if (useShared && entry.partition !== SHARED_BROWSER_PARTITION) {
+      try {
+        poolInst.dispose(key);
+      } catch {}
+    } else if (!useShared && entry.partition === SHARED_BROWSER_PARTITION) {
+      try {
+        poolInst.dispose(key);
+      } catch {}
+    }
+  }
+};
+
+const vaultState = window.__AGYPLUS_VAULT_STATE__ || {
+  accounts: [],
+  runningCliProcesses: [],
+  recommendedAccountId: '',
+  switchCandidateId: '',
+  loaded: false,
+  loading: false,
+  refreshingAll: false,
+  refreshingId: '',
+  switchingId: '',
+  switchScope: 'both',
+  pendingSwitch: null,
+  lastIntendedDesktopEmail: '',
+  cliHijackAlert: null,
+  addDrawerOpen: false,
+  confirmExportSensitiveUntil: 0,
+  confirmDeleteId: '',
+  confirmDeleteUntil: 0,
+  editingLabelId: '',
+  lastAutoQuotaPollAt: 0,
+  oauthSession: null,
+  banner: null
+};
+if (!Array.isArray(vaultState.runningCliProcesses)) vaultState.runningCliProcesses = [];
+if (typeof vaultState.lastIntendedDesktopEmail !== 'string') vaultState.lastIntendedDesktopEmail = '';
+if (!('cliHijackAlert' in vaultState)) vaultState.cliHijackAlert = null;
+// Expire orphaned in-flight locks left behind by hot-reloads or aborted bridge requests
+vaultState.loading = false;
+if (!vaultState.switchingStartedAt || Date.now() - vaultState.switchingStartedAt > 35000) {
+  vaultState.switchingId = '';
+  vaultState.switchingStartedAt = 0;
+}
+if (!vaultState.refreshingStartedAt || Date.now() - vaultState.refreshingStartedAt > 40000) {
+  vaultState.refreshingAll = false;
+  vaultState.refreshingId = '';
+  vaultState.refreshingStartedAt = 0;
+}
+window.__AGYPLUS_VAULT_STATE__ = vaultState;
+
+function aIsZh() {
+  return ctx.state.language !== 'en-US';
+}
+
+function aT(zh, en) {
+  return aIsZh() ? zh : en;
+}
+
+function esc(val) {
+  if (typeof ctx.escapeHtml === 'function') return ctx.escapeHtml(val);
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function toAvatarObj(acc) {
+  if (!acc) return null;
+  return {
+    name: acc.name || acc.email || 'Account',
+    email: acc.email || '',
+    profilePictureUrl: acc.picture || acc.profilePictureUrl || ''
+  };
+}
+
+function getDistinctAccountDisplayName(acc) {
+  if (!acc) return 'Account';
+  if (acc.label) return acc.label;
+  const list = vaultState.accounts || [];
+  const rawName = String(acc.name || '').trim();
+  const emailPrefix = acc.email ? String(acc.email).split('@')[0] : '';
+  if (rawName && list.length >= 2) {
+    const duplicateName = list.some(
+      (other) =>
+        other.id !== acc.id &&
+        String(other.name || '').trim().toLowerCase() === rawName.toLowerCase()
+    );
+    if (duplicateName && emailPrefix) {
+      return emailPrefix;
+    }
+  }
+  return rawName || emailPrefix || 'Account';
+}
+
+function resolveActiveAccountContext() {
+  const { user, authState, store, authService } =
+    typeof ctx.getUserAccountInfo === 'function'
+      ? ctx.getUserAccountInfo()
+      : { user: null, authState: 'signedOut', store: null, authService: null };
+  const list = vaultState.accounts || [];
+  const userEmail = String(user?.email || '').trim().toLowerCase();
+  const activeVaultAcc =
+    (userEmail
+      ? list.find((a) => String(a.email || '').trim().toLowerCase() === userEmail)
+      : null) ||
+    list.find((a) => a.activeInDesktop) ||
+    null;
+  const vaultEmail = String(activeVaultAcc?.email || '').trim().toLowerCase();
+  const activeEmail = user?.email || activeVaultAcc?.email || '';
+  const isSignedIn =
+    Boolean(activeEmail || user?.name || activeVaultAcc?.name) || authState === 'signedIn';
+  const userMatchesVault = !userEmail || !vaultEmail || userEmail === vaultEmail;
+  const avatarSource =
+    user && user.profilePictureUrl && userMatchesVault
+      ? user
+      : activeVaultAcc && activeVaultAcc.picture
+      ? activeVaultAcc
+      : user || activeVaultAcc;
+
+  return {
+    user,
+    authState,
+    store,
+    authService,
+    userEmail,
+    activeVaultAcc,
+    activeEmail,
+    isSignedIn,
+    avatarSource
+  };
+}
+
+ctx.formatActiveSidebarAccountLabel = function formatActiveSidebarAccountLabel(user, isSignedIn) {
+  if (!isSignedIn) return aT('未登录', 'Sign In');
+  const list = vaultState.accounts || [];
+  const userEmail = String(user?.email || '').trim().toLowerCase();
+  const matched =
+    (userEmail
+      ? list.find((a) => String(a.email || '').trim().toLowerCase() === userEmail)
+      : null) || list.find((a) => a.activeInDesktop);
+  if (matched) {
+    return getDistinctAccountDisplayName(matched);
+  }
+  return user?.name || (user?.email ? user.email.split('@')[0] : 'User');
+};
+
+function renderAccAvatar(acc, sizePx = 28) {
+  if (typeof ctx.renderAvatarHtml === 'function') {
+    return ctx.renderAvatarHtml(toAvatarObj(acc), sizePx);
+  }
+  const ch = esc(String(acc?.name || acc?.email || 'U').trim().charAt(0).toUpperCase() || 'U');
+  return `<span style="width:${sizePx}px;height:${sizePx}px;border-radius:9999px;background:#3186ff;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:${Math.round(
+    sizePx * 0.5
+  )}px;font-weight:600;">${ch}</span>`;
+}
+
+function clearAccountSwitchToast() {
+  if (window.__AGYPLUS_ACCOUNT_TOAST_TIMER__) {
+    clearTimeout(window.__AGYPLUS_ACCOUNT_TOAST_TIMER__);
+    delete window.__AGYPLUS_ACCOUNT_TOAST_TIMER__;
+  }
+  document
+    .querySelectorAll('[data-agyplus-ext="account-switch-toast"]')
+    .forEach((el) => el.remove());
+}
+
+function showAccountSwitchToast(tone, text, ttlMs = 4200) {
+  const msg = String(text || '').trim();
+  clearAccountSwitchToast();
+  if (!msg || !document.body) return;
+  const hasVisibleAccountSurface = Boolean(
+    document.querySelector('[data-agyplus-ext="account-popover"]') ||
+      document.querySelector('[data-agyplus-role="accounts-tab-root"]')
+  );
+  if (hasVisibleAccountSurface) return;
+
+  const isErr = tone === 'err';
+  const isWarn = tone === 'warn';
+  const accent = isErr ? '#f87171' : isWarn ? '#fbbc04' : '#34d399';
+  const borderCol = isErr
+    ? 'rgba(248, 113, 113, 0.38)'
+    : isWarn
+    ? 'rgba(251, 188, 4, 0.36)'
+    : 'rgba(52, 211, 153, 0.36)';
+
+  const toast = document.createElement('div');
+  toast.setAttribute('data-agyplus-ext', 'account-switch-toast');
+  toast.setAttribute('data-agyplus-ignore', '1');
+  toast.setAttribute('translate', 'no');
+  toast.style.cssText = `position:fixed;left:16px;bottom:48px;z-index:2147483646;max-width:360px;padding:8px 12px;border-radius:10px;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid ${borderCol};box-shadow:0 12px 32px rgba(0,0,0,0.45);display:flex;align-items:center;gap:8px;font-size:12px;line-height:17px;pointer-events:auto;-webkit-app-region:no-drag;`;
+  toast.innerHTML = `<span style="width:7px;height:7px;border-radius:9999px;background:${accent};flex-shrink:0;"></span><span style="flex:1;min-width:0;word-break:break-word;">${esc(
+    msg
+  )}</span>`;
+  toast.addEventListener('click', clearAccountSwitchToast);
+  document.body.appendChild(toast);
+
+  const duration = isErr ? Math.max(6000, ttlMs) : Math.max(3200, Math.min(ttlMs || 4200, 5000));
+  window.__AGYPLUS_ACCOUNT_TOAST_TIMER__ = setTimeout(clearAccountSwitchToast, duration);
+}
+
+function setBanner(tone, text, ttlMs = 6000) {
+  vaultState.banner = text
+    ? {
+        tone,
+        text: String(text),
+        expiresAt: ttlMs > 0 ? Date.now() + ttlMs : 0
+      }
+    : null;
+  notifyAccountViewsUpdated();
+  if (text) {
+    showAccountSwitchToast(tone, text, ttlMs);
+  } else {
+    clearAccountSwitchToast();
+  }
+}
+
+function getActiveBanner() {
+  const b = vaultState.banner;
+  if (!b) return null;
+  if (b.expiresAt && Date.now() > b.expiresAt) {
+    vaultState.banner = null;
+    return null;
+  }
+  return b;
+}
+
+function getPctColor(pct) {
+  if (typeof pct !== 'number' || Number.isNaN(pct)) return 'var(--muted-foreground)';
+  if (pct >= 50) return '#34A853';
+  if (pct >= 20) return '#FBBC04';
+  return '#EA4335';
+}
+
+function formatCompactResetAbbrev(resetMs) {
+  const ts = Number(resetMs);
+  if (!ts || ts <= 0 || Number.isNaN(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((ts - Date.now()) / 1000));
+  if (diffSec <= 0) return '0m';
+  const d = Math.floor(diffSec / 86400);
+  const h = Math.floor((diffSec % 86400) / 3600);
+  const m = Math.floor((diffSec % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${Math.max(1, m)}m`;
+}
+
+ctx.formatCompactResetAbbrev = formatCompactResetAbbrev;
+
+function formatShortReset(resetMs) {
+  return formatCompactResetAbbrev(resetMs);
+}
+
+function formatCompactUptime(uptimeMs) {
+  const ms = Number(uptimeMs);
+  if (!ms || ms <= 0 || Number.isNaN(ms)) return '';
+  const diffSec = Math.floor(ms / 1000);
+  if (diffSec < 60) return '<1m';
+  const d = Math.floor(diffSec / 86400);
+  const h = Math.floor((diffSec % 86400) / 3600);
+  const m = Math.floor((diffSec % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${Math.max(1, m)}m`;
+}
+
+function normalizeTierTag(rawTier, rawTierName) {
+  const s = String(rawTier || rawTierName || '').trim().toUpperCase();
+  if (!s) return '';
+  if (s.includes('ULTRA')) return 'ULTRA';
+  if (s.includes('ENTERPRISE') || s.includes('TEAM')) return 'ENTERPRISE';
+  if (s.includes('PRO') || s.includes('STANDARD')) return 'PRO';
+  if (s.includes('FREE') || s.includes('INDIVIDUAL') || s.includes('LEGACY')) return 'FREE';
+  return s.replace(/^GOOGLE\s+AI\s+/i, '').slice(0, 12);
+}
+
+function renderTierBadgeHtml(tierRaw, tierNameRaw) {
+  const tag = normalizeTierTag(tierRaw, tierNameRaw);
+  if (!tag) return '';
+  let bg = 'rgba(148, 163, 184, 0.14)';
+  let fg = 'var(--muted-foreground)';
+  let bd = 'rgba(148, 163, 184, 0.22)';
+  if (tag === 'ULTRA') {
+    bg = 'linear-gradient(135deg, rgba(168, 85, 247, 0.22) 0%, rgba(245, 158, 11, 0.18) 100%)';
+    fg = '#e9d5ff';
+    bd = 'rgba(192, 132, 252, 0.36)';
+  } else if (tag === 'PRO') {
+    bg = 'rgba(49, 134, 255, 0.18)';
+    fg = '#60a5fa';
+    bd = 'rgba(96, 165, 250, 0.30)';
+  } else if (tag === 'ENTERPRISE') {
+    bg = 'rgba(99, 102, 241, 0.18)';
+    fg = '#a5b4fc';
+    bd = 'rgba(129, 140, 248, 0.30)';
+  }
+  return `<span style="display:inline-flex;align-items:center;padding:1px 5px;border-radius:4px;font-size:10px;line-height:14px;font-weight:600;letter-spacing:0.02em;background:${bg};color:${fg};border:1px solid ${bd};flex-shrink:0;">${esc(
+    tag
+  )}</span>`;
+}
+
+function buildInfoIconHtml(tooltipText) {
+  if (!tooltipText) return '';
+  return `<span title="${esc(
+    tooltipText
+  )}" style="display:inline-flex;align-items:center;color:var(--muted-foreground);cursor:help;flex-shrink:0;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></span>`;
+}
+
+function isAccountTosRestricted(acc) {
+  if (!acc || typeof acc !== 'object') return false;
+  return acc.healthStatus === 'tos_disabled' || acc.quota?.status === 'tos_disabled';
+}
+
+function resolveAccountAppealUrl(acc) {
+  const raw = String(acc?.appealUrl || acc?.quota?.appealUrl || '').trim();
+  return /^https:\/\/[^\s"'<>]+$/i.test(raw) ? raw : '';
+}
+
+function buildAccountQuotaTooltip(acc) {
+  if (isAccountTosRestricted(acc)) {
+    const msg = acc?.statusMessage || acc?.quota?.statusMessage || '403';
+    return aT(`风控受限 (${msg})`, `Restricted (${msg})`);
+  }
+  const q = acc && acc.quota;
+  if (!q) return aT('点击刷新获取双池配额', 'Click Refresh to fetch quota');
+  if (q.status === 'validation_blocked' || q.status === 'forbidden') {
+    return aT(
+      `访问受限 (${q.statusMessage || '403'})`,
+      `Access restricted (${q.statusMessage || '403'})`
+    );
+  }
+  if (q.status === 'expired') {
+    return aT('授权已失效，请重新登录', 'Token expired; re-authorize');
+  }
+  const parts = [];
+  if (typeof q.gemini5hPct === 'number' || typeof q.geminiWeekPct === 'number') {
+    const w = typeof q.geminiWeekPct === 'number' ? `${Math.round(q.geminiWeekPct)}%` : '--';
+    const h = typeof q.gemini5hPct === 'number' ? `${Math.round(q.gemini5hPct)}%` : '--';
+    parts.push(`G ${w}/${h}`);
+  }
+  if (typeof q.claude5hPct === 'number' || typeof q.claudeWeekPct === 'number') {
+    const w = typeof q.claudeWeekPct === 'number' ? `${Math.round(q.claudeWeekPct)}%` : '--';
+    const h = typeof q.claude5hPct === 'number' ? `${Math.round(q.claude5hPct)}%` : '--';
+    parts.push(`C ${w}/${h}`);
+  }
+  return parts.join(' · ') || aT('配额正常', 'Quota healthy');
+}
+
+function renderSingleRingSvgHtml(pct, labelText, resetMs, tipText) {
+  const hasVal = typeof pct === 'number' && !Number.isNaN(pct);
+  const clamped = hasVal ? Math.max(0, Math.min(100, pct)) : 0;
+  const color = hasVal ? getPctColor(clamped) : 'rgba(148,163,184,0.45)';
+  const r = 5.6;
+  const circ = 2 * Math.PI * r;
+  const dash = (clamped / 100) * circ;
+  const disp = hasVal ? `${Math.round(clamped)}%` : '--';
+  const resetStr = formatCompactResetAbbrev(resetMs) || '--';
+  return `<span data-agyplus-role="quota-ring-unit" title="${esc(
+    tipText || `${labelText}: ${disp}`
+  )}" style="display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-width:48px;flex-shrink:0;font-variant-numeric:tabular-nums;">
+    <span data-agyplus-role="quota-ring-top" style="display:inline-flex;align-items:center;justify-content:center;gap:2.5px;font-size:10px;line-height:14px;white-space:nowrap;">
+      <svg width="14" height="14" viewBox="0 0 14 14" style="transform:rotate(-90deg);flex-shrink:0;">
+        <circle cx="7" cy="7" r="${r}" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="2"/>
+        <circle cx="7" cy="7" r="${r}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-dasharray="${dash.toFixed(
+    2
+  )} ${circ.toFixed(2)}"/>
+      </svg>
+      <span style="color:var(--muted-foreground);">${esc(labelText)}</span>
+      <strong style="color:${color};font-weight:600;">${disp}</strong>
+    </span>
+    <span data-agyplus-role="quota-ring-reset" style="font-size:9.5px;line-height:12px;color:var(--muted-foreground);opacity:0.8;white-space:nowrap;">${esc(
+    resetStr
+  )}</span>
+  </span>`;
+}
+
+function formatRingWindowTooltip(poolName, windowLabel, pct, resetMs) {
+  const hasVal = typeof pct === 'number' && !Number.isNaN(pct);
+  const disp = hasVal ? `${Math.round(Math.max(0, Math.min(100, pct)))}%` : '--';
+  const resetStr = formatCompactResetAbbrev(resetMs);
+  return resetStr
+    ? `${poolName} ${windowLabel} ${disp} (${aT(`${resetStr} 后重置`, `resets in ${resetStr}`)})`
+    : `${poolName} ${windowLabel} ${disp}`;
+}
+
+function renderCompactDualPillsHtml(acc) {
+  const q = acc && (acc.quota || acc);
+  if (isAccountTosRestricted(acc) || q?.status === 'tos_disabled') {
+    return `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:rgba(252,65,61,0.18);color:#fc413d;border:1px solid rgba(252,65,61,0.34);font-weight:600;">${aT(
+      '风控受限',
+      'Restricted'
+    )}</span>`;
+  }
+  if (!q || (!('gemini5hPct' in q) && !('claude5hPct' in q) && !('status' in q))) {
+    return `<span style="font-size:10px;color:var(--muted-foreground);">--</span>`;
+  }
+  if (q.status === 'validation_blocked') {
+    return `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:rgba(252,65,61,0.16);color:#fc413d;font-weight:500;">${aT(
+      '403 需验证',
+      '403 Verify'
+    )}</span>`;
+  }
+  if (q.status === 'expired') {
+    return `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:rgba(252,65,61,0.16);color:#fc413d;font-weight:500;">${aT(
+      '凭证失效',
+      'Expired'
+    )}</span>`;
+  }
+  if (q.status === 'forbidden' || q.status === 'error') {
+    return `<span style="font-size:10px;color:#fbbc04;">${esc(q.statusMessage || 'Err')}</span>`;
+  }
+
+  const wkLabel = aT('周', 'W');
+  const g5Tip = formatRingWindowTooltip('Gemini', '5h', q.gemini5hPct, q.gemini5hResetMs);
+  const gwTip = formatRingWindowTooltip(
+    'Gemini',
+    aT('周额度', 'Weekly'),
+    q.geminiWeekPct,
+    q.geminiWeekResetMs
+  );
+  const c5Tip = formatRingWindowTooltip('Claude', '5h', q.claude5hPct, q.claude5hResetMs);
+  const cwTip = formatRingWindowTooltip(
+    'Claude',
+    aT('周额度', 'Weekly'),
+    q.claudeWeekPct,
+    q.claudeWeekResetMs
+  );
+
+  return `<div data-agyplus-role="quota-rings-row" style="display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:7px;width:100%;min-width:0;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0;">
+      <span style="font-size:10.5px;font-weight:600;color:var(--foreground);white-space:nowrap;flex-shrink:0;">Gemini</span>
+      <span style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0;">${renderSingleRingSvgHtml(
+        q.geminiWeekPct,
+        wkLabel,
+        q.geminiWeekResetMs,
+        gwTip
+      )}${renderSingleRingSvgHtml(q.gemini5hPct, '5h', q.gemini5hResetMs, g5Tip)}</span>
+    </div>
+    <span style="width:1px;height:22px;background:var(--border);flex-shrink:0;"></span>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0;">
+      <span style="font-size:10.5px;font-weight:600;color:var(--foreground);white-space:nowrap;flex-shrink:0;">Claude</span>
+      <span style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0;">${renderSingleRingSvgHtml(
+        q.claudeWeekPct,
+        wkLabel,
+        q.claudeWeekResetMs,
+        cwTip
+      )}${renderSingleRingSvgHtml(q.claude5hPct, '5h', q.claude5hResetMs, c5Tip)}</span>
+    </div>
+  </div>`;
+}
+
+function convertLiveGroupsToQuotaShape(liveData, fallbackQuota, expectedEmail = '') {
+  const expLower = String(expectedEmail || '').trim().toLowerCase();
+  const liveLower = String(liveData?.accountEmail || '').trim().toLowerCase();
+  if (expLower && liveLower && expLower !== liveLower) {
+    return fallbackQuota || null;
+  }
+  if (expLower && !liveLower && liveData) {
+    const curEmail = String(ctx.getUserAccountInfo?.()?.user?.email || '')
+      .trim()
+      .toLowerCase();
+    if (curEmail && curEmail !== expLower) {
+      return fallbackQuota || null;
+    }
+  }
+  if (liveData && Array.isArray(liveData.groups) && liveData.groups.length > 0) {
+    const gem = liveData.groups.find((g) => g.id === 'gemini');
+    const cld = liveData.groups.find((g) => g.id !== 'gemini');
+    const pick = (grp) => {
+      if (!grp || !Array.isArray(grp.buckets)) return { p5: null, r5: 0, pw: null, rw: 0 };
+      const b5 = grp.buckets.find((b) => b.isFiveHour) || null;
+      const bw = grp.buckets.find((b) => !b.isFiveHour) || null;
+      return {
+        p5: b5 ? b5.pct : null,
+        r5: b5 ? b5.resetMs : 0,
+        pw: bw ? bw.pct : null,
+        rw: bw ? bw.resetMs : 0
+      };
+    };
+    const g = pick(gem);
+    const c = pick(cld);
+    return {
+      ...(fallbackQuota || {}),
+      status: 'ok',
+      gemini5hPct: g.p5 ?? fallbackQuota?.gemini5hPct ?? null,
+      gemini5hResetMs: g.r5 || fallbackQuota?.gemini5hResetMs || 0,
+      geminiWeekPct: g.pw ?? fallbackQuota?.geminiWeekPct ?? null,
+      geminiWeekResetMs: g.rw || fallbackQuota?.geminiWeekResetMs || 0,
+      claude5hPct: c.p5 ?? fallbackQuota?.claude5hPct ?? null,
+      claude5hResetMs: c.r5 || fallbackQuota?.claude5hResetMs || 0,
+      claudeWeekPct: c.pw ?? fallbackQuota?.claudeWeekPct ?? null,
+      claudeWeekResetMs: c.rw || fallbackQuota?.claudeWeekResetMs || 0
+    };
+  }
+  return fallbackQuota || null;
+}
+
+async function copyTextSafe(text) {
+  const str = String(text || '');
+  if (!str) return false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(str);
+      return true;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = str;
+    ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
+async function callAccountApi(route, method = 'GET', bodyObj = null, timeoutMs = 40000) {
+  if (ctx.hostMode === 'web' || !ctx.state || !ctx.state.bridgePort) {
+    throw new Error(aT('当前会话未连接本地桥接服务', 'Local bridge unavailable in web mode'));
+  }
+  const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ac ? setTimeout(() => ac.abort(), Math.max(3000, timeoutMs)) : null;
+  const opts = { method, headers: {}, ...(ac ? { signal: ac.signal } : {}) };
+  if (bodyObj !== null) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(bodyObj);
+  }
+  let resp;
+  try {
+    resp = await ctx.bridgeFetch(route, opts);
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error(aT('本地桥接请求超时，请重试', 'Local bridge request timed out; please retry'));
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  let data = null;
+  try {
+    data = await resp.json();
+  } catch {}
+  if (!resp.ok || (data && data.ok === false)) {
+    throw new Error((data && data.error) || `HTTP ${resp.status}`);
+  }
+  return data || { ok: true };
+}
+
+function applyVaultPayload(data) {
+  if (!data || typeof data !== 'object') return;
+  if (Array.isArray(data.accounts)) {
+    vaultState.accounts = data.accounts;
+    vaultState.loaded = true;
+    if (!vaultState.lastIntendedDesktopEmail && !vaultState.switchingId) {
+      const initActive = data.accounts.find((a) => a.activeInDesktop && a.email);
+      if (initActive) {
+        vaultState.lastIntendedDesktopEmail = String(initActive.email).trim().toLowerCase();
+      }
+    }
+  }
+  if (Array.isArray(data.runningCliProcesses)) {
+    vaultState.runningCliProcesses = data.runningCliProcesses;
+    if (data.runningCliProcesses.length === 0) {
+      vaultState.cliHijackAlert = null;
+    }
+  }
+  if ('recommendedAccountId' in data) {
+    vaultState.recommendedAccountId = data.recommendedAccountId || '';
+  }
+  if ('switchCandidateId' in data) {
+    vaultState.switchCandidateId = data.switchCandidateId || '';
+  }
+}
+
+function notifyAccountViewsUpdated() {
+  if (typeof ctx.syncAccountTriggerPill === 'function') {
+    ctx.syncAccountTriggerPill();
+  } else if (typeof ctx.refreshEntryButton === 'function') {
+    ctx.refreshEntryButton();
+  }
+
+  const profileHeader = document.querySelector('[data-agyplus-role="popover-profile-header"]');
+  if (profileHeader && typeof renderPopoverProfileHeader === 'function') {
+    renderPopoverProfileHeader(profileHeader);
+  }
+
+  if (typeof syncPopoverActiveQuotaSlot === 'function') {
+    syncPopoverActiveQuotaSlot();
+  }
+
+  const popoverSlot = document.querySelector('[data-agyplus-role="popover-vault-slot"]');
+  if (popoverSlot && typeof renderPopoverVaultSlot === 'function') {
+    renderPopoverVaultSlot(popoverSlot);
+  }
+
+  const tabRoot = document.querySelector('[data-agyplus-role="accounts-tab-root"]');
+  if (tabRoot) {
+    const activeEl = document.activeElement;
+    if (
+      activeEl &&
+      tabRoot.contains(activeEl) &&
+      (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')
+    ) {
+      return;
+    }
+    const scrollHost = tabRoot.closest('[data-agyplus-role="body"]');
+    const prevScroll = scrollHost ? scrollHost.scrollTop : 0;
+    const hostParent = tabRoot.parentElement;
+    if (hostParent && typeof ctx.renderAccountsTab === 'function') {
+      hostParent.innerHTML = '';
+      ctx.renderAccountsTab(hostParent);
+      if (scrollHost) scrollHost.scrollTop = prevScroll;
+    }
+  }
+  if (typeof ctx.syncAllComposerQuotaPills === 'function') {
+    ctx.syncAllComposerQuotaPills();
+  }
+  if (typeof ctx.syncSafeAutoApproveAndRetry === 'function') {
+    ctx.syncSafeAutoApproveAndRetry();
+  }
+}
+ctx.notifyAccountViewsUpdated = notifyAccountViewsUpdated;
+
+ctx.getBestQuotaSwitchRecommendation = function getBestQuotaSwitchRecommendation(
+  groupId = 'gemini',
+  { allowUnprobedFallback = false } = {}
+) {
+  if (ctx.hostMode === 'web' || !ctx.state || !ctx.state.bridgePort) return null;
+  if (!vaultState.loaded && !vaultState.loading && typeof ctx.fetchVaultAccounts === 'function') {
+    const now = Date.now();
+    if (!vaultState.lastAutoFetchAt || now - vaultState.lastAutoFetchAt > 5000) {
+      vaultState.lastAutoFetchAt = now;
+      ctx.fetchVaultAccounts(false).catch(() => {});
+    }
+    return null;
+  }
+  const list = Array.isArray(vaultState.accounts) ? vaultState.accounts : [];
+  if (list.length < 2) return null;
+
+  const activeInfo = typeof resolveActiveAccountContext === 'function' ? resolveActiveAccountContext() : {};
+  const activeEmail = String(activeInfo.activeEmail || activeInfo.email || '').trim().toLowerCase();
+
+  const candidates = [];
+  const unprobedCandidates = [];
+  for (const acc of list) {
+    if (!acc || acc.disabled || acc.activeInDesktop || acc.isActiveDesktop || isAccountTosRestricted(acc)) continue;
+    const accEmail = String(acc.email || '').trim().toLowerCase();
+    if (activeEmail && accEmail === activeEmail) continue;
+    const q = acc.quota;
+    if (q && ['tos_disabled', 'validation_blocked', 'forbidden', 'expired'].includes(q.status)) continue;
+
+    let poolPct = null;
+    if (q) {
+      if (groupId === 'gemini') {
+        const w = typeof q.geminiWeekPct === 'number' ? q.geminiWeekPct : null;
+        const h = typeof q.gemini5hPct === 'number' ? q.gemini5hPct : null;
+        if (w !== null && h !== null) poolPct = Math.min(w, h);
+        else if (h !== null) poolPct = h;
+        else if (w !== null) poolPct = w;
+      } else {
+        const w = typeof q.claudeWeekPct === 'number' ? q.claudeWeekPct : null;
+        const h = typeof q.claude5hPct === 'number' ? q.claude5hPct : null;
+        if (w !== null && h !== null) poolPct = Math.min(w, h);
+        else if (h !== null) poolPct = h;
+        else if (w !== null) poolPct = w;
+      }
+    }
+
+    if (poolPct === null || Number.isNaN(poolPct)) {
+      unprobedCandidates.push({
+        account: acc,
+        displayName: getDistinctAccountDisplayName(acc),
+        email: acc.email || '',
+        poolPct: null,
+        isRecommended: acc.id === vaultState.recommendedAccountId,
+        groupId
+      });
+      continue;
+    }
+    if (poolPct < 25) continue;
+
+    candidates.push({
+      account: acc,
+      displayName: getDistinctAccountDisplayName(acc),
+      email: acc.email || '',
+      poolPct: Math.round(poolPct),
+      isRecommended: acc.id === vaultState.recommendedAccountId,
+      groupId
+    });
+  }
+
+  if (candidates.length === 0) {
+    if (unprobedCandidates.length > 0) {
+      if (
+        !vaultState.autoQuotaProbedOnce &&
+        !vaultState.refreshingAll &&
+        typeof ctx.refreshAllVaultQuotas === 'function'
+      ) {
+        vaultState.autoQuotaProbedOnce = true;
+        ctx.refreshAllVaultQuotas().catch(() => {});
+      }
+      if (allowUnprobedFallback) {
+        unprobedCandidates.sort((a, b) => (b.isRecommended ? 1 : 0) - (a.isRecommended ? 1 : 0));
+        return unprobedCandidates[0];
+      }
+    }
+    return null;
+  }
+  candidates.sort((a, b) => {
+    if (b.poolPct !== a.poolPct) return b.poolPct - a.poolPct;
+    return (b.isRecommended ? 1 : 0) - (a.isRecommended ? 1 : 0);
+  });
+  return candidates[0];
+};
+
+ctx.fetchVaultAccounts = async function fetchVaultAccounts(force = false) {
+  if (ctx.hostMode === 'web' || !ctx.state.bridgePort) return vaultState;
+  if (vaultState.loading && !force) return vaultState;
+  vaultState.loading = true;
+  try {
+    const data = await callAccountApi('/api/accounts', 'GET');
+    applyVaultPayload(data);
+    notifyAccountViewsUpdated();
+  } catch {
+    // Silent fallback when bridge is restarting
+  } finally {
+    vaultState.loading = false;
+  }
+  return vaultState;
+};
+
+ctx.refreshAllVaultQuotas = async function refreshAllVaultQuotas(accountId = '') {
+  if (ctx.hostMode === 'web' || !ctx.state.bridgePort) return;
+  const staleRefresh =
+    vaultState.refreshingStartedAt && Date.now() - vaultState.refreshingStartedAt > 45000;
+  if (staleRefresh) {
+    vaultState.refreshingAll = false;
+    vaultState.refreshingId = '';
+    vaultState.refreshingStartedAt = 0;
+  }
+  if (accountId) {
+    if (vaultState.refreshingId === accountId) return;
+    vaultState.refreshingId = accountId;
+  } else {
+    if (vaultState.refreshingAll) return;
+    vaultState.refreshingAll = true;
+  }
+  vaultState.refreshingStartedAt = Date.now();
+  notifyAccountViewsUpdated();
+  try {
+    const data = await callAccountApi('/api/accounts/refresh-quota', 'POST', { accountId }, 45000);
+    applyVaultPayload(data);
+  } catch (err) {
+    setBanner('err', err.message || String(err));
+  } finally {
+    if (accountId) vaultState.refreshingId = '';
+    else vaultState.refreshingAll = false;
+    vaultState.refreshingStartedAt = 0;
+    notifyAccountViewsUpdated();
+  }
+};
+
+function getActiveRunningConversations() {
+  if (typeof ctx.collectSidebarMonitorData !== 'function') return [];
+  try {
+    const { runningList = [], bgTaskList = [], pendingList = [] } = ctx.collectSidebarMonitorData() || {};
+    return [...runningList, ...bgTaskList, ...pendingList];
+  } catch {
+    return [];
+  }
+}
+
+function stopPendingSwitchWatcher() {
+  if (window.__AGYPLUS_PENDING_SWITCH_TIMER__) {
+    clearInterval(window.__AGYPLUS_PENDING_SWITCH_TIMER__);
+    delete window.__AGYPLUS_PENDING_SWITCH_TIMER__;
+  }
+}
+
+ctx.cancelPendingAccountSwitch = function cancelPendingAccountSwitch() {
+  stopPendingSwitchWatcher();
+  vaultState.pendingSwitch = null;
+  notifyAccountViewsUpdated();
+};
+
+function startPendingSwitchWatcher() {
+  stopPendingSwitchWatcher();
+  const initial = vaultState.pendingSwitch;
+  if (!initial || !initial.accountId) return;
+  const watchedId = initial.accountId;
+  const watchedTarget = initial.target || 'both';
+  let idleStreaks = 0;
+  window.__AGYPLUS_PENDING_SWITCH_TIMER__ = setInterval(() => {
+    const cur = vaultState.pendingSwitch;
+    if (!cur || cur.accountId !== watchedId) {
+      stopPendingSwitchWatcher();
+      return;
+    }
+    const active = getActiveRunningConversations();
+    if (active.length === 0) {
+      idleStreaks += 1;
+      if (idleStreaks >= 2) {
+        stopPendingSwitchWatcher();
+        vaultState.pendingSwitch = null;
+        ctx.triggerSeamlessAccountSwitch(watchedId, cur.target || watchedTarget, {
+          skipRunningCheck: true,
+          closeCliProcesses: Boolean(cur.closeCliProcesses)
+        });
+      }
+    } else {
+      idleStreaks = 0;
+    }
+  }, 1200);
+}
+
+function schedulePendingAccountSwitch(accountId, target, extraOpts = {}) {
+  stopPendingSwitchWatcher();
+  const acc = (vaultState.accounts || []).find((a) => a.id === accountId) || null;
+  const displayName = acc ? getDistinctAccountDisplayName(acc) : accountId;
+  const closeCliProcesses = Boolean(extraOpts.closeCliProcesses);
+  vaultState.pendingSwitch = {
+    accountId,
+    target,
+    displayName,
+    email: acc?.email || '',
+    closeCliProcesses,
+    createdAt: Date.now()
+  };
+  setBanner(
+    'warn',
+    aT(
+      `已预约：当前运行任务完成后自动无感切换至 ${displayName}`,
+      `Queued: will auto-switch to ${displayName} once active tasks finish`
+    ),
+    12000
+  );
+  startPendingSwitchWatcher();
+}
+
+function watchTasksAfterHotSwitch(snapshotItems, restartedServer) {
+  if (!Array.isArray(snapshotItems) || snapshotItems.length === 0) return;
+  if (restartedServer && typeof ctx.recordInterruptedTasks === 'function') {
+    ctx.recordInterruptedTasks(snapshotItems, 'switch');
+    return;
+  }
+  let checks = 0;
+  const recordedCids = new Set();
+  const watchTimer = setInterval(() => {
+    checks += 1;
+    try {
+      const { store } = typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : {};
+      const st = store && typeof store.getState === 'function' ? store.getState() : null;
+      const summaries = (st && st.trajectorySummaries && st.trajectorySummaries.summaries) || {};
+      const activeNow = new Set(getActiveRunningConversations().map((it) => it.cid));
+      const interrupted = [];
+      for (const item of snapshotItems) {
+        if (!item || !item.cid || recordedCids.has(item.cid) || activeNow.has(item.cid)) continue;
+        const sum = summaries[item.cid];
+        const hasErrStep = Boolean(sum && (sum.killed || sum.status === 5 || sum.hasError));
+        if (hasErrStep || checks <= 2) {
+          recordedCids.add(item.cid);
+          interrupted.push(item);
+        }
+      }
+      if (interrupted.length > 0 && typeof ctx.recordInterruptedTasks === 'function') {
+        ctx.recordInterruptedTasks(interrupted, 'switch');
+      }
+    } catch {}
+    if (checks >= 8) {
+      clearInterval(watchTimer);
+    }
+  }, 1500);
+}
+
+function closeSwitchGuardModal() {
+  document
+    .querySelectorAll('[data-agyplus-ext="switch-guard-modal"]')
+    .forEach((el) => el.remove());
+}
+
+// Guard modal handles active conversations, background agy CLI processes sharing the OS keyring, or both.
+function openRunningTasksSwitchGuardModal(accountId, target, activeTasks = [], cliProcesses = []) {
+  closeSwitchGuardModal();
+  if (typeof ctx.closeAccountPopover === 'function') {
+    ctx.closeAccountPopover();
+  }
+  const tasks = Array.isArray(activeTasks) ? activeTasks : [];
+  const clis = Array.isArray(cliProcesses) ? cliProcesses : [];
+  const hasTasks = tasks.length > 0;
+  const hasCli = clis.length > 0;
+  const cliOnly = !hasTasks && hasCli;
+  const cliPids = clis.map((p) => p.pid).filter(Boolean);
+  const acc = (vaultState.accounts || []).find((a) => a.id === accountId) || null;
+  const accLabel = acc ? getDistinctAccountDisplayName(acc) : '';
+
+  const backdrop = document.createElement('div');
+  backdrop.setAttribute('data-agyplus-ext', 'switch-guard-modal');
+  backdrop.setAttribute('data-agyplus-ignore', '1');
+  backdrop.setAttribute('translate', 'no');
+  backdrop.className = 'bg-black/30 select-none';
+  backdrop.style.cssText =
+    'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:16px;-webkit-app-region:no-drag;pointer-events:auto;';
+
+  const dialog = document.createElement('div');
+  dialog.className = 'bg-background text-foreground border border-border shadow-2xl';
+  dialog.style.cssText =
+    'width:432px;max-width:100%;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.26));border-radius:14px;box-shadow:0 24px 56px -12px rgba(0,0,0,0.68);padding:16px;display:flex;flex-direction:column;gap:12px;';
+
+  const cliInfoTip = hasCli
+    ? buildInfoIconHtml(
+        aT(
+          '后台 agy CLI 与桌面端共用系统凭据，约每小时自动续期时会将账号刷回旧号；结束 CLI 仅退出 agy 进程，不会关闭终端窗口',
+          'Background agy CLI shares the OS keyring and overwrites the active account on hourly token refresh; closing exits agy only without closing your terminal'
+        )
+      )
+    : '';
+
+  const titleText = cliOnly
+    ? aT(
+        `检测到 ${clis.length} 个后台 agy CLI 进程`,
+        `${clis.length} Background agy CLI Process(es)`
+      )
+    : hasTasks && hasCli
+    ? aT(
+        `${tasks.length} 个运行任务 · ${clis.length} 个后台 CLI`,
+        `${tasks.length} Running Task(s) · ${clis.length} CLI(s)`
+      )
+    : aT(
+        `当前有 ${tasks.length} 个任务正在运行`,
+        `${tasks.length} Task(s) Currently Running`
+      );
+
+  const titleRow = document.createElement('div');
+  titleRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
+  const titleLeft = document.createElement('div');
+  titleLeft.style.cssText = 'display:flex;align-items:center;gap:7px;min-width:0;';
+  titleLeft.innerHTML = `<span style="width:8px;height:8px;border-radius:9999px;background:#fbbc04;box-shadow:0 0 8px rgba(251,188,4,0.85);flex-shrink:0;"></span><span style="font-size:14px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+    titleText
+  )}</span>${cliInfoTip}`;
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.style.cssText =
+    'width:24px;height:24px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground);font-size:15px;cursor:pointer;';
+  closeBtn.textContent = '×';
+  closeBtn.addEventListener('click', closeSwitchGuardModal);
+  titleRow.appendChild(titleLeft);
+  titleRow.appendChild(closeBtn);
+  dialog.appendChild(titleRow);
+
+  const listBox = document.createElement('div');
+  listBox.style.cssText =
+    'max-height:184px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;padding:6px;border-radius:9px;border:1px solid var(--border);background:rgba(148,163,184,0.04);';
+  for (const it of tasks) {
+    const itemEl = document.createElement('div');
+    itemEl.style.cssText =
+      'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 7px;border-radius:6px;background:var(--background);';
+    itemEl.innerHTML = `<div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:1px;">
+      <span style="font-size:12px;font-weight:500;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+        it.title
+      )}</span>
+      <span style="font-size:10.5px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+        it.projectName || ''
+      )}</span>
+    </div>
+    <span style="font-size:10.5px;padding:1px 6px;border-radius:4px;background:var(--secondary);color:var(--muted-foreground);flex-shrink:0;">${esc(
+      it.statusLabel || ''
+    )}</span>`;
+    listBox.appendChild(itemEl);
+  }
+  for (const cp of clis) {
+    const uptime = formatCompactUptime(cp.uptimeMs);
+    const subText = [cp.hostName, cp.cwd].filter(Boolean).join(' · ') || `PID ${cp.pid}`;
+    const badgeText = `CLI · PID ${cp.pid}${uptime ? ` · ${uptime}` : ''}`;
+    const itemEl = document.createElement('div');
+    itemEl.setAttribute('data-agyplus-role', 'cli-conflict-item');
+    itemEl.style.cssText =
+      'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 7px;border-radius:6px;background:var(--background);';
+    itemEl.innerHTML = `<div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:1px;">
+      <code style="font-size:11.5px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+        cp.command || 'agy'
+      )}</code>
+      <span style="font-size:10.5px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+        subText
+      )}</span>
+    </div>
+    <span style="font-size:10px;font-variant-numeric:tabular-nums;padding:1px 6px;border-radius:4px;background:rgba(251,188,4,0.14);color:#fbbc04;flex-shrink:0;">${esc(
+      badgeText
+    )}</span>`;
+    listBox.appendChild(itemEl);
+  }
+  dialog.appendChild(listBox);
+
+  let syncCloseCliCheckbox = null;
+  if (hasTasks && hasCli) {
+    const chkLabel = document.createElement('label');
+    chkLabel.style.cssText =
+      'display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted-foreground);cursor:pointer;padding:0 2px;';
+    syncCloseCliCheckbox = document.createElement('input');
+    syncCloseCliCheckbox.type = 'checkbox';
+    syncCloseCliCheckbox.checked = true;
+    syncCloseCliCheckbox.style.cssText = 'width:13px;height:13px;accent-color:#3186ff;cursor:pointer;';
+    const chkSpan = document.createElement('span');
+    chkSpan.textContent = aT(
+      '切换时同步结束后台 agy CLI',
+      'Also close background agy CLI on switch'
+    );
+    chkLabel.appendChild(syncCloseCliCheckbox);
+    chkLabel.appendChild(chkSpan);
+    dialog.appendChild(chkLabel);
+  }
+
+  const footer = document.createElement('div');
+  footer.style.cssText =
+    'display:flex;align-items:center;justify-content:flex-end;gap:7px;margin-top:2px;';
+
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.style.cssText =
+    'height:30px;padding:0 11px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);font-size:12px;cursor:pointer;';
+  cancelBtn.textContent = aT('取消', 'Cancel');
+  cancelBtn.addEventListener('click', closeSwitchGuardModal);
+  footer.appendChild(cancelBtn);
+
+  if (cliOnly) {
+    const keepCliBtn = document.createElement('button');
+    keepCliBtn.type = 'button';
+    keepCliBtn.title = aT(
+      '暂不结束 CLI，后续 Token 续期可能刷回旧号',
+      'Keep CLI running; hourly refresh may revert account'
+    );
+    keepCliBtn.style.cssText =
+      'height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--border);background:var(--secondary);color:var(--foreground);font-size:12px;font-weight:500;cursor:pointer;';
+    keepCliBtn.textContent = aT('保留 CLI 切换', 'Keep CLI');
+    keepCliBtn.addEventListener('click', () => {
+      closeSwitchGuardModal();
+      ctx.triggerSeamlessAccountSwitch(accountId, target, {
+        skipRunningCheck: true,
+        closeCliProcesses: false
+      });
+    });
+
+    const closeAndSwitchBtn = document.createElement('button');
+    closeAndSwitchBtn.type = 'button';
+    closeAndSwitchBtn.setAttribute('data-agyplus-role', 'close-cli-and-switch-btn');
+    closeAndSwitchBtn.title = aT(
+      '结束后台 agy 进程并无感切号，保留终端窗口',
+      'Exit agy process and switch cleanly without closing terminal'
+    );
+    closeAndSwitchBtn.style.cssText =
+      'height:30px;padding:0 13px;border-radius:8px;border:1px solid rgba(49,134,255,0.55);background:#3186ff;color:#ffffff;font-size:12px;font-weight:600;cursor:pointer;';
+    closeAndSwitchBtn.textContent = accLabel
+      ? aT(`结束 CLI 并切至 ${accLabel}`, 'Close CLI & Switch')
+      : aT('结束 CLI 并切换', 'Close CLI & Switch');
+    closeAndSwitchBtn.addEventListener('click', () => {
+      closeSwitchGuardModal();
+      ctx.triggerSeamlessAccountSwitch(accountId, target, {
+        skipRunningCheck: true,
+        closeCliProcesses: true,
+        cliPids
+      });
+    });
+
+    footer.appendChild(keepCliBtn);
+    footer.appendChild(closeAndSwitchBtn);
+  } else {
+    const shouldCloseCli = () => Boolean(syncCloseCliCheckbox && syncCloseCliCheckbox.checked);
+    const nowBtn = document.createElement('button');
+    nowBtn.type = 'button';
+    nowBtn.title = aT('不重启进程原地切号，中断自动提醒', 'Switch in-place without restarting');
+    nowBtn.style.cssText =
+      'height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--border);background:var(--secondary);color:var(--foreground);font-size:12px;font-weight:500;cursor:pointer;';
+    nowBtn.textContent = aT('立即无感热切', 'Hot-Switch Now');
+    nowBtn.addEventListener('click', () => {
+      const closeCli = shouldCloseCli();
+      closeSwitchGuardModal();
+      ctx.triggerSeamlessAccountSwitch(accountId, target, {
+        skipRunningCheck: true,
+        snapshotTasks: tasks,
+        closeCliProcesses: closeCli,
+        cliPids: closeCli ? cliPids : null
+      });
+    });
+
+    const waitBtn = document.createElement('button');
+    waitBtn.type = 'button';
+    waitBtn.title = aT('当前运行任务结束后自动无感切号', 'Auto-switch once active tasks finish');
+    waitBtn.style.cssText =
+      'height:30px;padding:0 13px;border-radius:8px;border:1px solid rgba(49,134,255,0.55);background:#3186ff;color:#ffffff;font-size:12px;font-weight:600;cursor:pointer;';
+    waitBtn.textContent = accLabel
+      ? aT(`跑完后切至 ${accLabel}`, `Switch When Done`)
+      : aT('跑完后自动切换', 'Switch When Done');
+    waitBtn.addEventListener('click', () => {
+      const closeCli = shouldCloseCli();
+      closeSwitchGuardModal();
+      schedulePendingAccountSwitch(accountId, target, { closeCliProcesses: closeCli });
+    });
+
+    footer.appendChild(nowBtn);
+    footer.appendChild(waitBtn);
+  }
+  dialog.appendChild(footer);
+
+  backdrop.appendChild(dialog);
+  backdrop.addEventListener('mousedown', (e) => {
+    if (e.target === backdrop) closeSwitchGuardModal();
+  });
+  document.body.appendChild(backdrop);
+}
+
+ctx.handleHostAccountChanged = async function handleHostAccountChanged(nextEmail) {
+  if (vaultState.switchingId) return;
+  const emailLower = String(nextEmail || '').trim().toLowerCase();
+  if (!emailLower) return;
+  try {
+    if (typeof ctx.invalidateAllQuotaCaches === 'function') {
+      await ctx.invalidateAllQuotaCaches(true, emailLower);
+    }
+    if (typeof ctx.fetchVaultAccounts === 'function') {
+      await ctx.fetchVaultAccounts(true);
+    }
+    // Zero-polling passive revert detection: if host switched away from user's intended desktop account
+    // while background agy CLI processes are running, surface a 1-click recovery strip without auto-looping writes.
+    const intendedEmail = String(vaultState.lastIntendedDesktopEmail || '').trim().toLowerCase();
+    if (intendedEmail && emailLower !== intendedEmail) {
+      const cliCount = Array.isArray(vaultState.runningCliProcesses)
+        ? vaultState.runningCliProcesses.length
+        : 0;
+      if (cliCount > 0) {
+        const intendedAcc = (vaultState.accounts || []).find(
+          (a) => !a.disabled && String(a.email || '').trim().toLowerCase() === intendedEmail
+        );
+        if (intendedAcc) {
+          vaultState.cliHijackAlert = {
+            accountId: intendedAcc.id,
+            displayName: getDistinctAccountDisplayName(intendedAcc),
+            cliCount
+          };
+        }
+      } else {
+        vaultState.lastIntendedDesktopEmail = emailLower;
+        vaultState.cliHijackAlert = null;
+      }
+    } else if (intendedEmail && emailLower === intendedEmail) {
+      vaultState.cliHijackAlert = null;
+    }
+  } catch {}
+  notifyAccountViewsUpdated();
+};
+
+ctx.triggerSeamlessAccountSwitch = async function triggerSeamlessAccountSwitch(
+  accountId,
+  scopeOverride,
+  opts = {}
+) {
+  if (!accountId) return;
+  if (vaultState.switchingId) {
+    const ageMs = Date.now() - (Number(vaultState.switchingStartedAt) || 0);
+    if (vaultState.switchingStartedAt && ageMs <= 42000) return;
+    vaultState.switchingId = '';
+    vaultState.switchingStartedAt = 0;
+  }
+  const target = scopeOverride || vaultState.switchScope || 'both';
+
+  if (target !== 'cli' && !opts.skipRunningCheck) {
+    const activeTasks = getActiveRunningConversations();
+    let cliProcesses = Array.isArray(vaultState.runningCliProcesses)
+      ? vaultState.runningCliProcesses
+      : [];
+    try {
+      const cliRes = await callAccountApi('/api/accounts/cli-processes', 'GET');
+      if (cliRes && Array.isArray(cliRes.processes)) {
+        cliProcesses = cliRes.processes;
+        vaultState.runningCliProcesses = cliProcesses;
+      }
+    } catch {}
+    if (activeTasks.length > 0 || cliProcesses.length > 0) {
+      openRunningTasksSwitchGuardModal(accountId, target, activeTasks, cliProcesses);
+      return;
+    }
+  }
+
+  if (vaultState.pendingSwitch) {
+    stopPendingSwitchWatcher();
+    vaultState.pendingSwitch = null;
+  }
+
+  // Snapshot outgoing account's latest live quota before clearing cache
+  let outgoingQuota = null;
+  if (target !== 'cli' && typeof ctx.getCachedQuotaData === 'function') {
+    const curLive = ctx.getCachedQuotaData();
+    if (curLive && Array.isArray(curLive.groups) && curLive.groups.length > 0) {
+      const { activeEmail, activeVaultAcc } = resolveActiveAccountContext();
+      const outEmail = String(curLive.accountEmail || activeEmail || '')
+        .trim()
+        .toLowerCase();
+      if (outEmail) {
+        outgoingQuota = {
+          accountEmail: outEmail,
+          updatedAt: curLive.updatedAt || Date.now(),
+          groups: curLive.groups
+        };
+        if (activeVaultAcc && String(activeVaultAcc.email || '').trim().toLowerCase() === outEmail) {
+          const snapped = convertLiveGroupsToQuotaShape(curLive, activeVaultAcc.quota, outEmail);
+          if (snapped) activeVaultAcc.quota = snapped;
+        }
+      }
+    }
+    if (typeof ctx.invalidateAllQuotaCaches === 'function') {
+      ctx.invalidateAllQuotaCaches(false).catch(() => {});
+    }
+  }
+
+  const preSwitchTasks =
+    target !== 'cli' ? opts.snapshotTasks || getActiveRunningConversations() : [];
+  vaultState.banner = null;
+  clearAccountSwitchToast();
+  vaultState.switchingId = accountId;
+  vaultState.switchingStartedAt = Date.now();
+  notifyAccountViewsUpdated();
+
+  try {
+    const res = await callAccountApi('/api/accounts/switch', 'POST', {
+      accountId,
+      target,
+      outgoingQuota,
+      closeCliProcesses: Boolean(opts.closeCliProcesses),
+      cliPids: Array.isArray(opts.cliPids) ? opts.cliPids : null
+    });
+    applyVaultPayload(res);
+
+    if (target !== 'cli') {
+      const targetEmailLower = String(res.switchedEmail || '').trim().toLowerCase();
+      if (targetEmailLower) {
+        vaultState.lastIntendedDesktopEmail = targetEmailLower;
+        vaultState.cliHijackAlert = null;
+      }
+      if (targetEmailLower && typeof ctx.syncHostOnboardingConsent === 'function') {
+        ctx.syncHostOnboardingConsent(res.switchedEmail);
+      }
+      try {
+        const dispatchReduxUserStatus = (store, us) => {
+          if (!us || !store || typeof store.dispatch !== 'function') return;
+          if (typeof window.Xq === 'function') {
+            store.dispatch(window.Xq(us));
+          } else if (typeof window.Kq === 'function') {
+            store.dispatch(window.Kq(us));
+          } else {
+            store.dispatch({ type: 'userStatus/setUserStatus', payload: us });
+          }
+        };
+        const { user, store, authService } =
+          typeof ctx.getUserAccountInfo === 'function' ? ctx.getUserAccountInfo() : {};
+        const curReduxLower = String(user?.email || '').trim().toLowerCase();
+        const ls = authService?._lsClient || null;
+        let fetchedUs = null;
+        if (targetEmailLower && curReduxLower !== targetEmailLower && ls && typeof ls.getUserStatus === 'function') {
+          const usResp = await ls.getUserStatus({});
+          fetchedUs = usResp?.userStatus || null;
+          if (fetchedUs) {
+            dispatchReduxUserStatus(store, fetchedUs);
+          }
+        }
+        if (authService && typeof authService.checkCurrentAuthStatus === 'function') {
+          await authService.checkCurrentAuthStatus();
+        }
+        if (authService && typeof authService.refreshUserStatus === 'function') {
+          await authService.refreshUserStatus();
+        }
+        if (targetEmailLower && store && typeof store.getState === 'function') {
+          const postInfo =
+            typeof ctx.getUserAccountInfo === 'function' ? ctx.getUserAccountInfo() : {};
+          const postReduxLower = String(postInfo.user?.email || '').trim().toLowerCase();
+          if (postReduxLower !== targetEmailLower) {
+            if (!fetchedUs && ls && typeof ls.getUserStatus === 'function') {
+              const usResp2 = await ls.getUserStatus({});
+              fetchedUs = usResp2?.userStatus || null;
+            }
+            if (fetchedUs && String(fetchedUs.email || '').trim().toLowerCase() === targetEmailLower) {
+              dispatchReduxUserStatus(store, fetchedUs);
+            }
+          }
+        }
+      } catch {}
+
+      const cachedNow =
+        typeof ctx.getCachedQuotaData === 'function' ? ctx.getCachedQuotaData() : null;
+      const cacheReadyForTarget = Boolean(
+        cachedNow &&
+          Array.isArray(cachedNow.groups) &&
+          cachedNow.groups.length > 0 &&
+          (!targetEmailLower || cachedNow.accountEmail === targetEmailLower)
+      );
+
+      if (!cacheReadyForTarget && typeof ctx.invalidateAllQuotaCaches === 'function') {
+        await ctx.invalidateAllQuotaCaches(true, targetEmailLower);
+      } else {
+        if (typeof ctx.refreshOfficialModelSelectorQuota === 'function') {
+          ctx.refreshOfficialModelSelectorQuota(true).catch(() => {});
+        }
+        ctx.syncAllComposerQuotaPills?.();
+        ctx.syncOpenQuotaPopover?.();
+      }
+
+      if (typeof ctx.syncAccountTriggerPill === 'function') {
+        ctx.syncAccountTriggerPill();
+      } else if (typeof ctx.refreshEntryButton === 'function') {
+        ctx.refreshEntryButton();
+      }
+      if (preSwitchTasks.length > 0) {
+        watchTasksAfterHotSwitch(preSwitchTasks, Boolean(res.restartedLanguageServer));
+      }
+    }
+
+    const labelTarget =
+      target === 'cli'
+        ? aT('CLI 凭证已切换至 ', 'CLI switched to ')
+        : target === 'desktop'
+        ? aT('桌面端已原地无感切至 ', 'Desktop switched in-place to ')
+        : aT('已原地无感切换至 ', 'Switched in-place to ');
+    const closedSuffix =
+      Number(res.closedCliCount) > 0
+        ? aT(`（已结束 ${res.closedCliCount} 个后台 CLI）`, ` (closed ${res.closedCliCount} CLI)`)
+        : '';
+    setBanner('ok', `${labelTarget}${res.switchedEmail || ''}${closedSuffix}`);
+  } catch (err) {
+    setBanner('err', `${aT('切换失败: ', 'Switch failed: ')}${err.message || err}`);
+  } finally {
+    vaultState.switchingId = '';
+    vaultState.switchingStartedAt = 0;
+    notifyAccountViewsUpdated();
+  }
+};
+
+function stopOAuthPolling() {
+  if (window.__AGYPLUS_ACCOUNT_OAUTH_TIMER__) {
+    clearInterval(window.__AGYPLUS_ACCOUNT_OAUTH_TIMER__);
+    delete window.__AGYPLUS_ACCOUNT_OAUTH_TIMER__;
+  }
+}
+
+ctx.startZeroLogoutOAuth = async function startZeroLogoutOAuth({ openBrowser = true } = {}) {
+  try {
+    stopOAuthPolling();
+    const session = await callAccountApi('/api/accounts/oauth/start', 'POST', { openBrowser });
+    vaultState.oauthSession = {
+      sessionId: session.sessionId,
+      authUrl: session.authUrl,
+      expiresAt: session.expiresAt,
+      status: 'pending'
+    };
+
+    if (!openBrowser && session.authUrl) {
+      const copied = await copyTextSafe(session.authUrl);
+      setBanner(
+        'info',
+        copied
+          ? aT(
+              '已复制授权链接，请粘贴至无痕窗口或独立浏览器完成登录',
+              'Auth link copied! Paste into an incognito/isolated browser window to sign in'
+            )
+          : aT('已生成授权会话，请点击复制链接前往浏览器登录', 'Auth session ready; copy link to sign in'),
+        15000
+      );
+    } else {
+      setBanner(
+        'info',
+        aT(
+          '已在浏览器打开 Google 授权页，完成后将自动入库（不影响当前登录态）',
+          'Browser opened for Google sign-in; account will be added automatically without logging out'
+        ),
+        15000
+      );
+    }
+    notifyAccountViewsUpdated();
+
+    window.__AGYPLUS_ACCOUNT_OAUTH_TIMER__ = setInterval(async () => {
+      const cur = vaultState.oauthSession;
+      if (!cur || !cur.sessionId) {
+        stopOAuthPolling();
+        return;
+      }
+      try {
+        const st = await callAccountApi(
+          `/api/accounts/oauth/status?sessionId=${encodeURIComponent(cur.sessionId)}`,
+          'GET'
+        );
+        if (st.status === 'completed') {
+          stopOAuthPolling();
+          vaultState.oauthSession = null;
+          applyVaultPayload(st);
+          setBanner(
+            'ok',
+            aT(
+              `已成功添加账号 ${st.accountEmail || ''}`,
+              `Added account ${st.accountEmail || ''}`
+            ),
+            8000
+          );
+        } else if (st.status === 'error' || st.status === 'expired' || st.status === 'not_found') {
+          stopOAuthPolling();
+          vaultState.oauthSession = null;
+          if (st.status === 'error') {
+            setBanner('err', `${aT('授权未完成: ', 'OAuth error: ')}${st.error || ''}`);
+          } else {
+            notifyAccountViewsUpdated();
+          }
+        }
+      } catch {}
+    }, 2000);
+  } catch (err) {
+    setBanner('err', err.message || String(err));
+  }
+};
+
+async function openExternalUrlViaBridge(url) {
+  const clean = String(url || '').trim();
+  if (!/^https?:\/\/[^\s"'<>]+$/i.test(clean)) return;
+  try {
+    await callAccountApi('/api/open-url', 'POST', { url: clean });
+    return;
+  } catch {}
+  try {
+    await callAccountApi('/api/web-bundle', 'POST', { action: 'open-url', url: clean });
+  } catch {
+    window.open(clean, '_blank', 'noopener,noreferrer');
+  }
+}
+
+async function exportVaultJsonFile(includeTokens) {
+  try {
+    const res = await callAccountApi('/api/accounts/export', 'POST', {
+      includeTokens: Boolean(includeTokens)
+    });
+    const jsonText = JSON.stringify(res.backup || {}, null, 2);
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const suffix = includeTokens ? 'credentials' : 'public';
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `agy-plus-accounts-${suffix}-${stamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    setBanner(
+      'ok',
+      includeTokens
+        ? aT('已导出含凭证加密备份 JSON（请妥善保管）', 'Exported JSON backup with tokens')
+        : aT('已导出脱敏账号列表 JSON', 'Exported sanitized account list JSON')
+    );
+  } catch (err) {
+    setBanner('err', err.message || String(err));
+  }
+}
+
+function renderSingleBarRowHtml(windowLabel, pct, resetMs, compact = false) {
+  const hasVal = typeof pct === 'number' && !Number.isNaN(pct);
+  const clamped = hasVal ? Math.max(0, Math.min(100, pct)) : 0;
+  const color = hasVal ? getPctColor(clamped) : 'var(--muted-foreground)';
+  const disp = hasVal ? `${Math.round(clamped)}%` : '--';
+  const resetStr = formatShortReset(resetMs);
+  const barH = compact ? 4 : 4.5;
+  return `<div style="display:flex;flex-direction:column;gap:2.5px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:10px;line-height:13px;font-variant-numeric:tabular-nums;">
+      <span style="color:var(--muted-foreground);white-space:nowrap;">${esc(windowLabel)}</span>
+      <span style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;">${
+        resetStr
+          ? `<span style="color:var(--muted-foreground);font-size:9.5px;">${esc(resetStr)}</span>`
+          : ''
+      }<strong style="color:${color};font-weight:600;">${disp}</strong></span>
+    </div>
+    <div style="width:100%;height:${barH}px;border-radius:9999px;background:rgba(148,163,184,0.18);overflow:hidden;">
+      <div style="width:${
+        hasVal ? Math.max(2, clamped) : 0
+      }%;height:100%;border-radius:9999px;background:${color};transition:width 220ms ease;"></div>
+    </div>
+  </div>`;
+}
+
+function renderPoolMetricCardHtml(
+  title,
+  pct5h,
+  reset5hMs,
+  pctWeek,
+  resetWeekMs,
+  _effPct,
+  compact = false
+) {
+  const pad = compact ? '6px 8px' : '8px 10px';
+  const gap = compact ? '5px' : '6px';
+  const l5h = compact ? '5h' : aT('5小时 (5h)', '5h Window');
+  const lWk = compact ? aT('周额度', 'Weekly') : aT('周额度 (7d)', 'Weekly');
+  return `<div style="padding:${pad};border-radius:8px;border:1px solid var(--border);background:rgba(148,163,184,0.04);display:flex;flex-direction:column;gap:${gap};min-width:0;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+      <span style="font-size:11px;font-weight:600;color:var(--foreground);">${esc(title)}</span>
+    </div>
+    ${renderSingleBarRowHtml(lWk, pctWeek, resetWeekMs, compact)}
+    ${renderSingleBarRowHtml(l5h, pct5h, reset5hMs, compact)}
+  </div>`;
+}
+
+function renderFourBarOrRingQuotaHtml(quotaObj, { useRings = false, compact = false } = {}) {
+  if (!quotaObj) {
+    return `<div style="font-size:11px;color:var(--muted-foreground);padding:2px 0;">${aT(
+      '点击右上角刷新获取 Gemini / Claude 周额度与 5h 额度',
+      'Click Refresh at top-right to load Weekly & 5h quotas'
+    )}</div>`;
+  }
+  if (
+    quotaObj.status === 'tos_disabled' ||
+    quotaObj.status === 'validation_blocked' ||
+    quotaObj.status === 'expired' ||
+    quotaObj.status === 'forbidden'
+  ) {
+    return renderCompactDualPillsHtml({ quota: quotaObj });
+  }
+  if (useRings) {
+    return renderCompactDualPillsHtml({ quota: quotaObj });
+  }
+  const claudeTitle = compact ? 'Claude' : 'Claude / GPT';
+  return `<div style="display:grid;grid-template-columns:1fr 1fr;gap:7px;width:100%;">
+    ${renderPoolMetricCardHtml(
+      'Gemini',
+      quotaObj.gemini5hPct,
+      quotaObj.gemini5hResetMs,
+      quotaObj.geminiWeekPct,
+      quotaObj.geminiWeekResetMs,
+      quotaObj.geminiEffectivePct,
+      compact
+    )}
+    ${renderPoolMetricCardHtml(
+      claudeTitle,
+      quotaObj.claude5hPct,
+      quotaObj.claude5hResetMs,
+      quotaObj.claudeWeekPct,
+      quotaObj.claudeWeekResetMs,
+      quotaObj.claudeEffectivePct,
+      compact
+    )}
+  </div>`;
+}
+
+function syncPopoverActiveQuotaSlot() {
+  const { activeVaultAcc, activeEmail } = resolveActiveAccountContext();
+  const cachedLive =
+    typeof ctx.getCachedQuotaData === 'function' ? ctx.getCachedQuotaData() : null;
+  const merged = convertLiveGroupsToQuotaShape(
+    cachedLive,
+    activeVaultAcc?.quota || null,
+    activeEmail
+  );
+  if (
+    activeVaultAcc &&
+    merged &&
+    cachedLive &&
+    (!cachedLive.accountEmail ||
+      cachedLive.accountEmail === String(activeVaultAcc.email || '').trim().toLowerCase())
+  ) {
+    activeVaultAcc.quota = {
+      ...(activeVaultAcc.quota || {}),
+      ...merged,
+      updatedAt: cachedLive.updatedAt || Date.now()
+    };
+  }
+  const slot = document.querySelector('[data-agyplus-role="account-quota-slot"]');
+  if (!slot) return;
+  slot.innerHTML = renderFourBarOrRingQuotaHtml(merged, { useRings: true, compact: true });
+}
+ctx.syncPopoverActiveQuotaSlot = syncPopoverActiveQuotaSlot;
+
+function renderPopoverVaultSlot(slotEl) {
+  if (!slotEl) return;
+  slotEl.innerHTML = '';
+  syncPopoverActiveQuotaSlot();
+
+  if (vaultState.cliHijackAlert) {
+    const hj = vaultState.cliHijackAlert;
+    const hBar = document.createElement('div');
+    hBar.setAttribute('data-agyplus-role', 'cli-hijack-alert');
+    hBar.style.cssText =
+      'padding:7px 12px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(251,188,4,0.10);';
+
+    const hLeft = document.createElement('div');
+    hLeft.style.cssText = 'display:inline-flex;align-items:center;gap:5px;min-width:0;flex:1;';
+    hLeft.innerHTML = `<span style="font-size:11px;color:#fbbc04;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+      aT(
+        `被 ${hj.cliCount} 个后台 CLI 刷回旧号`,
+        `Reverted by ${hj.cliCount} CLI(s)`
+      )
+    )}</span>${buildInfoIconHtml(
+      aT(
+        '后台 agy CLI 续期覆盖了系统凭据；点击右侧按钮可一键结束 CLI 并切回目标账号',
+        'Background agy CLI token refresh overwrote the OS keyring; click to close CLI and switch back'
+      )
+    )}`;
+
+    const hActions = document.createElement('div');
+    hActions.style.cssText = 'display:inline-flex;align-items:center;gap:5px;flex-shrink:0;';
+
+    const fixBtn = document.createElement('button');
+    fixBtn.type = 'button';
+    fixBtn.style.cssText =
+      'height:21px;padding:0 7px;border-radius:5px;border:1px solid rgba(49,134,255,0.55);background:#3186ff;color:#ffffff;font-size:10.5px;font-weight:600;cursor:pointer;';
+    fixBtn.textContent = aT(`结束 CLI 并切回 ${hj.displayName}`, 'Close CLI & Switch');
+    fixBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ctx.triggerSeamlessAccountSwitch(hj.accountId, 'both', {
+        skipRunningCheck: true,
+        closeCliProcesses: true
+      });
+    });
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.title = aT('忽略并保持当前账号', 'Dismiss');
+    dismissBtn.style.cssText =
+      'width:21px;height:21px;padding:0;border-radius:5px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);font-size:12px;cursor:pointer;';
+    dismissBtn.textContent = '×';
+    dismissBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const { activeEmail: curEmail } = resolveActiveAccountContext();
+      vaultState.cliHijackAlert = null;
+      vaultState.lastIntendedDesktopEmail = String(curEmail || '').trim().toLowerCase();
+      notifyAccountViewsUpdated();
+    });
+
+    hActions.appendChild(fixBtn);
+    hActions.appendChild(dismissBtn);
+    hBar.appendChild(hLeft);
+    hBar.appendChild(hActions);
+    slotEl.appendChild(hBar);
+  }
+
+  if (vaultState.pendingSwitch) {
+    const ps = vaultState.pendingSwitch;
+    const pBar = document.createElement('div');
+    pBar.setAttribute('data-agyplus-role', 'popover-pending-switch');
+    pBar.style.cssText =
+      'padding:7px 12px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(251,188,4,0.08);';
+
+    const pLeft = document.createElement('span');
+    pLeft.style.cssText =
+      'font-size:11px;color:#fbbc04;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;';
+    pLeft.textContent = aT(
+      `待任务跑完切至 ${ps.displayName}`,
+      `Queued switch: ${ps.displayName}`
+    );
+
+    const pActions = document.createElement('div');
+    pActions.style.cssText = 'display:inline-flex;align-items:center;gap:5px;flex-shrink:0;';
+
+    const nowBtn = document.createElement('button');
+    nowBtn.type = 'button';
+    nowBtn.style.cssText =
+      'height:21px;padding:0 7px;border-radius:5px;border:1px solid rgba(251,188,4,0.38);background:rgba(251,188,4,0.14);color:#fbbc04;font-size:10.5px;cursor:pointer;';
+    nowBtn.textContent = aT('立即热切', 'Now');
+    nowBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ctx.triggerSeamlessAccountSwitch(ps.accountId, ps.target, {
+        skipRunningCheck: true,
+        closeCliProcesses: Boolean(ps.closeCliProcesses)
+      });
+    });
+
+    const cBtn = document.createElement('button');
+    cBtn.type = 'button';
+    cBtn.style.cssText =
+      'height:21px;padding:0 6px;border-radius:5px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);font-size:10.5px;cursor:pointer;';
+    cBtn.textContent = aT('取消', 'Cancel');
+    cBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ctx.cancelPendingAccountSwitch();
+    });
+
+    pActions.appendChild(nowBtn);
+    pActions.appendChild(cBtn);
+    pBar.appendChild(pLeft);
+    pBar.appendChild(pActions);
+    slotEl.appendChild(pBar);
+  }
+
+  const accounts = vaultState.accounts || [];
+  const { activeVaultAcc: curActiveAcc } = resolveActiveAccountContext();
+  const activeDesktopId = curActiveAcc?.id || '';
+  const bestOverall = accounts.find((a) => a.id === vaultState.recommendedAccountId) || null;
+  const switchCandidate = accounts.find((a) => a.id === vaultState.switchCandidateId) || null;
+
+  if (accounts.length >= 2 && (switchCandidate || bestOverall)) {
+    const alreadyOptimal = Boolean(
+      bestOverall && (activeDesktopId ? bestOverall.id === activeDesktopId : bestOverall.activeInDesktop)
+    );
+    const displayAcc = alreadyOptimal ? bestOverall : bestOverall || switchCandidate;
+    if (displayAcc) {
+      const recBar = document.createElement('div');
+      recBar.setAttribute('data-agyplus-role', 'popover-smart-recommend');
+      recBar.style.cssText =
+        'padding:7px 12px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(16,185,129,0.05);';
+
+      const recLeft = document.createElement('div');
+      recLeft.style.cssText = 'display:flex;align-items:center;gap:5px;min-width:0;flex:1;';
+      recLeft.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span style="font-size:11px;color:var(--muted-foreground);flex-shrink:0;">${esc(
+        aT('智能推荐', 'Recommended')
+      )}:</span><span style="font-size:11.5px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+        getDistinctAccountDisplayName(displayAcc)
+      )}</span>${renderTierBadgeHtml(displayAcc.tier, displayAcc.tierName)}`;
+
+      const recRight = document.createElement('div');
+      recRight.style.cssText = 'display:flex;align-items:center;flex-shrink:0;';
+
+      if (alreadyOptimal) {
+        const okBadge = document.createElement('span');
+        okBadge.style.cssText =
+          'font-size:10.5px;padding:1px 7px;border-radius:5px;background:rgba(0,185,92,0.15);color:#34d399;font-weight:600;';
+        okBadge.textContent = aT('当前已最优', 'Optimal');
+        recRight.appendChild(okBadge);
+      } else {
+        const isRecSwitching = vaultState.switchingId === displayAcc.id;
+        const recBtn = document.createElement('button');
+        recBtn.type = 'button';
+        recBtn.disabled = Boolean(vaultState.switchingId);
+        recBtn.style.cssText =
+          'height:22px;padding:0 8px;border-radius:6px;border:1px solid rgba(52,211,153,0.42);background:rgba(16,185,129,0.16);color:#34d399;font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;';
+        recBtn.textContent = isRecSwitching
+          ? aT('切换中…', 'Switching…')
+          : aT('切至该号', 'Switch');
+        recBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          ctx.triggerSeamlessAccountSwitch(displayAcc.id, 'both');
+        });
+        recRight.appendChild(recBtn);
+      }
+
+      recBar.appendChild(recLeft);
+      recBar.appendChild(recRight);
+      slotEl.appendChild(recBar);
+    }
+  }
+
+  const switchableAccounts = activeDesktopId
+    ? accounts.filter((a) => a.id !== activeDesktopId)
+    : accounts.some((a) => a.activeInDesktop)
+    ? accounts.filter((a) => !a.activeInDesktop)
+    : accounts;
+
+  if (switchableAccounts.length > 0) {
+    const listWrap = document.createElement('div');
+    listWrap.style.cssText =
+      'padding:7px 8px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:6px;max-height:268px;overflow-y:auto;';
+
+    for (const acc of switchableAccounts) {
+      const isSwitching = vaultState.switchingId === acc.id;
+      const isRecommendedBest =
+        accounts.length >= 2 && vaultState.recommendedAccountId === acc.id;
+
+      const rowCard = document.createElement('div');
+      rowCard.style.cssText = `display:flex;flex-direction:column;gap:6px;padding:7px 9px;border-radius:9px;border:1px solid ${
+        isRecommendedBest ? 'rgba(52,211,153,0.34)' : 'var(--border)'
+      };background:${
+        isRecommendedBest ? 'rgba(16,185,129,0.04)' : 'rgba(148,163,184,0.03)'
+      };transition:background-color 140ms ease;`;
+
+      const topLine = document.createElement('div');
+      topLine.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;';
+
+      const avatarHolder = document.createElement('div');
+      avatarHolder.style.cssText = 'flex-shrink:0;display:flex;align-items:center;';
+      avatarHolder.innerHTML = renderAccAvatar(acc, 24);
+
+      const labelHtml = acc.label
+        ? `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:rgba(148,163,184,0.16);color:var(--foreground);flex-shrink:0;">${esc(
+            acc.label
+          )}</span>`
+        : '';
+      const cliOnlyBadge = acc.activeInCli
+        ? `<span style="font-size:10px;padding:0 4px;border-radius:4px;background:rgba(56,189,248,0.16);color:#38bdf8;flex-shrink:0;">CLI</span>`
+        : '';
+
+      const isTos = isAccountTosRestricted(acc);
+      const appealUrl = resolveAccountAppealUrl(acc);
+      const tosBadgeHtml = isTos
+        ? `<span data-agyplus-role="account-tos-badge" title="${esc(
+            acc.statusMessage || acc.quota?.statusMessage || aT('账号已被上游风控受限', 'Account restricted by upstream')
+          )}" style="font-size:10px;padding:0 5px;border-radius:4px;background:rgba(252,65,61,0.18);color:#fc413d;border:1px solid rgba(252,65,61,0.34);font-weight:600;flex-shrink:0;">${aT(
+            '风控受限',
+            'Restricted'
+          )}</span>`
+        : '';
+
+      const mid = document.createElement('div');
+      mid.style.cssText = 'min-width:0;flex:1;display:flex;flex-direction:column;gap:1px;';
+      mid.innerHTML = `<div style="display:flex;align-items:center;gap:5px;min-width:0;"><span style="font-size:12px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+        getDistinctAccountDisplayName(acc)
+      )}</span>${labelHtml}${renderTierBadgeHtml(
+        acc.tier,
+        acc.tierName
+      )}${tosBadgeHtml}${cliOnlyBadge}</div><span data-agyplus-part="account-email" style="font-size:10.5px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+        acc.email
+      )}</span>`;
+
+      const rowActions = document.createElement('div');
+      rowActions.style.cssText = 'display:inline-flex;align-items:center;gap:5px;flex-shrink:0;';
+
+      if (isTos && appealUrl) {
+        const apBtn = document.createElement('button');
+        apBtn.type = 'button';
+        apBtn.setAttribute('data-agyplus-role', 'account-appeal-btn');
+        apBtn.style.cssText =
+          'height:23px;padding:0 8px;border-radius:6px;border:1px solid rgba(252,65,61,0.42);background:rgba(252,65,61,0.14);color:#fc413d;font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;';
+        apBtn.textContent = aT('申诉', 'Appeal');
+        apBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openExternalUrlViaBridge(appealUrl);
+        });
+        rowActions.appendChild(apBtn);
+      }
+
+      const swBtn = document.createElement('button');
+      swBtn.type = 'button';
+      swBtn.disabled = Boolean(vaultState.switchingId);
+      swBtn.style.cssText =
+        'height:23px;padding:0 9px;border-radius:6px;border:1px solid var(--border);background:var(--secondary);color:var(--foreground);font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;';
+      swBtn.textContent = isSwitching ? aT('切换中…', 'Switching…') : aT('切换', 'Switch');
+      swBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        ctx.triggerSeamlessAccountSwitch(acc.id, 'both');
+      });
+      rowActions.appendChild(swBtn);
+
+      topLine.appendChild(avatarHolder);
+      topLine.appendChild(mid);
+      topLine.appendChild(rowActions);
+      rowCard.appendChild(topLine);
+
+      const quotaWrap = document.createElement('div');
+      quotaWrap.innerHTML = renderFourBarOrRingQuotaHtml(
+        isTos && !acc.quota ? { status: 'tos_disabled' } : acc.quota,
+        {
+          useRings: true,
+          compact: true
+        }
+      );
+      rowCard.appendChild(quotaWrap);
+
+      listWrap.appendChild(rowCard);
+    }
+    slotEl.appendChild(listWrap);
+  } else if (vaultState.loading && accounts.length === 0) {
+    const loadingRow = document.createElement('div');
+    loadingRow.style.cssText =
+      'padding:10px 12px;border-top:1px solid var(--border);font-size:11px;color:var(--muted-foreground);text-align:center;';
+    loadingRow.textContent = aT('正在同步本地账号保险库…', 'Loading local account vault…');
+    slotEl.appendChild(loadingRow);
+  }
+
+  const banner = getActiveBanner();
+  if (vaultState.oauthSession || banner) {
+    const tone = banner ? banner.tone : 'info';
+    const toneColor =
+      tone === 'ok'
+        ? '#34d399'
+        : tone === 'err'
+        ? '#fc413d'
+        : tone === 'warn'
+        ? '#fbbc04'
+        : '#60a5fa';
+    const bDiv = document.createElement('div');
+    bDiv.style.cssText = `padding:6px 10px;border-top:1px solid var(--border);font-size:11px;line-height:15px;color:${toneColor};background:rgba(148,163,184,0.06);display:flex;align-items:center;justify-content:space-between;gap:8px;`;
+
+    const bMsg = document.createElement('span');
+    bMsg.style.cssText = 'min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;';
+    bMsg.textContent =
+      (banner && banner.text) ||
+      aT('正在等待浏览器完成 Google OAuth 授权…', 'Waiting for Google OAuth sign-in…');
+    bDiv.appendChild(bMsg);
+
+    if (vaultState.oauthSession && vaultState.oauthSession.authUrl) {
+      const oauthAct = document.createElement('div');
+      oauthAct.style.cssText = 'display:inline-flex;align-items:center;gap:4px;flex-shrink:0;';
+
+      const cpBtn = document.createElement('button');
+      cpBtn.type = 'button';
+      cpBtn.style.cssText =
+        'height:20px;padding:0 6px;border-radius:5px;border:1px solid var(--border);background:var(--secondary);color:var(--foreground);font-size:10px;cursor:pointer;';
+      cpBtn.textContent = aT('复制链接', 'Copy');
+      cpBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await copyTextSafe(vaultState.oauthSession.authUrl);
+        setBanner('ok', aT('已复制授权链接至剪贴板', 'Copied auth link to clipboard'));
+      });
+
+      const cxBtn = document.createElement('button');
+      cxBtn.type = 'button';
+      cxBtn.style.cssText =
+        'height:20px;padding:0 6px;border-radius:5px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);font-size:10px;cursor:pointer;';
+      cxBtn.textContent = aT('取消', 'Cancel');
+      cxBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        stopOAuthPolling();
+        vaultState.oauthSession = null;
+        vaultState.banner = null;
+        notifyAccountViewsUpdated();
+      });
+
+      oauthAct.appendChild(cpBtn);
+      oauthAct.appendChild(cxBtn);
+      bDiv.appendChild(oauthAct);
+    }
+
+    slotEl.appendChild(bDiv);
+  }
+}
+
+function renderPopoverProfileHeader(profileSec) {
+  if (!profileSec) return;
+  profileSec.innerHTML = '';
+  const { user, activeVaultAcc, activeEmail, isSignedIn, avatarSource } =
+    resolveActiveAccountContext();
+
+  const avatarWrap = document.createElement('div');
+  avatarWrap.style.cssText = 'flex-shrink:0;display:flex;align-items:center;justify-content:center;';
+  avatarWrap.innerHTML = renderAccAvatar(avatarSource, 36);
+
+  const infoCol = document.createElement('div');
+  infoCol.style.cssText = 'min-width:0;flex:1;display:flex;flex-direction:column;gap:2px;';
+
+  const nameRow = document.createElement('div');
+  nameRow.style.cssText = 'display:flex;align-items:center;gap:5px;min-width:0;';
+  const displayName = isSignedIn
+    ? (activeVaultAcc && getDistinctAccountDisplayName(activeVaultAcc)) ||
+      user?.name ||
+      user?.email ||
+      'User'
+    : aT('未登录', 'Not Signed In');
+  const tierHtml = renderTierBadgeHtml(
+    activeVaultAcc?.tier || '',
+    activeVaultAcc?.tierName || user?.userTier?.description || ''
+  );
+  const activeBadgeHtml = isSignedIn
+    ? `<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(0,185,92,0.16);color:#34d399;font-weight:600;flex-shrink:0;">${aT(
+        '当前',
+        'Active'
+      )}</span>`
+    : '';
+  const activeIsTos = isAccountTosRestricted(activeVaultAcc);
+  const activeAppealUrl = resolveAccountAppealUrl(activeVaultAcc);
+  const activeTosBadgeHtml = activeIsTos
+    ? `<span data-agyplus-role="account-tos-badge" title="${esc(
+        activeVaultAcc?.statusMessage ||
+          activeVaultAcc?.quota?.statusMessage ||
+          aT('账号已被上游风控受限', 'Account restricted by upstream')
+      )}" style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(252,65,61,0.18);color:#fc413d;border:1px solid rgba(252,65,61,0.34);font-weight:600;flex-shrink:0;">${aT(
+        '风控受限',
+        'Restricted'
+      )}</span>`
+    : '';
+  const cliSyncHtml = activeVaultAcc?.activeInCli
+    ? `<span title="${esc(
+        aT('agy CLI 当前同步使用此账号', 'Active in agy CLI')
+      )}" style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(56,189,248,0.16);color:#38bdf8;font-weight:600;flex-shrink:0;">CLI</span>`
+    : '';
+  nameRow.innerHTML = `<span style="font-size:13px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+    displayName
+  )}</span>${tierHtml}${activeBadgeHtml}${activeTosBadgeHtml}${cliSyncHtml}`;
+  infoCol.appendChild(nameRow);
+
+  if (activeEmail) {
+    const emailRow = document.createElement('div');
+    emailRow.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;';
+    const emailSpan = document.createElement('span');
+    emailSpan.setAttribute('data-agyplus-part', 'account-email');
+    emailSpan.style.cssText =
+      'font-size:11px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    emailSpan.textContent = activeEmail;
+    emailRow.appendChild(emailSpan);
+    if (activeIsTos && activeAppealUrl) {
+      const apBtn = document.createElement('button');
+      apBtn.type = 'button';
+      apBtn.setAttribute('data-agyplus-role', 'account-appeal-btn');
+      apBtn.style.cssText =
+        'height:18px;padding:0 6px;border-radius:4px;border:1px solid rgba(252,65,61,0.42);background:rgba(252,65,61,0.14);color:#fc413d;font-size:10px;font-weight:600;cursor:pointer;flex-shrink:0;';
+      apBtn.textContent = aT('申诉', 'Appeal');
+      apBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openExternalUrlViaBridge(activeAppealUrl);
+      });
+      emailRow.appendChild(apBtn);
+    }
+    infoCol.appendChild(emailRow);
+  }
+
+  // Top-right compact icon-only action buttons (no text labels; tooltips on hover)
+  const headerActions = document.createElement('div');
+  headerActions.setAttribute('data-agyplus-role', 'popover-header-actions');
+  headerActions.style.cssText =
+    'display:inline-flex;align-items:center;gap:5px;flex-shrink:0;';
+
+  const createHeaderIconBtn = ({ role, tip, svgHtml, activeColor = '', disabled = false, onClick }) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.disabled = disabled;
+    btn.setAttribute('data-agyplus-role', role);
+    btn.title = tip;
+    btn.setAttribute('aria-label', tip);
+    const baseBg = activeColor ? 'rgba(148,163,184,0.16)' : 'rgba(148,163,184,0.10)';
+    const baseBorder = activeColor ? 'rgba(148,163,184,0.38)' : 'var(--border)';
+    btn.style.cssText = `width:26px;height:26px;padding:0;border-radius:7px;border:1px solid ${baseBorder};background:${baseBg};color:${
+      activeColor || 'var(--foreground)'
+    };display:inline-flex;align-items:center;justify-content:center;cursor:${
+      disabled ? 'default' : 'pointer'
+    };flex-shrink:0;outline:none;transition:background-color 140ms ease,border-color 140ms ease,color 140ms ease;`;
+    btn.innerHTML = svgHtml;
+    btn.addEventListener('mouseenter', () => {
+      if (!disabled) {
+        btn.style.background = 'rgba(148,163,184,0.20)';
+        btn.style.borderColor = 'rgba(148,163,184,0.42)';
+      }
+    });
+    btn.addEventListener('mouseleave', () => {
+      btn.style.background = baseBg;
+      btn.style.borderColor = baseBorder;
+    });
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!disabled) onClick();
+    });
+    return btn;
+  };
+
+  const isOAuthActive = Boolean(vaultState.oauthSession);
+  const addAccBtn = createHeaderIconBtn({
+    role: 'popover-add-account-btn',
+    tip: aT('免退号添加新账号 (OAuth)', 'Add Account Without Logout'),
+    svgHtml: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
+    activeColor: isOAuthActive ? '#38bdf8' : '',
+    onClick: () => {
+      ctx.startZeroLogoutOAuth({ openBrowser: true });
+    }
+  });
+
+  const isRefreshingAll = Boolean(vaultState.refreshingAll);
+  const refreshAllBtn = createHeaderIconBtn({
+    role: 'popover-refresh-all-btn',
+    tip: isRefreshingAll
+      ? aT('正在刷新全量配额…', 'Refreshing All Quotas…')
+      : aT('刷新全部账号配额', 'Refresh All Account Quotas'),
+    svgHtml: `<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>`,
+    activeColor: isRefreshingAll ? '#34d399' : '',
+    disabled: isRefreshingAll,
+    onClick: () => {
+      ctx.refreshAllVaultQuotas('');
+    }
+  });
+  if (isRefreshingAll) {
+    const svgNode = refreshAllBtn.querySelector('svg');
+    if (svgNode && typeof svgNode.animate === 'function') {
+      svgNode.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], {
+        duration: 900,
+        iterations: Infinity
+      });
+    }
+  }
+
+  const centerJumpBtn = createHeaderIconBtn({
+    role: 'popover-open-center-btn',
+    tip: aT('打开多账号管理中心', 'Open Account Management Center'),
+    svgHtml: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+    onClick: () => {
+      if (typeof ctx.openAccountsCenter === 'function') {
+        ctx.openAccountsCenter();
+      }
+    }
+  });
+
+  headerActions.appendChild(addAccBtn);
+  headerActions.appendChild(refreshAllBtn);
+  headerActions.appendChild(centerJumpBtn);
+
+  profileSec.appendChild(avatarWrap);
+  profileSec.appendChild(infoCol);
+  profileSec.appendChild(headerActions);
+}
+
+ctx.openAccountPopover = function openAccountPopover(anchorEl) {
+  if (ctx.hostMode === 'web' || !ctx.state || !ctx.state.bridgePort) {
+    if (typeof ctx.openLegacyAccountPopover === 'function') {
+      ctx.openLegacyAccountPopover(anchorEl);
+    }
+    return;
+  }
+
+  ctx.closeAccountPopover();
+  const { activeVaultAcc, activeEmail, isSignedIn } = resolveActiveAccountContext();
+
+  const cardWidth = Math.min(376, Math.max(300, (window.innerWidth || 1024) - 24));
+
+  const overlay = document.createElement('div');
+  overlay.setAttribute('data-agyplus-ext', ACCOUNT_POPOVER_EXT);
+  overlay.setAttribute('translate', 'no');
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:5100;-webkit-app-region:no-drag;';
+
+  const card = document.createElement('div');
+  card.className =
+    'bg-background text-foreground border border-border shadow-2xl overflow-hidden flex flex-col select-none animate-modalScaleIn';
+  card.style.cssText = `position:fixed;width:${cardWidth}px;border-radius:12px;font-size:13px;line-height:18px;z-index:5101;box-shadow:0 22px 50px -10px rgba(0,0,0,0.58);`;
+
+  const rect = anchorEl
+    ? anchorEl.getBoundingClientRect()
+    : { left: 16, top: window.innerHeight - 80, bottom: window.innerHeight - 48 };
+  const bottomOffset = Math.max(12, window.innerHeight - rect.top + 6);
+  const leftOffset = Math.max(12, Math.min(window.innerWidth - cardWidth - 12, rect.left));
+  card.style.bottom = `${bottomOffset}px`;
+  card.style.left = `${leftOffset}px`;
+
+  const profileSec = document.createElement('div');
+  profileSec.setAttribute('data-agyplus-role', 'popover-profile-header');
+  profileSec.style.cssText =
+    'padding:12px;display:flex;align-items:center;gap:10px;background:linear-gradient(135deg,rgba(49,134,255,0.10) 0%,rgba(139,92,246,0.06) 100%);';
+  renderPopoverProfileHeader(profileSec);
+  card.appendChild(profileSec);
+
+  if (isSignedIn) {
+    const quotaSlot = document.createElement('div');
+    quotaSlot.setAttribute('data-agyplus-role', 'account-quota-slot');
+    quotaSlot.style.cssText = 'padding:7px 12px;border-top:1px solid var(--border);';
+    card.appendChild(quotaSlot);
+
+    const cachedLive =
+      typeof ctx.getCachedQuotaData === 'function' ? ctx.getCachedQuotaData() : null;
+    const initialQuota = convertLiveGroupsToQuotaShape(
+      cachedLive,
+      activeVaultAcc?.quota || null,
+      activeEmail
+    );
+    quotaSlot.innerHTML = renderFourBarOrRingQuotaHtml(initialQuota, {
+      useRings: true,
+      compact: true
+    });
+
+    const curLower = String(activeEmail || '').trim().toLowerCase();
+    const needsLiveRefresh =
+      !cachedLive || Boolean(curLower && cachedLive.accountEmail && cachedLive.accountEmail !== curLower);
+    if (typeof ctx.fetchQuotaData === 'function') {
+      ctx.fetchQuotaData(needsLiveRefresh, curLower).then(() => syncPopoverActiveQuotaSlot());
+    }
+  }
+
+  const vaultSlot = document.createElement('div');
+  vaultSlot.setAttribute('data-agyplus-role', 'popover-vault-slot');
+  card.appendChild(vaultSlot);
+  renderPopoverVaultSlot(vaultSlot);
+
+  overlay.appendChild(card);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) ctx.closeAccountPopover();
+  });
+  document.body.appendChild(overlay);
+
+  ctx.fetchVaultAccounts(true);
+};
+
+ctx.renderAccountsTab = function renderAccountsTab(container) {
+  if (!container) return;
+  if (window.__AGYPLUS_ACCOUNT_ADD_OPEN__) {
+    vaultState.addDrawerOpen = true;
+    delete window.__AGYPLUS_ACCOUNT_ADD_OPEN__;
+  }
+
+  const ui = ctx.panelUi || {};
+  const GROUP_WRAP_CLS =
+    ui.GROUP_WRAP_CLS ||
+    'inline-flex items-center rounded-lg border border-border bg-secondary/20 p-0.5 gap-0.5 select-none h-8';
+  const GROUP_ITEM_CLS =
+    ui.GROUP_ITEM_CLS ||
+    'inline-flex items-center justify-center transition-colors text-secondary-foreground outline-none cursor-pointer border-none shrink-0 select-none h-full hover:text-foreground data-[pressed]:bg-secondary data-[pressed]:text-foreground text-xs px-2 rounded-md gap-1.5 tabular-nums';
+
+  const root = document.createElement('div');
+  root.setAttribute('data-agyplus-role', 'accounts-tab-root');
+  root.className = 'p-5 flex flex-col gap-3.5 w-full';
+
+  if (ctx.hostMode === 'web' || !ctx.state.bridgePort) {
+    const header = document.createElement('div');
+    header.setAttribute('data-agyplus-role', 'page-header');
+    header.className = 'flex items-center justify-between gap-2 select-none';
+    header.style.paddingRight = '36px';
+    header.innerHTML = `<h2 class="text-xl m-0 font-medium text-foreground">${esc(
+      aT('账号管理', 'Accounts')
+    )}</h2>`;
+    const emptyCard = document.createElement('div');
+    emptyCard.className = 'agy-card rounded-xl border border-border p-4 text-xs text-muted-foreground';
+    emptyCard.textContent = aT(
+      '基于安全隔离策略，多账号凭证保险库仅允许在桌面客户端本地访问，跨端网关已自动拦截凭证接口。',
+      'For security isolation, the multi-account credential vault is strictly restricted to local desktop sessions.'
+    );
+    root.appendChild(header);
+    root.appendChild(emptyCard);
+    container.appendChild(root);
+    return;
+  }
+
+  // Header row (strictly no subtitle paragraph; technical details placed in info icon tooltip)
+  const headerRow = document.createElement('div');
+  headerRow.setAttribute('data-agyplus-role', 'page-header');
+  headerRow.className = 'flex items-center justify-between gap-2 select-none';
+  headerRow.style.paddingRight = '36px';
+
+  const titleLeft = document.createElement('div');
+  titleLeft.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;';
+  titleLeft.innerHTML = `<h2 class="text-xl m-0 font-medium truncate text-foreground">${esc(
+    aT('账号管理', 'Accounts')
+  )}</h2>${buildInfoIconHtml(
+    aT(
+      '本机 AES-256 加密存储，支持免退号授权与热切；配额仅在手动点击刷新时串行查询，自动隔离风控受限账号以保障账号合规安全',
+      'Local AES-256 vault with hot-switch; manual-only serial quota checks & restricted-account quarantine for account safety'
+    )
+  )}`;
+
+  const toolbarRight = document.createElement('div');
+  toolbarRight.style.cssText = 'display:flex;align-items:center;gap:6px;flex-shrink:0;';
+
+  const refreshBtn = document.createElement('button');
+  refreshBtn.type = 'button';
+  refreshBtn.disabled = vaultState.refreshingAll;
+  refreshBtn.title = aT('刷新全部启用账号配额', 'Refresh all enabled accounts');
+  refreshBtn.className =
+    'agy-button agy-button-sm inline-flex items-center justify-center h-7 px-2.5 text-xs font-medium rounded-lg border border-border bg-secondary/40 text-foreground hover:bg-secondary cursor-pointer transition-colors gap-1';
+  refreshBtn.textContent = vaultState.refreshingAll
+    ? aT('刷新中…', 'Refreshing…')
+    : aT('↻ 刷新配额', '↻ Refresh');
+  refreshBtn.addEventListener('click', () => ctx.refreshAllVaultQuotas(''));
+
+  const addToggleBtn = document.createElement('button');
+  addToggleBtn.type = 'button';
+  addToggleBtn.className =
+    'agy-button agy-button-sm inline-flex items-center justify-center h-7 px-2.5 text-xs font-medium rounded-lg cursor-pointer transition-colors gap-1';
+  addToggleBtn.style.border = vaultState.addDrawerOpen
+    ? '1px solid var(--border)'
+    : '1px solid rgba(49, 134, 255, 0.45)';
+  addToggleBtn.style.background = vaultState.addDrawerOpen
+    ? 'var(--secondary)'
+    : 'rgba(49, 134, 255, 0.16)';
+  addToggleBtn.style.color = vaultState.addDrawerOpen ? 'var(--foreground)' : '#60a5fa';
+  addToggleBtn.textContent = vaultState.addDrawerOpen
+    ? aT('收起面板', 'Hide Add')
+    : aT('+ 添加 / 导入', '+ Add / Import');
+  addToggleBtn.addEventListener('click', () => {
+    vaultState.addDrawerOpen = !vaultState.addDrawerOpen;
+    notifyAccountViewsUpdated();
+  });
+
+  toolbarRight.appendChild(refreshBtn);
+  toolbarRight.appendChild(addToggleBtn);
+  headerRow.appendChild(titleLeft);
+  headerRow.appendChild(toolbarRight);
+  root.appendChild(headerRow);
+
+  // Active status / OAuth session / CLI hijack recovery / Pending auto-switch banner
+  const activeBanner = getActiveBanner();
+  if (vaultState.cliHijackAlert) {
+    const hj = vaultState.cliHijackAlert;
+    const hjBox = document.createElement('div');
+    hjBox.setAttribute('data-agyplus-role', 'cli-hijack-alert');
+    hjBox.style.cssText =
+      'padding:8px 12px;border-radius:10px;border:1px solid rgba(251,188,4,0.38);background:rgba(251,188,4,0.09);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;';
+    const hjLeft = document.createElement('div');
+    hjLeft.style.cssText = 'display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;';
+    hjLeft.innerHTML = `<span style="color:#fbbc04;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+      aT(
+        `检测到 ${hj.cliCount} 个后台 agy CLI 续期将账号刷回旧号`,
+        `Reverted by ${hj.cliCount} background agy CLI token refresh(es)`
+      )
+    )}</span>${buildInfoIconHtml(
+      aT(
+        '结束 CLI 仅退出 agy 进程，不会关闭终端窗口',
+        'Closing exits agy process only without closing your terminal'
+      )
+    )}`;
+    const hjBtns = document.createElement('div');
+    hjBtns.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-shrink:0;';
+    const hjFix = document.createElement('button');
+    hjFix.type = 'button';
+    hjFix.style.cssText =
+      'height:24px;padding:0 9px;border-radius:6px;border:1px solid rgba(49,134,255,0.55);background:#3186ff;color:#ffffff;font-size:11px;font-weight:600;cursor:pointer;';
+    hjFix.textContent = aT(`结束 CLI 并切回 ${hj.displayName}`, `Close CLI & Switch to ${hj.displayName}`);
+    hjFix.addEventListener('click', () => {
+      ctx.triggerSeamlessAccountSwitch(hj.accountId, 'both', {
+        skipRunningCheck: true,
+        closeCliProcesses: true
+      });
+    });
+    const hjDismiss = document.createElement('button');
+    hjDismiss.type = 'button';
+    hjDismiss.style.cssText =
+      'height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);font-size:11px;cursor:pointer;';
+    hjDismiss.textContent = aT('保持当前', 'Keep Current');
+    hjDismiss.addEventListener('click', () => {
+      const { activeEmail: curEmail } = resolveActiveAccountContext();
+      vaultState.cliHijackAlert = null;
+      vaultState.lastIntendedDesktopEmail = String(curEmail || '').trim().toLowerCase();
+      notifyAccountViewsUpdated();
+    });
+    hjBtns.appendChild(hjFix);
+    hjBtns.appendChild(hjDismiss);
+    hjBox.appendChild(hjLeft);
+    hjBox.appendChild(hjBtns);
+    root.appendChild(hjBox);
+  }
+  if (vaultState.pendingSwitch) {
+    const ps = vaultState.pendingSwitch;
+    const psBox = document.createElement('div');
+    psBox.style.cssText =
+      'padding:8px 12px;border-radius:10px;border:1px solid rgba(251,188,4,0.34);background:rgba(251,188,4,0.08);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;';
+    const psText = document.createElement('span');
+    psText.style.cssText = 'color:#fbbc04;min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    psText.textContent = aT(
+      `已预约：待当前运行任务跑完后自动切换至 ${ps.displayName}`,
+      `Queued: will auto-switch to ${ps.displayName} once active tasks complete`
+    );
+    const psBtns = document.createElement('div');
+    psBtns.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-shrink:0;';
+    const psNow = document.createElement('button');
+    psNow.type = 'button';
+    psNow.style.cssText =
+      'height:24px;padding:0 8px;border-radius:6px;border:1px solid rgba(251,188,4,0.42);background:rgba(251,188,4,0.14);color:#fbbc04;font-size:11px;cursor:pointer;';
+    psNow.textContent = aT('立即热切', 'Switch Now');
+    psNow.addEventListener('click', () => {
+      ctx.triggerSeamlessAccountSwitch(ps.accountId, ps.target, {
+        skipRunningCheck: true,
+        closeCliProcesses: Boolean(ps.closeCliProcesses)
+      });
+    });
+    const psCancel = document.createElement('button');
+    psCancel.type = 'button';
+    psCancel.style.cssText =
+      'height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);font-size:11px;cursor:pointer;';
+    psCancel.textContent = aT('取消预约', 'Cancel');
+    psCancel.addEventListener('click', () => {
+      ctx.cancelPendingAccountSwitch();
+    });
+    psBtns.appendChild(psNow);
+    psBtns.appendChild(psCancel);
+    psBox.appendChild(psText);
+    psBox.appendChild(psBtns);
+    root.appendChild(psBox);
+  }
+  if (vaultState.oauthSession || activeBanner) {
+    const statusBox = document.createElement('div');
+    statusBox.style.cssText =
+      'padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(49,134,255,0.07);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;';
+
+    const msgSpan = document.createElement('span');
+    msgSpan.style.cssText = 'min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;';
+    const tone = activeBanner ? activeBanner.tone : 'info';
+    msgSpan.style.color =
+      tone === 'ok' ? '#34d399' : tone === 'err' ? '#fc413d' : tone === 'warn' ? '#fbbc04' : '#60a5fa';
+    msgSpan.textContent =
+      (activeBanner && activeBanner.text) ||
+      aT('正在等待浏览器完成 Google OAuth 授权…', 'Waiting for Google OAuth completion in browser…');
+    statusBox.appendChild(msgSpan);
+
+    if (vaultState.oauthSession && vaultState.oauthSession.authUrl) {
+      const oauthBtns = document.createElement('div');
+      oauthBtns.style.cssText = 'display:flex;align-items:center;gap:6px;flex-shrink:0;';
+
+      const copyUrlBtn = document.createElement('button');
+      copyUrlBtn.type = 'button';
+      copyUrlBtn.style.cssText =
+        'height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--border);background:var(--secondary);color:var(--foreground);font-size:11px;cursor:pointer;';
+      copyUrlBtn.textContent = aT('复制链接', 'Copy Link');
+      copyUrlBtn.addEventListener('click', async () => {
+        await copyTextSafe(vaultState.oauthSession.authUrl);
+        setBanner('ok', aT('已复制授权链接至剪贴板', 'Copied auth URL to clipboard'));
+      });
+
+      const cancelOAuthBtn = document.createElement('button');
+      cancelOAuthBtn.type = 'button';
+      cancelOAuthBtn.style.cssText =
+        'height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);font-size:11px;cursor:pointer;';
+      cancelOAuthBtn.textContent = aT('取消', 'Cancel');
+      cancelOAuthBtn.addEventListener('click', () => {
+        stopOAuthPolling();
+        vaultState.oauthSession = null;
+        vaultState.banner = null;
+        notifyAccountViewsUpdated();
+      });
+
+      oauthBtns.appendChild(copyUrlBtn);
+      oauthBtns.appendChild(cancelOAuthBtn);
+      statusBox.appendChild(oauthBtns);
+    }
+    root.appendChild(statusBox);
+  }
+
+  // Collapsible Onboarding / Import / Export Drawer
+  if (vaultState.addDrawerOpen && typeof ui.createSection === 'function' && typeof ui.createRow === 'function') {
+    const addSec = ui.createSection(aT('接入与备份', 'Onboarding & Backup'));
+
+    const oauthCtrl = document.createElement('div');
+    oauthCtrl.style.cssText = 'display:flex;align-items:center;gap:6px;';
+    const openBrBtn = ui.createActionButton(aT('打开浏览器登录', 'Browser Sign-In'), () => {
+      ctx.startZeroLogoutOAuth({ openBrowser: true });
+    });
+    const copyIncognitoBtn = ui.createActionButton(aT('复制无痕链接', 'Copy Auth Link'), () => {
+      ctx.startZeroLogoutOAuth({ openBrowser: false });
+    });
+    oauthCtrl.appendChild(openBrBtn);
+    oauthCtrl.appendChild(copyIncognitoBtn);
+
+    addSec.card.appendChild(
+      ui.createRow(
+        aT('免退号 OAuth 授权', 'Zero-Logout OAuth'),
+        oauthCtrl,
+        aT(
+          '不影响当前登录；复制链接可在无痕窗口加号',
+          'Keeps active login; use incognito to add accounts'
+        )
+      )
+    );
+
+    const importCtrl = document.createElement('div');
+    importCtrl.style.cssText = 'display:flex;align-items:center;gap:6px;';
+    const importInput = document.createElement('input');
+    importInput.type = 'text';
+    importInput.setAttribute('data-agyplus-role', 'account-import-input');
+    importInput.placeholder = aT('回调 URL / 1//... / JSON', 'Callback URL / 1//... / JSON');
+    importInput.spellcheck = false;
+    importInput.autocomplete = 'off';
+    importInput.className =
+      'rounded-md border border-border bg-secondary/40 text-foreground outline-none focus:border-primary transition-colors font-mono';
+    importInput.style.cssText = 'width:196px;height:28px;padding:0 8px;font-size:11px;';
+
+    const submitImport = async () => {
+      const val = importInput.value.trim();
+      if (!val) return;
+      try {
+        const res = await callAccountApi('/api/accounts/import', 'POST', {
+          payload: val,
+          sessionId: vaultState.oauthSession?.sessionId || ''
+        });
+        importInput.value = '';
+        stopOAuthPolling();
+        vaultState.oauthSession = null;
+        applyVaultPayload(res);
+        setBanner(
+          'ok',
+          aT(
+            `成功导入 ${res.importedCount || 1} 个账号`,
+            `Imported ${res.importedCount || 1} account(s)`
+          )
+        );
+      } catch (err) {
+        setBanner('err', err.message || String(err));
+      }
+    };
+    importInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitImport();
+      }
+    });
+    const importBtn = ui.createActionButton(aT('导入', 'Import'), submitImport);
+    importCtrl.appendChild(importInput);
+    importCtrl.appendChild(importBtn);
+
+    addSec.card.appendChild(
+      ui.createRow(
+        aT('手动回调 / 凭证导入', 'Import Token / JSON'),
+        importCtrl,
+        aT(
+          '可粘贴回调地址、令牌或 JSON 备份',
+          'Paste callback URL, refresh_token, or JSON backup'
+        )
+      )
+    );
+
+    const exportCtrl = document.createElement('div');
+    exportCtrl.style.cssText = 'display:flex;align-items:center;gap:6px;';
+    const expSafeBtn = ui.createActionButton(aT('导出脱敏清单', 'Export Public List'), () => {
+      exportVaultJsonFile(false);
+    });
+    const isConfirmingSens = Date.now() < vaultState.confirmExportSensitiveUntil;
+    const expFullBtn = ui.createActionButton(
+      isConfirmingSens ? aT('再次点击确认导出', 'Confirm Token Export') : aT('导出含凭证备份', 'Export w/ Tokens'),
+      () => {
+        if (Date.now() < vaultState.confirmExportSensitiveUntil) {
+          vaultState.confirmExportSensitiveUntil = 0;
+          exportVaultJsonFile(true);
+        } else {
+          vaultState.confirmExportSensitiveUntil = Date.now() + 4000;
+          notifyAccountViewsUpdated();
+        }
+      }
+    );
+    if (isConfirmingSens) {
+      expFullBtn.style.borderColor = 'rgba(251,188,4,0.5)';
+      expFullBtn.style.color = '#fbbc04';
+    }
+    exportCtrl.appendChild(expSafeBtn);
+    exportCtrl.appendChild(expFullBtn);
+
+    addSec.card.appendChild(
+      ui.createRow(
+        aT('账号清单备份', 'Vault Backup'),
+        exportCtrl,
+        aT(
+          '脱敏仅含邮箱备注；含凭证备份可跨机迁移',
+          'Public exports emails; token backup enables migration'
+        )
+      )
+    );
+
+    root.appendChild(addSec.sec);
+  }
+
+  // Switch Scope Bar + Smart Recommendation Strip
+  const ctrlCard = document.createElement('div');
+  ctrlCard.className =
+    'agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border';
+
+  const scopeGroup = document.createElement('div');
+  scopeGroup.setAttribute('role', 'group');
+  scopeGroup.className = GROUP_WRAP_CLS;
+  for (const opt of [
+    { value: 'both', label: aT('桌面 + CLI', 'Desktop + CLI') },
+    { value: 'desktop', label: aT('仅桌面端', 'Desktop Only') },
+    { value: 'cli', label: aT('仅 CLI', 'CLI Only') }
+  ]) {
+    const active = vaultState.switchScope === opt.value;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = GROUP_ITEM_CLS;
+    b.setAttribute('aria-pressed', String(active));
+    if (active) b.setAttribute('data-pressed', '');
+    b.textContent = opt.label;
+    b.addEventListener('click', () => {
+      vaultState.switchScope = opt.value;
+      notifyAccountViewsUpdated();
+    });
+    scopeGroup.appendChild(b);
+  }
+
+  if (typeof ui.createRow === 'function') {
+    ctrlCard.appendChild(
+      ui.createRow(
+        aT('默认切号作用范围', 'Switch Target Scope'),
+        scopeGroup,
+        aT(
+          '可同时热切桌面端与 CLI，或仅切换 CLI 凭证',
+          'Switch Desktop + CLI together, or CLI credentials only'
+        )
+      )
+    );
+
+    if (typeof ui.createSwitch === 'function') {
+      const sharedEnabled = ctx.state.sharedBrowserSessionEnabled !== false;
+      const sharedCtrl = document.createElement('div');
+      sharedCtrl.style.cssText = 'display:flex;align-items:center;gap:8px;flex-shrink:0;';
+
+      const partTag = document.createElement('code');
+      partTag.style.cssText = `font-size:10.5px;line-height:16px;padding:1px 6px;border-radius:5px;border:1px solid var(--border);background:rgba(148,163,184,0.08);color:${
+        sharedEnabled ? '#34d399' : 'var(--muted-foreground)'
+      };user-select:text;`;
+      partTag.textContent = SHARED_BROWSER_PARTITION;
+
+      const sw = ui.createSwitch(sharedEnabled, (next) => {
+        ctx.updateSetting({ sharedBrowserSessionEnabled: next });
+        notifyAccountViewsUpdated();
+      });
+      sw.setAttribute('data-agyplus-role', 'shared-browser-switch');
+
+      sharedCtrl.appendChild(partTag);
+      sharedCtrl.appendChild(sw);
+
+      ctrlCard.appendChild(
+        ui.createRow(
+          aT('共享内置浏览器登录态', 'Shared Browser Sign-In'),
+          sharedCtrl,
+          aT(
+            '切号后内置浏览器保持网站登录态与历史记录',
+            'Keep built-in browser site sessions across switches'
+          )
+        )
+      );
+
+      const isGatewayClient = Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__);
+      const lowQuotaCtrl =
+        isGatewayClient && typeof ui.createHostControlledBadge === 'function'
+          ? ui.createHostControlledBadge()
+          : ui.createSwitch(ctx.state.quotaSwitchBannerEnabled !== false, (next) => {
+              ctx.updateSetting({ quotaSwitchBannerEnabled: next });
+              notifyAccountViewsUpdated();
+            });
+      ctrlCard.appendChild(
+        ui.createRow(
+          aT('配额不足时推荐切换最佳账号', 'Suggest Account Switch on Low Quota'),
+          lowQuotaCtrl,
+          aT(
+            '当前池余量低于 15% 时提示一键热切最佳账号',
+            'Recommend best account when pool quota drops below 15%'
+          )
+        )
+      );
+    }
+  }
+
+  const accounts = vaultState.accounts || [];
+  const { activeVaultAcc: curActiveAcc } = resolveActiveAccountContext();
+  const activeDesktopId = curActiveAcc?.id || '';
+  const bestOverall = accounts.find((a) => a.id === vaultState.recommendedAccountId) || null;
+  const switchCandidate = accounts.find((a) => a.id === vaultState.switchCandidateId) || null;
+
+  if (accounts.length >= 2 && (switchCandidate || bestOverall)) {
+    const alreadyOptimal = Boolean(
+      bestOverall && (activeDesktopId ? bestOverall.id === activeDesktopId : bestOverall.activeInDesktop)
+    );
+    const displayAcc = alreadyOptimal ? bestOverall : bestOverall || switchCandidate;
+    const recRight = document.createElement('div');
+    recRight.setAttribute('data-agyplus-role', 'accounts-tab-smart-recommend');
+    recRight.style.cssText = 'display:flex;align-items:center;gap:8px;';
+
+    if (displayAcc) {
+      const accBadge = document.createElement('div');
+      accBadge.style.cssText = 'display:inline-flex;align-items:center;gap:6px;min-width:0;';
+      accBadge.innerHTML = `${renderAccAvatar(displayAcc, 20)}<span style="font-size:12px;font-weight:600;color:var(--foreground);">${esc(
+        getDistinctAccountDisplayName(displayAcc)
+      )}</span>${renderTierBadgeHtml(displayAcc.tier, displayAcc.tierName)}`;
+      recRight.appendChild(accBadge);
+    }
+
+    if (alreadyOptimal) {
+      const okTag = document.createElement('span');
+      okTag.style.cssText =
+        'font-size:11px;padding:2px 8px;border-radius:6px;background:rgba(0,185,92,0.15);color:#34d399;font-weight:600;';
+      okTag.textContent = aT('当前已最优', 'Optimal Active');
+      recRight.appendChild(okTag);
+    } else if (displayAcc) {
+      const fastBtn = ui.createActionButton(
+        vaultState.switchingId === displayAcc.id
+          ? aT('热切中…', 'Switching…')
+          : aT('切至该号', 'Switch to Best'),
+        () => ctx.triggerSeamlessAccountSwitch(displayAcc.id, vaultState.switchScope)
+      );
+      fastBtn.style.borderColor = 'rgba(52,211,153,0.42)';
+      fastBtn.style.color = '#34d399';
+      recRight.appendChild(fastBtn);
+    }
+
+    if (typeof ui.createRow === 'function') {
+      ctrlCard.appendChild(
+        ui.createRow(
+          aT('智能推荐最佳账号', 'Recommended Account'),
+          recRight,
+          aT(
+            '综合订阅等级、双池有效余量与临期重置优先评分',
+            'Scored by tier, dual-pool quota & reset urgency'
+          )
+        )
+      );
+    }
+  }
+  root.appendChild(ctrlCard);
+
+  // Account Matrix List
+  const listSec = document.createElement('div');
+  listSec.className = 'space-y-2';
+  const listHeader = document.createElement('div');
+  listHeader.style.cssText = 'display:flex;align-items:center;justify-content:space-between;';
+  listHeader.innerHTML = `<h3 class="m-0 text-sm font-medium text-foreground">${esc(
+    `${aT('已纳管账号', 'Managed Accounts')} (${accounts.length})`
+  )}</h3>`;
+  listSec.appendChild(listHeader);
+
+  const cardsStack = document.createElement('div');
+  cardsStack.style.cssText = 'display:flex;flex-direction:column;gap:10px;';
+
+  if (accounts.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'agy-card rounded-xl border border-border p-4 text-xs text-muted-foreground text-center';
+    empty.textContent = vaultState.loading
+      ? aT('正在读取本地加密账号库…', 'Loading encrypted account vault…')
+      : aT('暂无已保存账号，点击右上角「+ 添加 / 导入」免退号接入新账号', 'No accounts in vault yet; click "+ Add / Import" above');
+    cardsStack.appendChild(empty);
+  }
+
+  for (const acc of accounts) {
+    const isDesktopCur = Boolean(acc.activeInDesktop);
+    const isCliCur = Boolean(acc.activeInCli);
+    const scope = vaultState.switchScope || 'both';
+    const isScopeAlreadyActive =
+      scope === 'both'
+        ? isDesktopCur && (!acc.hasDedicatedCliToken || isCliCur)
+        : scope === 'desktop'
+        ? isDesktopCur
+        : isCliCur;
+
+    const accCard = document.createElement('div');
+    accCard.className = 'agy-card rounded-xl border transition-colors';
+    accCard.style.cssText = `padding:12px;border-radius:12px;border:1px solid ${
+      isDesktopCur ? 'rgba(49,134,255,0.44)' : 'var(--border)'
+    };background:${isDesktopCur ? 'rgba(49,134,255,0.05)' : 'transparent'};opacity:${
+      acc.disabled ? '0.68' : '1'
+    };`;
+
+    const topRow = document.createElement('div');
+    topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;';
+
+    const idLeft = document.createElement('div');
+    idLeft.style.cssText = 'display:flex;align-items:center;gap:10px;min-width:0;flex:1;';
+
+    const avBox = document.createElement('div');
+    avBox.style.cssText = 'flex-shrink:0;display:flex;align-items:center;';
+    avBox.innerHTML = renderAccAvatar(acc, 32);
+
+    const metaCol = document.createElement('div');
+    metaCol.style.cssText = 'min-width:0;flex:1;display:flex;flex-direction:column;gap:3px;';
+
+    const titleLine = document.createElement('div');
+    titleLine.style.cssText = 'display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;';
+
+    const nameEl = document.createElement('span');
+    nameEl.style.cssText =
+      'font-size:13px;font-weight:600;color:var(--foreground);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    nameEl.textContent = acc.name || acc.email;
+    titleLine.appendChild(nameEl);
+
+    const tierHtml = renderTierBadgeHtml(acc.tier, acc.tierName);
+    if (tierHtml) {
+      const tw = document.createElement('span');
+      tw.style.display = 'inline-flex';
+      tw.innerHTML = tierHtml;
+      titleLine.appendChild(tw);
+    }
+
+    if (isDesktopCur) {
+      const b = document.createElement('span');
+      b.style.cssText =
+        'font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(0,185,92,0.16);color:#34d399;font-weight:600;';
+      b.textContent = aT('桌面当前', 'Desktop');
+      titleLine.appendChild(b);
+    }
+    if (isCliCur) {
+      const b = document.createElement('span');
+      b.style.cssText =
+        'font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(56,189,248,0.16);color:#38bdf8;font-weight:600;';
+      b.textContent = 'CLI';
+      titleLine.appendChild(b);
+    }
+    if (acc.disabled) {
+      const b = document.createElement('span');
+      b.style.cssText =
+        'font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(148,163,184,0.16);color:var(--muted-foreground);';
+      b.textContent = aT('已停用推荐', 'Paused');
+      titleLine.appendChild(b);
+    }
+    const rowIsTos = isAccountTosRestricted(acc);
+    const rowAppealUrl = resolveAccountAppealUrl(acc);
+    if (rowIsTos) {
+      const tb = document.createElement('span');
+      tb.setAttribute('data-agyplus-role', 'account-tos-badge');
+      tb.title =
+        acc.statusMessage ||
+        acc.quota?.statusMessage ||
+        aT('账号已被上游风控受限，自动跳过刷新与推荐', 'Account restricted by upstream; skipped in quota checks & recommendations');
+      tb.style.cssText =
+        'font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(252,65,61,0.18);color:#fc413d;border:1px solid rgba(252,65,61,0.34);font-weight:600;';
+      tb.textContent = aT('风控受限', 'Restricted');
+      titleLine.appendChild(tb);
+    }
+
+    // Inline editable label chip
+    if (vaultState.editingLabelId === acc.id) {
+      const lblInp = document.createElement('input');
+      lblInp.type = 'text';
+      lblInp.setAttribute('data-agyplus-role', 'account-label-input');
+      lblInp.value = acc.label || '';
+      lblInp.maxLength = 24;
+      lblInp.placeholder = aT('输入备注…', 'Label…');
+      lblInp.style.cssText =
+        'width:96px;height:20px;padding:0 6px;border-radius:4px;border:1px solid var(--primary,#3186ff);background:var(--secondary);color:var(--foreground);font-size:11px;outline:none;';
+      let committed = false;
+      const commitLabel = async (save) => {
+        if (committed) return;
+        committed = true;
+        vaultState.editingLabelId = '';
+        if (save) {
+          try {
+            const nextVal = lblInp.value.trim();
+            const res = await callAccountApi('/api/accounts/update', 'POST', {
+              accountId: acc.id,
+              patch: { label: nextVal }
+            });
+            applyVaultPayload(res);
+          } catch {}
+        }
+        notifyAccountViewsUpdated();
+      };
+      lblInp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitLabel(true);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          commitLabel(false);
+        }
+      });
+      lblInp.addEventListener('blur', () => commitLabel(true));
+      titleLine.appendChild(lblInp);
+      requestAnimationFrame(() => {
+        lblInp.focus();
+        lblInp.select();
+      });
+    } else {
+      const lblBtn = document.createElement('button');
+      lblBtn.type = 'button';
+      lblBtn.title = aT('编辑备注标签', 'Edit tag');
+      lblBtn.style.cssText =
+        'height:18px;padding:0 5px;border-radius:4px;border:1px dashed var(--border);background:rgba(148,163,184,0.10);color:var(--muted-foreground);font-size:10px;cursor:pointer;display:inline-flex;align-items:center;gap:3px;';
+      lblBtn.textContent = acc.label ? `${acc.label} ✎` : aT('+ 备注', '+ Tag');
+      if (acc.label) lblBtn.style.color = 'var(--foreground)';
+      lblBtn.addEventListener('click', () => {
+        vaultState.editingLabelId = acc.id;
+        notifyAccountViewsUpdated();
+      });
+      titleLine.appendChild(lblBtn);
+    }
+
+    const emailLine = document.createElement('div');
+    emailLine.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;';
+    const emailSpan = document.createElement('span');
+    emailSpan.setAttribute('data-agyplus-part', 'account-email');
+    emailSpan.style.cssText =
+      'font-size:11px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    emailSpan.textContent = acc.email || '';
+    emailLine.appendChild(emailSpan);
+
+    if (rowIsTos) {
+      const warnSpan = document.createElement('span');
+      warnSpan.style.cssText = 'font-size:11px;color:#fc413d;font-weight:500;';
+      const reasonMsg = acc.statusMessage || acc.quota?.statusMessage || '';
+      warnSpan.textContent = reasonMsg
+        ? `⚠ ${reasonMsg}`
+        : aT('⚠ 账号已被上游风控受限', '⚠ Account restricted by upstream');
+      emailLine.appendChild(warnSpan);
+      if (rowAppealUrl) {
+        const appealBtn = document.createElement('button');
+        appealBtn.type = 'button';
+        appealBtn.setAttribute('data-agyplus-role', 'account-appeal-btn');
+        appealBtn.style.cssText =
+          'height:18px;padding:0 7px;border-radius:4px;border:1px solid rgba(252,65,61,0.42);background:rgba(252,65,61,0.14);color:#fc413d;font-size:10px;font-weight:600;cursor:pointer;';
+        appealBtn.textContent = aT('申诉', 'Appeal');
+        appealBtn.addEventListener('click', () => openExternalUrlViaBridge(rowAppealUrl));
+        emailLine.appendChild(appealBtn);
+      }
+    } else if (acc.quota && (acc.quota.status === 'validation_blocked' || acc.quota.status === 'forbidden')) {
+      const warnSpan = document.createElement('span');
+      warnSpan.style.cssText = 'font-size:11px;color:#fc413d;font-weight:500;';
+      warnSpan.textContent =
+        acc.quota.status === 'validation_blocked'
+          ? aT('⚠ 403 需验证账号', '⚠ 403 Validation Required')
+          : `⚠ ${acc.quota.statusMessage || 'HTTP 403'}`;
+      emailLine.appendChild(warnSpan);
+      if (acc.quota.appealUrl) {
+        const appealBtn = document.createElement('button');
+        appealBtn.type = 'button';
+        appealBtn.style.cssText =
+          'height:18px;padding:0 6px;border-radius:4px;border:1px solid rgba(252,65,61,0.4);background:rgba(252,65,61,0.14);color:#fc413d;font-size:10px;cursor:pointer;';
+        appealBtn.textContent = aT('前往解除限制', 'Verify');
+        appealBtn.addEventListener('click', () => openExternalUrlViaBridge(acc.quota.appealUrl));
+        emailLine.appendChild(appealBtn);
+      }
+    } else if (acc.quota && acc.quota.status === 'expired') {
+      const expSpan = document.createElement('span');
+      expSpan.style.cssText = 'font-size:11px;color:#fc413d;font-weight:500;';
+      expSpan.textContent = aT('⚠ 授权已过期，请重新登录授权', '⚠ Token expired; re-auth needed');
+      emailLine.appendChild(expSpan);
+    }
+
+    metaCol.appendChild(titleLine);
+    metaCol.appendChild(emailLine);
+    idLeft.appendChild(avBox);
+    idLeft.appendChild(metaCol);
+
+    // Right action controls
+    const actionsRight = document.createElement('div');
+    actionsRight.style.cssText = 'display:flex;align-items:center;gap:5px;flex-shrink:0;';
+
+    const swBtn = document.createElement('button');
+    swBtn.type = 'button';
+    const isSwitchingThis = vaultState.switchingId === acc.id;
+    swBtn.disabled = isScopeAlreadyActive || Boolean(vaultState.switchingId);
+    swBtn.style.cssText = `height:26px;padding:0 10px;border-radius:7px;font-size:11px;font-weight:600;cursor:${
+      swBtn.disabled ? 'default' : 'pointer'
+    };border:1px solid ${
+      isScopeAlreadyActive ? 'rgba(0,185,92,0.32)' : 'var(--border)'
+    };background:${
+      isScopeAlreadyActive ? 'rgba(0,185,92,0.12)' : 'var(--secondary)'
+    };color:${isScopeAlreadyActive ? '#34d399' : 'var(--foreground)'};`;
+    swBtn.textContent = isSwitchingThis
+      ? aT('切换中…', 'Switching…')
+      : isScopeAlreadyActive
+      ? aT('使用中', 'Active')
+      : aT('切换', 'Switch');
+    swBtn.addEventListener('click', () => {
+      if (!isScopeAlreadyActive) {
+        ctx.triggerSeamlessAccountSwitch(acc.id, scope);
+      }
+    });
+    actionsRight.appendChild(swBtn);
+
+    const mkIconBtn = (svgHtml, tip, onClick, activeTint = '') => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.title = tip;
+      b.style.cssText = `width:26px;height:26px;border-radius:7px;border:1px solid var(--border);background:transparent;color:${
+        activeTint || 'var(--muted-foreground)'
+      };display:inline-flex;align-items:center;justify-content:center;cursor:pointer;`;
+      b.innerHTML = svgHtml;
+      b.addEventListener('mouseenter', () => {
+        b.style.background = 'var(--secondary)';
+        if (!activeTint) b.style.color = 'var(--foreground)';
+      });
+      b.addEventListener('mouseleave', () => {
+        b.style.background = 'transparent';
+        if (!activeTint) b.style.color = 'var(--muted-foreground)';
+      });
+      b.addEventListener('click', onClick);
+      return b;
+    };
+
+    const isRefreshingThis = vaultState.refreshingId === acc.id;
+    actionsRight.appendChild(
+      mkIconBtn(
+        `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>`,
+        isRefreshingThis ? aT('刷新中…', 'Refreshing…') : aT('刷新此账号配额', 'Refresh quota'),
+        () => ctx.refreshAllVaultQuotas(acc.id),
+        isRefreshingThis ? '#60a5fa' : ''
+      )
+    );
+
+    actionsRight.appendChild(
+      mkIconBtn(
+        acc.disabled
+          ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>`
+          : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>`,
+        acc.disabled
+          ? aT('恢复参与推荐与刷新', 'Resume recommendation')
+          : aT('暂停参与推荐与刷新', 'Pause recommendation'),
+        async () => {
+          try {
+            const res = await callAccountApi('/api/accounts/update', 'POST', {
+              accountId: acc.id,
+              patch: { disabled: !acc.disabled }
+            });
+            applyVaultPayload(res);
+            notifyAccountViewsUpdated();
+          } catch (err) {
+            setBanner('err', err.message || String(err));
+          }
+        },
+        acc.disabled ? '#fbbc04' : ''
+      )
+    );
+
+    const isArmedDel =
+      vaultState.confirmDeleteId === acc.id && Date.now() < vaultState.confirmDeleteUntil;
+    if (isArmedDel) {
+      const cfmBtn = document.createElement('button');
+      cfmBtn.type = 'button';
+      cfmBtn.style.cssText =
+        'height:26px;padding:0 8px;border-radius:7px;border:1px solid rgba(252,65,61,0.5);background:rgba(252,65,61,0.16);color:#fc413d;font-size:11px;font-weight:600;cursor:pointer;';
+      cfmBtn.textContent = aT('确认移除?', 'Confirm?');
+      cfmBtn.addEventListener('click', async () => {
+        vaultState.confirmDeleteId = '';
+        vaultState.confirmDeleteUntil = 0;
+        try {
+          const res = await callAccountApi('/api/accounts/delete', 'POST', { accountId: acc.id });
+          applyVaultPayload(res);
+          setBanner('ok', aT(`已从保险库移除 ${acc.email}`, `Removed ${acc.email} from vault`));
+        } catch (err) {
+          setBanner('err', err.message || String(err));
+        }
+      });
+      actionsRight.appendChild(cfmBtn);
+    } else {
+      actionsRight.appendChild(
+        mkIconBtn(
+          `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`,
+          aT('从列表移除（不退出当前登录）', 'Remove from vault'),
+          () => {
+            vaultState.confirmDeleteId = acc.id;
+            vaultState.confirmDeleteUntil = Date.now() + 3500;
+            notifyAccountViewsUpdated();
+          }
+        )
+      );
+    }
+
+    topRow.appendChild(idLeft);
+    topRow.appendChild(actionsRight);
+    accCard.appendChild(topRow);
+
+    // Dual-pool 5h + Weekly Quota Grid
+    const q = isDesktopCur
+      ? convertLiveGroupsToQuotaShape(
+          typeof ctx.getCachedQuotaData === 'function' ? ctx.getCachedQuotaData() : null,
+          acc.quota,
+          acc.email
+        )
+      : acc.quota;
+    const gridWrap = document.createElement('div');
+    gridWrap.style.cssText =
+      'display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;';
+    gridWrap.innerHTML =
+      renderPoolMetricCardHtml(
+        'Gemini',
+        q ? q.gemini5hPct : null,
+        q ? q.gemini5hResetMs : 0,
+        q ? q.geminiWeekPct : null,
+        q ? q.geminiWeekResetMs : 0,
+        q ? q.geminiEffectivePct : null
+      ) +
+      renderPoolMetricCardHtml(
+        'Claude / GPT',
+        q ? q.claude5hPct : null,
+        q ? q.claude5hResetMs : 0,
+        q ? q.claudeWeekPct : null,
+        q ? q.claudeWeekResetMs : 0,
+        q ? q.claudeEffectivePct : null
+      );
+    accCard.appendChild(gridWrap);
+    cardsStack.appendChild(accCard);
+  }
+
+  listSec.appendChild(cardsStack);
+  root.appendChild(listSec);
+  container.appendChild(root);
+
+  if (!vaultState.loaded && !vaultState.loading) {
+    ctx.fetchVaultAccounts(true);
+  }
+};
+
+if (ctx.hostMode !== 'web') {
+  ctx.syncSharedBrowserPartition();
+  let hookRetryCount = 0;
+  const hookRetryTimer = !window.__AGYPLUS_BROWSER_PARTITION_HOOKED__
+    ? setInterval(() => {
+        hookRetryCount += 1;
+        if (ctx.ensureSharedBrowserPartitionHook() || hookRetryCount >= 25) {
+          clearInterval(hookRetryTimer);
+          ctx.syncSharedBrowserPartition();
+        }
+      }, 150)
+    : null;
+  window.__AGYPLUS_OPT_CLEANUPS__ = window.__AGYPLUS_OPT_CLEANUPS__ || [];
+  if (hookRetryTimer) {
+    window.__AGYPLUS_OPT_CLEANUPS__.push(() => clearInterval(hookRetryTimer));
+  }
+}
+
+if (ctx.hostMode !== 'web' && ctx.state && ctx.state.bridgePort) {
+  if (vaultState.pendingSwitch && vaultState.pendingSwitch.accountId) {
+    startPendingSwitchWatcher();
+  }
+  if (vaultState.loaded) {
+    notifyAccountViewsUpdated();
+  }
+  const warmTimer = setTimeout(() => {
+    if (!ctx.state.nativePreviewMode && !vaultState.loaded && typeof ctx.fetchVaultAccounts === 'function') {
+      ctx.fetchVaultAccounts(false);
+    }
+  }, 1500);
+  window.__AGYPLUS_OPT_CLEANUPS__ = window.__AGYPLUS_OPT_CLEANUPS__ || [];
+  window.__AGYPLUS_OPT_CLEANUPS__.push(() => {
+    clearTimeout(warmTimer);
+    stopPendingSwitchWatcher();
+    closeSwitchGuardModal();
+    clearAccountSwitchToast();
+  });
+}
