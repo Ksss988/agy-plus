@@ -56,19 +56,50 @@ function packClientFrame(text) {
   return Buffer.concat([header, maskKey, maskedPayload]);
 }
 
+function packControlFrame(opcode, payloadBuf = Buffer.alloc(0)) {
+  const src = Buffer.isBuffer(payloadBuf) ? payloadBuf : Buffer.from(String(payloadBuf || ''), 'utf8');
+  const payload = src.length > 125 ? src.subarray(0, 125) : src;
+  const maskKey = crypto.randomBytes(4);
+  const header = Buffer.alloc(2);
+  header[0] = 0x80 | (opcode & 0x0f);
+  header[1] = 0x80 | payload.length;
+  const masked = Buffer.alloc(payload.length);
+  for (let i = 0; i < payload.length; i++) {
+    masked[i] = payload[i] ^ maskKey[i & 3];
+  }
+  return Buffer.concat([header, maskKey, masked]);
+}
+
 function executeCdpBatch(wsEndpoint, commandList, timeoutMs = 4000) {
   return new Promise((resolve, reject) => {
     const targetUrl = new URL(wsEndpoint);
     const secKey = crypto.randomBytes(16).toString('base64');
     const sock = net.connect(Number(targetUrl.port), targetUrl.hostname || '127.0.0.1');
 
-    const timeoutHandle = setTimeout(() => {
+    let settled = false;
+    const finishOk = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutHandle);
       sock.destroy();
-      reject(new Error('CDP session timeout'));
+      resolve(value);
+    };
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutHandle);
+      sock.destroy();
+      reject(err);
+    };
+
+    const timeoutHandle = setTimeout(() => {
+      finishErr(new Error('CDP session timeout'));
     }, timeoutMs);
 
     let upgraded = false;
     let rxBuffer = Buffer.alloc(0);
+    let fragParts = [];
+    let fragOpcode = 0;
     const awaitingIds = new Set(commandList.map((_, idx) => idx + 1));
     const responseMap = {};
 
@@ -87,6 +118,7 @@ function executeCdpBatch(wsEndpoint, commandList, timeoutMs = 4000) {
     });
 
     sock.on('data', (chunk) => {
+      if (settled) return;
       rxBuffer = Buffer.concat([rxBuffer, chunk]);
 
       if (!upgraded) {
@@ -94,9 +126,7 @@ function executeCdpBatch(wsEndpoint, commandList, timeoutMs = 4000) {
         if (boundary === -1) return;
         const statusHeader = rxBuffer.slice(0, boundary).toString('utf8');
         if (!statusHeader.startsWith('HTTP/1.1 101')) {
-          clearTimeout(timeoutHandle);
-          sock.destroy();
-          return reject(new Error(`CDP handshake rejected: ${statusHeader.split('\r\n')[0]}`));
+          return finishErr(new Error(`CDP handshake rejected: ${statusHeader.split('\r\n')[0]}`));
         }
         upgraded = true;
         rxBuffer = rxBuffer.slice(boundary + 4);
@@ -112,7 +142,12 @@ function executeCdpBatch(wsEndpoint, commandList, timeoutMs = 4000) {
       }
 
       while (rxBuffer.length >= 2) {
-        let length = rxBuffer[1] & 0x7f;
+        const firstByte = rxBuffer[0];
+        const secondByte = rxBuffer[1];
+        const fin = (firstByte & 0x80) !== 0;
+        const opcode = firstByte & 0x0f;
+        const masked = (secondByte & 0x80) !== 0;
+        let length = secondByte & 0x7f;
         let cursor = 2;
         if (length === 126) {
           if (rxBuffer.length < 4) return;
@@ -123,21 +158,54 @@ function executeCdpBatch(wsEndpoint, commandList, timeoutMs = 4000) {
           length = Number(rxBuffer.readBigUInt64BE(2));
           cursor = 10;
         }
-        if (rxBuffer.length < cursor + length) return;
+        const maskLen = masked ? 4 : 0;
+        if (rxBuffer.length < cursor + maskLen + length) return;
 
-        const messageStr = rxBuffer.slice(cursor, cursor + length).toString('utf8');
-        rxBuffer = rxBuffer.slice(cursor + length);
+        let payloadBuf = Buffer.from(rxBuffer.subarray(cursor + maskLen, cursor + maskLen + length));
+        if (masked) {
+          const maskKey = rxBuffer.subarray(cursor, cursor + 4);
+          for (let i = 0; i < payloadBuf.length; i++) {
+            payloadBuf[i] ^= maskKey[i & 3];
+          }
+        }
+        rxBuffer = rxBuffer.subarray(cursor + maskLen + length);
 
+        if (opcode === 0x08) {
+          return finishErr(new Error('CDP socket closed by peer'));
+        }
+        if (opcode === 0x09) {
+          if (!sock.destroyed) sock.write(packControlFrame(0x0a, payloadBuf));
+          continue;
+        }
+        if (opcode === 0x0a) {
+          continue;
+        }
+        if (opcode === 0x01 || opcode === 0x02) {
+          fragOpcode = opcode;
+          fragParts = [payloadBuf];
+          if (!fin) continue;
+        } else if (opcode === 0x00) {
+          if (fragParts.length === 0) continue;
+          fragParts.push(payloadBuf);
+          if (!fin) continue;
+        } else {
+          continue;
+        }
+
+        const fullBuf = fragParts.length === 1 ? fragParts[0] : Buffer.concat(fragParts);
+        const isText = fragOpcode === 0x01 || fragOpcode === 0x02;
+        fragParts = [];
+        fragOpcode = 0;
+        if (!isText) continue;
+
+        const messageStr = fullBuf.toString('utf8');
         try {
           const parsed = JSON.parse(messageStr);
           if (parsed.id && awaitingIds.has(parsed.id)) {
             awaitingIds.delete(parsed.id);
             responseMap[parsed.id] = parsed;
             if (awaitingIds.size === 0) {
-              clearTimeout(timeoutHandle);
-              sock.destroy();
-              resolve(responseMap);
-              return;
+              return finishOk(responseMap);
             }
           }
         } catch {
@@ -146,9 +214,12 @@ function executeCdpBatch(wsEndpoint, commandList, timeoutMs = 4000) {
       }
     });
 
+    sock.on('close', () => {
+      finishErr(new Error('CDP socket closed before all responses arrived'));
+    });
+
     sock.on('error', (err) => {
-      clearTimeout(timeoutHandle);
-      reject(err);
+      finishErr(err);
     });
   });
 }
@@ -449,9 +520,200 @@ async function listInspectablePages(cdpPort, options = {}) {
   return res.pages;
 }
 
+function openPersistentCdpSession(
+  wsEndpoint,
+  { onEvent = null, onClose = null, connectTimeoutMs = 4000 } = {}
+) {
+  return new Promise((resolve, reject) => {
+    const targetUrl = new URL(wsEndpoint);
+    const secKey = crypto.randomBytes(16).toString('base64');
+    const sock = net.connect(Number(targetUrl.port), targetUrl.hostname || '127.0.0.1');
+    if (typeof sock.unref === 'function') sock.unref();
+
+    let upgraded = false;
+    let closed = false;
+    let settled = false;
+    let nextCmdId = 1;
+    let rxBuffer = Buffer.alloc(0);
+    let fragParts = [];
+    const pendingMap = new Map();
+
+    const cleanup = (errMsg = 'CDP session closed') => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(connectTimer);
+      for (const entry of pendingMap.values()) {
+        clearTimeout(entry.timer);
+        entry.reject(new Error(errMsg));
+      }
+      pendingMap.clear();
+      try {
+        sock.destroy();
+      } catch {}
+      if (upgraded && typeof onClose === 'function') {
+        try {
+          onClose(errMsg);
+        } catch {}
+      }
+    };
+
+    const failOpen = (err) => {
+      if (!settled) {
+        settled = true;
+        cleanup(err.message);
+        reject(err);
+      } else {
+        cleanup(err.message);
+      }
+    };
+
+    const connectTimer = setTimeout(
+      () => failOpen(new Error('CDP persistent connect timeout')),
+      Math.max(500, Number(connectTimeoutMs) || 4000)
+    );
+    if (typeof connectTimer.unref === 'function') connectTimer.unref();
+
+    sock.on('connect', () => {
+      const handshake = [
+        `GET ${targetUrl.pathname}${targetUrl.search || ''} HTTP/1.1`,
+        `Host: ${targetUrl.host}`,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Key: ${secKey}`,
+        'Sec-WebSocket-Version: 13',
+        '',
+        ''
+      ].join('\r\n');
+      sock.write(handshake);
+    });
+
+    const drainFrames = () => {
+      while (!closed && rxBuffer.length >= 2) {
+        const b0 = rxBuffer[0];
+        const b1 = rxBuffer[1];
+        const fin = (b0 & 0x80) !== 0;
+        const opcode = b0 & 0x0f;
+        const masked = (b1 & 0x80) !== 0;
+        let len = b1 & 0x7f;
+        let cursor = 2;
+        if (len === 126) {
+          if (rxBuffer.length < 4) return;
+          len = rxBuffer.readUInt16BE(2);
+          cursor = 4;
+        } else if (len === 127) {
+          if (rxBuffer.length < 10) return;
+          len = Number(rxBuffer.readBigUInt64BE(2));
+          cursor = 10;
+        }
+        const maskOffset = cursor;
+        if (masked) cursor += 4;
+        if (rxBuffer.length < cursor + len) return;
+
+        let payload = rxBuffer.subarray(cursor, cursor + len);
+        if (masked) {
+          const mk = rxBuffer.subarray(maskOffset, maskOffset + 4);
+          const unmasked = Buffer.allocUnsafe(len);
+          for (let i = 0; i < len; i++) unmasked[i] = payload[i] ^ mk[i & 3];
+          payload = unmasked;
+        }
+        rxBuffer = rxBuffer.subarray(cursor + len);
+
+        if (opcode === 0x09) {
+          try {
+            sock.write(packControlFrame(0x0a, payload));
+          } catch {}
+          continue;
+        }
+        if (opcode === 0x08) {
+          cleanup('CDP peer sent close frame');
+          return;
+        }
+        if (opcode === 0x0a) continue;
+
+        if (opcode === 0x01 || opcode === 0x02 || opcode === 0x00) {
+          fragParts.push(Buffer.from(payload));
+          if (!fin) continue;
+          const msgStr = Buffer.concat(fragParts).toString('utf8');
+          fragParts = [];
+          try {
+            const parsed = JSON.parse(msgStr);
+            if (parsed.id && pendingMap.has(parsed.id)) {
+              const entry = pendingMap.get(parsed.id);
+              pendingMap.delete(parsed.id);
+              clearTimeout(entry.timer);
+              if (parsed.error) {
+                entry.reject(new Error(parsed.error.message || JSON.stringify(parsed.error)));
+              } else {
+                entry.resolve(parsed.result || {});
+              }
+            } else if (parsed.method && typeof onEvent === 'function') {
+              onEvent(parsed);
+            }
+          } catch {}
+        }
+      }
+    };
+
+    const api = {
+      send(method, params = {}, timeoutMs = 8000) {
+        if (closed || !upgraded) {
+          return Promise.reject(new Error('CDP persistent session not connected'));
+        }
+        const id = nextCmdId++;
+        return new Promise((res, rej) => {
+          const timer = setTimeout(() => {
+            pendingMap.delete(id);
+            rej(new Error(`CDP command timeout: ${method}`));
+          }, Math.max(500, Number(timeoutMs) || 8000));
+          if (typeof timer.unref === 'function') timer.unref();
+          pendingMap.set(id, { resolve: res, reject: rej, timer });
+          try {
+            sock.write(packClientFrame(JSON.stringify({ id, method, params })));
+          } catch (err) {
+            clearTimeout(timer);
+            pendingMap.delete(id);
+            rej(err);
+          }
+        });
+      },
+      close() {
+        cleanup('Closed locally');
+      },
+      isClosed() {
+        return closed;
+      }
+    };
+
+    sock.on('data', (chunk) => {
+      rxBuffer = Buffer.concat([rxBuffer, chunk]);
+      if (!upgraded) {
+        const boundary = rxBuffer.indexOf('\r\n\r\n');
+        if (boundary === -1) return;
+        const hdr = rxBuffer.subarray(0, boundary).toString('utf8');
+        if (!hdr.startsWith('HTTP/1.1 101')) {
+          failOpen(new Error(`CDP handshake rejected: ${hdr.split('\r\n')[0]}`));
+          return;
+        }
+        upgraded = true;
+        clearTimeout(connectTimer);
+        rxBuffer = rxBuffer.subarray(boundary + 4);
+        if (!settled) {
+          settled = true;
+          resolve(api);
+        }
+      }
+      drainFrames();
+    });
+
+    sock.on('error', (err) => failOpen(err));
+    sock.on('close', () => failOpen(new Error('CDP socket closed')));
+  });
+}
+
 module.exports = {
   fetchJson,
   executeCdpBatch,
+  openPersistentCdpSession,
   getDevToolsActivePortFiles,
   readDevToolsActivePort,
   filterInspectablePages,

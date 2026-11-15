@@ -23,8 +23,8 @@
 ## 二、桌面启动器与命令行工具 (`agy-plus`)
 
 ### 1. Windows 安装包、便携包启动器与系统诊断
-- **GitHub Releases 公开产物**：每次发布仅提供 4 个公开产物及校验清单 `SHA256SUMS.txt`——`AGYPlus-Setup-v0.1.0.exe`、`agy-plus-v0.1.0-portable.zip`、`agy-plus-extension-v0.1.0.zip`、`agy-plus.user.js`（`AGYPlus.exe` 已内置在安装向导与便携包中，无需单独下载）。
-- **Windows 一键安装向导 (`AGYPlus-Setup-v0.1.0.exe`)**：基于标准 Inno Setup 6 构建并内置官方 `Node.js` 22 LTS 运行时（开箱免配 Node），双击即可完成用户级免提权安装（默认 `%LOCALAPPDATA%\Programs\AGYPlus`），支持创建桌面/开始菜单快捷方式、开机静默随行、覆盖升级保留 `config/` 以及在 Windows「设置 -> 应用」中标准卸载。因未购买商业代码签名证书，首次运行如遇 Windows SmartScreen 拦截提示，点击 **「更多信息 -> 仍要运行」** 即可（建议提前对照 `SHA256SUMS.txt` 校验哈希）。
+- **GitHub Releases 公开产物**：每次发布仅提供 4 个公开产物及校验清单 `SHA256SUMS.txt`——`AGYPlus-Setup-v0.1.1.exe`、`agy-plus-v0.1.1-portable.zip`、`agy-plus-extension-v0.1.1.zip`、`agy-plus.user.js`（`AGYPlus.exe` 已内置在安装向导与便携包中，无需单独下载）。
+- **Windows 一键安装向导 (`AGYPlus-Setup-v0.1.1.exe`)**：基于标准 Inno Setup 6 构建并内置官方 `Node.js` 22 LTS 运行时（开箱免配 Node），双击即可完成用户级免提权安装（默认 `%LOCALAPPDATA%\Programs\AGYPlus`），支持创建桌面/开始菜单快捷方式、开机静默随行、覆盖升级保留 `config/` 以及在 Windows「设置 -> 应用」中标准卸载。因未购买商业代码签名证书，首次运行如遇 Windows SmartScreen 拦截提示，点击 **「更多信息 -> 仍要运行」** 即可（建议提前对照 `SHA256SUMS.txt` 校验哈希）。
 - **Windows 零黑框启动器 (`AGYPlus.exe`)**：双击静默启动伴随服务并将已运行的 Antigravity 窗口拉至前台（需本机 `Node.js >= 18`，推荐 **Node 22 LTS**；开机自启优先使用 `AGYPlus.exe` 以免疫 Node 版本管理器升级路径变更）。启动时会自动检索 Windows 注册表及 `D:\` / `E:\` / `F:\` 非 C 盘安装路径；若仍未找到，将弹窗引导手动选择 `Antigravity.exe` 并持久化路径（CLI 等效参数：`--exe=<path>`）。传入 `AGYPlus.exe --doctor` 或 `AGYPlus.exe --status` 可查看原生诊断弹窗。
 - **macOS 启动器 (`start-agy-plus.command`)**：双击自动检索 Homebrew（含 `/opt/homebrew/bin`）/ nvm / fnm（含 `Library/Application Support/fnm` 与 `.local/share/fnm`）/ Volta 环境并校验 `Node.js >= 18` 后启动伴随服务；若从浏览器下载便携包后首次解压遇到 Gatekeeper 拦截，可先在解压目录上层执行 `xattr -cr ./agy-plus` 清除隔离属性。
 - **双通道自动更新**：打开 `AGY+ -> 系统与更新 -> 版本与软件更新`（或执行 `agy-plus update [--check]`），支持 **npm 官方源** 与 **GitHub Releases**（`SHA256SUMS.txt` 校验）双通道检查与原地热更新（自动清理已下线旧模块并完整保留 `config/` 本地配置与账号保险库）。
@@ -66,5 +66,5 @@ agy-plus --version / --help            # 查看当前版本号或完整帮助说
 - 点击 **「更换访问密钥」** 可随时使之前扫码登录过的旧设备立即下线。
 
 ### 2. 浏览器访问 `antigravity.google.com` 网页增强
-- **Chrome / Edge 桌面扩展**：从 [GitHub Releases](https://github.com/Ksss988/agy-plus/releases/latest) 下载 `agy-plus-extension-v0.1.0.zip`（或在面板内直接点击「下载 `.zip` 包」/「打开扩展目录」），解压后在浏览器打开 `chrome://extensions`，开启右上角「开发者模式」，点击「加载已解压的扩展程序」选择解压目录即可。
+- **Chrome / Edge 桌面扩展**：从 [GitHub Releases](https://github.com/Ksss988/agy-plus/releases/latest) 下载 `agy-plus-extension-v0.1.1.zip`（或在面板内直接点击「下载 `.zip` 包」/「打开扩展目录」），解压后在浏览器打开 `chrome://extensions`，开启右上角「开发者模式」，点击「加载已解压的扩展程序」选择解压目录即可。
 - **油猴脚本（电脑 / 手机浏览器通用）**：支持 Tampermonkey、Violentmonkey、Safari `Stay` / `Userscripts` 等脚本管理器。可在面板点击「打开安装向导」或「扫码安装」按页面引导一键导入 `agy-plus.user.js`。

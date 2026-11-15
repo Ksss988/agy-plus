@@ -161,9 +161,7 @@ function extractUserStatusCredits(userStatusResp = null) {
     try {
       const svc = typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : null;
       const st = svc?.store?.getState?.();
-      us =
-        (st && st.userStatus && (st.userStatus.userStatus || st.userStatus)) ||
-        (st && typeof window.mu === 'function' ? window.mu(st) : null);
+      us = (st && st.userStatus && (st.userStatus.userStatus || st.userStatus)) || null;
     } catch {}
   }
   if (!us || typeof us !== 'object') return null;
@@ -310,6 +308,7 @@ function normalizeQuotaGroups(summaryResp, userStatusResp) {
       if (/argon/i.test(nameRaw)) continue;
       const isGemini = /gemini/i.test(nameRaw);
       const id = isGemini ? 'gemini' : 'third-party';
+      const nowMs = Date.now();
       const buckets = (g.buckets || []).map((b) => {
         const frac =
           b.remaining?.case === 'remainingFraction'
@@ -317,14 +316,21 @@ function normalizeQuotaGroups(summaryResp, userStatusResp) {
             : typeof b.remainingFraction === 'number'
             ? b.remainingFraction
             : 0;
-        const pct = Math.max(0, Math.min(100, Math.round(frac * 1000) / 10));
+        let pct = Math.max(0, Math.min(100, Math.round(frac * 10000) / 100));
+        const rawResetMs = parseTimestampMs(b.resetTime);
+        const hasActiveReset = Boolean((b.description && String(b.description).trim()) || pct < 100);
+        let resetMs = hasActiveReset ? rawResetMs : 0;
+        if (resetMs > 0 && resetMs <= nowMs) {
+          pct = 100;
+          resetMs = 0;
+        }
         const win = String(b.window || '');
         return {
           bucketId: b.bucketId || win,
           window: win,
           isFiveHour: win === '5h' || /5h|five/i.test(b.bucketId || b.displayName || ''),
           pct,
-          resetMs: parseTimestampMs(b.resetTime)
+          resetMs
         };
       });
 
@@ -353,10 +359,18 @@ function normalizeQuotaGroups(summaryResp, userStatusResp) {
     ['third-party', claudeCfg, 'Claude / GPT 模型池', 'Claude & GPT Pool']
   ]) {
     if (!cfg || !cfg.quotaInfo) continue;
-    const pct = Math.max(
+    const nowMs = Date.now();
+    let pct = Math.max(
       0,
-      Math.min(100, Math.round((Number(cfg.quotaInfo.remainingFraction) || 0) * 1000) / 10)
+      Math.min(100, Math.round((Number(cfg.quotaInfo.remainingFraction) || 0) * 10000) / 100)
     );
+    const rawResetMs = parseTimestampMs(cfg.quotaInfo.resetTime);
+    const isWeeklyFallback = rawResetMs > nowMs + (5 * 3600 + 600) * 1000;
+    let resetMs = pct < 100 ? rawResetMs : 0;
+    if (resetMs > 0 && resetMs <= nowMs) {
+      pct = 100;
+      resetMs = 0;
+    }
     groups.push({
       id,
       zhTitle,
@@ -364,11 +378,11 @@ function normalizeQuotaGroups(summaryResp, userStatusResp) {
       bindingPct: pct,
       buckets: [
         {
-          bucketId: `${id}-5h`,
-          window: '5h',
-          isFiveHour: true,
+          bucketId: `${id}-${isWeeklyFallback ? 'weekly' : '5h'}`,
+          window: isWeeklyFallback ? 'weekly' : '5h',
+          isFiveHour: !isWeeklyFallback,
           pct,
-          resetMs: parseTimestampMs(cfg.quotaInfo.resetTime)
+          resetMs
         }
       ]
     });
@@ -429,8 +443,7 @@ function resolveCurrentHostEmail(userStatusResp = null) {
     const st = svc?.store?.getState?.();
     const u =
       (st && st.userStatus && (st.userStatus.email ? st.userStatus : st.userStatus.userStatus)) ||
-      (st && typeof window.Yq === 'function' ? window.Yq(st) : null) ||
-      (st && typeof window.mu === 'function' ? window.mu(st) : null);
+      null;
     if (u?.email) return String(u.email).trim().toLowerCase();
   } catch {}
   return '';
@@ -441,8 +454,12 @@ function isOfficialQuotaRefresherFn(fn) {
   try {
     const src = Function.prototype.toString.call(fn);
     return (
+      src.length < 950 &&
       src.includes('retrieveUserQuotaSummary') &&
-      (src.includes('5E3') || src.includes('5e3') || src.includes('forceRefresh'))
+      (src.includes('5E3') || src.includes('5e3') || src.includes('forceRefresh')) &&
+      !src.includes('useState') &&
+      !src.includes('useEffect') &&
+      !src.includes('jsx')
     );
   } catch {
     return false;
@@ -451,7 +468,7 @@ function isOfficialQuotaRefresherFn(fn) {
 
 function findOfficialQuotaRefresher() {
   if (typeof cachedOfficialQuotaRefresher === 'function') return cachedOfficialQuotaRefresher;
-  for (const hintKey of ['E6b', 'x5b']) {
+  for (const hintKey of ['i$b', 'E6b', 'x5b']) {
     try {
       const hinted = window[hintKey];
       if (isOfficialQuotaRefresherFn(hinted)) {
@@ -483,19 +500,28 @@ function findOfficialQuotaRefresher() {
 ctx.refreshOfficialModelSelectorQuota = async function refreshOfficialModelSelectorQuota(force = true) {
   const refresher = findOfficialQuotaRefresher();
   try {
-    for (const cacheKey of ['VY', 'WY', 'QZ', 'RZ']) {
-      if (cacheKey in window && !(window[cacheKey] instanceof Set)) {
+    // Only clear legacy plain-object quota caches; never touch live function exports (e.g. VY/WY Redux selectors in 2.32.1)
+    for (const cacheKey of ['QZ', 'RZ']) {
+      if (
+        cacheKey in window &&
+        typeof window[cacheKey] === 'object' &&
+        window[cacheKey] !== null &&
+        !(window[cacheKey] instanceof Set) &&
+        !(window[cacheKey] instanceof Map)
+      ) {
         window[cacheKey] = undefined;
       }
     }
-    for (const tsKey of ['u5b', 'B6b']) {
+    for (const tsKey of ['u5b', 'B6b', 'c6b']) {
       if (tsKey in window && typeof window[tsKey] === 'number') {
         window[tsKey] = 0;
       }
     }
     if (typeof refresher === 'function') {
       const src = Function.prototype.toString.call(refresher);
-      const tsMatch = src.match(/Date\.now\(\)\s*-\s*([A-Za-z_$][A-Za-z0-9_$]{0,5})\s*>\s*5[eE]3/);
+      const tsMatch = src.match(
+        /Date\.now\(\)\s*-\s*(?:[A-Za-z_$][\w$]*\.)?([A-Za-z_$][A-Za-z0-9_$]{0,5})\s*(?:>|<=|<|>=)\s*5[eE]3/
+      );
       if (tsMatch && tsMatch[1] in window && typeof window[tsMatch[1]] === 'number') {
         window[tsMatch[1]] = 0;
       }
@@ -628,6 +654,11 @@ ctx.fetchQuotaData = async function fetchQuotaData(force = false, expectedEmail 
         };
         quotaCacheAt = Date.now();
         quotaProbeFailed = false;
+        if (resolvedEmail && typeof ctx.syncLiveQuotaToVault === 'function') {
+          try {
+            ctx.syncLiveQuotaToVault(quotaCache);
+          } catch {}
+        }
       } else if (!quotaCache) {
         quotaProbeFailed = true;
       }
@@ -774,9 +805,13 @@ function buildQuotaRowsHtml(groups, highlightGroupId) {
       const sortedBuckets = [...(g.buckets || [])].sort((a, b) =>
         a.isFiveHour === b.isFiveHour ? 0 : a.isFiveHour ? 1 : -1
       );
+      const weeklyBucket = sortedBuckets.find((b) => !b.isFiveHour) || null;
       const bucketHtml = sortedBuckets
         .map((b) => {
           const isBinding = sortedBuckets.length > 1 && b === bindingBucket;
+          const blockedByWeek = Boolean(
+            b.isFiveHour && weeklyBucket && weeklyBucket.pct <= 0 && b.pct > 0
+          );
           const label = b.isFiveHour ? qT('5小时限额', '5h Window') : qT('周度限额', 'Weekly');
           const color = getQuotaStatusColor(b.pct);
           const resetStr = formatResetCountdown(b.resetMs);
@@ -784,7 +819,11 @@ function buildQuotaRowsHtml(groups, highlightGroupId) {
           const labelStyle = isBinding
             ? 'color:var(--foreground);font-weight:500;'
             : 'color:var(--muted-foreground);';
-          return `<div style="display:flex;flex-direction:column;gap:4px;"><div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;"><span style="${labelStyle}">${
+          const rowAttr = blockedByWeek
+            ? ` title="${qEsc(qT('受周度限额 0% 限制', 'Blocked by 0% weekly limit'))}"`
+            : '';
+          const rowOpacity = blockedByWeek ? 'opacity:0.52;' : '';
+          return `<div${rowAttr} style="display:flex;flex-direction:column;gap:4px;${rowOpacity}"><div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;"><span style="${labelStyle}">${
             isBinding ? '▸ ' : ''
           }${label}</span><span style="display:inline-flex;align-items:center;gap:6px;"><span style="color:var(--muted-foreground);font-size:10px;">${resetStr}</span><span style="font-variant-numeric:tabular-nums;font-weight:600;color:${color};min-width:32px;text-align:right;">${pctStr}</span></span></div><div style="width:100%;height:5px;border-radius:9999px;background:rgba(148,163,184,0.18);overflow:hidden;"><div style="width:${Math.max(
             2,
@@ -820,6 +859,7 @@ ctx.openQuotaPopover = function openQuotaPopover(anchorEl, activeModelName = '')
   overlay.style.cssText = 'position:fixed;inset:0;z-index:5120;-webkit-app-region:no-drag;';
 
   const card = document.createElement('div');
+  card.setAttribute('data-browser-occluder', 'true');
   card.className = 'bg-background text-foreground rounded-xl border border-border shadow-2xl select-none';
   card.style.cssText =
     'position:fixed;width:292px;padding:12px;display:flex;flex-direction:column;gap:10px;font-size:12px;z-index:5121;box-shadow:0 20px 48px -10px rgba(0,0,0,0.58);';
@@ -951,7 +991,10 @@ ctx.renderMiniQuotaSection = function renderMiniQuotaSection(containerEl) {
       return;
     }
     const gem = data.groups.find((g) => g.id === 'gemini') || null;
-    const cld = data.groups.find((g) => g.id !== 'gemini') || null;
+    const cld =
+      data.groups.find(
+        (g) => g.id === 'third-party' || /claude|gpt/i.test(g.zhTitle || g.enTitle || '')
+      ) || null;
     const renderPool = (title, g) => {
       const bWeek =
         g && Array.isArray(g.buckets) ? g.buckets.find((b) => !b.isFiveHour) || null : null;

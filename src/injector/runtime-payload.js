@@ -49,7 +49,11 @@ function buildRuntimePayload(bootstrap = {}) {
     '  window.__AGYPLUS_CTX__ = ctx;',
     body,
     '  if (typeof ctx.boot === "function") {',
-    '    ctx.boot();',
+    '    try {',
+    '      ctx.boot();',
+    '    } catch (err) {',
+    '      try { console.error("[AGY+] boot error:", err); } catch {}',
+    '    }',
     '  }',
     '})();'
   ].join('\n');

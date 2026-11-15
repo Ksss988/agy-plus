@@ -99,7 +99,14 @@ async function resolveFastNativePlanModel(agentService) {
     return cachedFastPlanModel;
   }
   const resp = await agentService.getUserStatus({});
-  const configs = resp?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+  const rawConfigs = resp?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+  const validConfigs = rawConfigs.filter(
+    (c) =>
+      c &&
+      !c.disabled &&
+      (!c.modelOrAlias?.choice?.case || c.modelOrAlias.choice.case === 'model')
+  );
+  const configs = validConfigs.length > 0 ? validConfigs : rawConfigs;
   const chosen =
     configs.find((c) => /flash/i.test(c.label || '') && /low/i.test(c.label || '')) ||
     configs.find((c) => /flash/i.test(c.label || '')) ||
@@ -525,6 +532,7 @@ function showComposerToast(cardEl, message, isError = true) {
 
   const toast = document.createElement('div');
   toast.setAttribute('data-agyplus-ext', OPTIMIZER_TOAST_ATTR);
+  toast.setAttribute('data-browser-occluder', 'true');
   toast.setAttribute('translate', 'no');
   toast.style.cssText = [
     'position:absolute',

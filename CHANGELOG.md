@@ -4,6 +4,29 @@ All notable changes to `agy-plus` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-11-15
+
+### Added
+- **Antigravity `2.32.1` Compatibility & UI Alignment**:
+  - Added localization entries for `Swarm`, `Orchestrator (Carbon)`, `Orchestrator (Argon)`, and `Auto`, along with safe active-cascade and mark-read resolvers independent of volatile minified globals.
+  - Updated the Built-in Prompt Optimizer to filter out disabled or placeholder model entries.
+  - Preserved side-by-side coexistence and added concise `info` tooltips explaining scope boundaries between native and `AGY+` toggles (`Conversation Width`, `Queued Messages`, `Context and Quota Indicator`, and `Terminal Command Auto Execution`).
+- **Zero-Proxy Persistent CDP Bridge RPC (`v32`) & OAuth Onboarding**:
+  - Introduced persistent CDP RPC (`__agyplusBridgeRpc`) with automatic loopback `X-AGYPlus-Token` stamping and offline vault retry UI so desktop bridge calls bypass local HTTP proxies cleanly.
+  - Added PKCE `S256` OAuth 2.0 loopback login support, manual callback/code fallback, and automatic `v1internal:onboardUser` provisioning for newly signed-in accounts.
+- **Fast Multi-Account Hot-Switching & Quota Polling**:
+  - Added a cached native Windows credential helper (`agyplus-wincred.exe`), an HTTP `CONNECT` Keep-Alive proxy tunnel pool, and 1-RTT concurrent Cloud Code quota polling.
+
+### Fixed
+- **Black-Screen & Rendering Stability Under All Experimental Flags**:
+  - Stopped overwriting live minified Redux selector globals during quota monitoring to prevent React root crashes.
+  - Replaced text-scanning watchdog checks with structural DOM state probing (`evaluateWatchdogPageState`), exponential backoff, and a `__AGYPLUS_BOOT_OK__` readiness gate, while adding RFC 6455 fragmented WebSocket frame reassembly and `Ping`/`Pong` keepalive in `cdp-client`.
+  - Wrapped `wcvBrowser` with a `Proxy` preserving `isThreeLayerStack`, added periodic orphaned browser-hole reconciliation, scoped `data-browser-occluder` strictly to overlays/modals, and enabled automatic recovery for crashed guest `webview` processes.
+- **Proxy Bypass, Account Switching & Quota Rollover Accuracy**:
+  - Fixed Chromium `--proxy-bypass-list` by removing `<-loopback>` and honoring Windows Registry `ProxyEnable` so loopback `127.0.0.1` traffic is never forwarded to local proxies.
+  - Streamlined hot account switching with the `authLogout` fast path, credential snapshot rollback on failure, and atomic backend `requireCleanCli` conflict checks.
+  - Improved 5-hour and weekly quota rollover accuracy, cleared false countdowns on unused `100%` buckets, and resolved active-account state mismatches after sign-out.
+
 ## [0.1.0] - 2026-11-13
 
 ### Added

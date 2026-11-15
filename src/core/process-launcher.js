@@ -258,6 +258,31 @@ function resolveAntigravityBinary(configuredPath) {
   return '';
 }
 
+let cachedWinSystemProxy = { value: '', expiresAt: 0 };
+
+function parseWindowsProxyRegistryOutput(regOutput) {
+  const text = String(regOutput || '');
+  const enableMatch = text.match(/ProxyEnable\s+REG_DWORD\s+(0x[0-9a-f]+|\d+)/i);
+  if (enableMatch && Number(enableMatch[1]) === 0) {
+    return '';
+  }
+  const serverMatch = text.match(/ProxyServer\s+REG_SZ\s+([^\r\n]+)/i);
+  if (!serverMatch || !serverMatch[1]) {
+    return '';
+  }
+  let raw = serverMatch[1].trim();
+  if (!raw) return '';
+  if (raw.includes(';')) {
+    const httpMatch = raw.match(/https?=\s*([^;]+)/i);
+    if (httpMatch) raw = httpMatch[1].trim();
+  }
+  if (!raw) return '';
+  if (!/^https?:\/\//i.test(raw)) {
+    raw = `http://${raw}`;
+  }
+  return raw;
+}
+
 function detectSystemProxyUrl() {
   if (process.env.HTTP_PROXY || process.env.http_proxy) {
     return process.env.HTTP_PROXY || process.env.http_proxy;
@@ -267,23 +292,21 @@ function detectSystemProxyUrl() {
   }
 
   if (process.platform === 'win32') {
+    const now = Date.now();
+    if (now < cachedWinSystemProxy.expiresAt) {
+      return cachedWinSystemProxy.value;
+    }
+    let parsed = '';
     try {
-      const { execSync } = require('child_process');
-      const regCmd = 'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer';
-      const output = execSync(regCmd, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-      const match = output.match(/ProxyServer\s+REG_SZ\s+([^\r\n]+)/i);
-      if (match && match[1]) {
-        let raw = match[1].trim();
-        if (raw.includes(';')) {
-          const httpMatch = raw.match(/https?=\s*([^;]+)/i);
-          if (httpMatch) raw = httpMatch[1].trim();
-        }
-        if (!/^https?:\/\//i.test(raw)) {
-          raw = `http://${raw}`;
-        }
-        return raw;
-      }
+      const output = execFileSync(
+        'reg.exe',
+        ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
+        { encoding: 'utf8', timeout: 1500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+      );
+      parsed = parseWindowsProxyRegistryOutput(output);
     } catch {}
+    cachedWinSystemProxy = { value: parsed, expiresAt: now + 3000 };
+    return parsed;
   }
   return '';
 }
@@ -297,7 +320,7 @@ function resolveActiveProxyUrl(configuredProxyUrl) {
   return detectSystemProxyUrl();
 }
 
-const LOOPBACK_PROXY_BYPASS_LIST = 'localhost,127.0.0.1,::1,<-loopback>';
+const LOOPBACK_PROXY_BYPASS_LIST = 'localhost;127.0.0.1;127.0.0.0/8;[::1];<local>';
 
 function buildLaunchFlags(config) {
   const flags = [`--remote-debugging-port=${config.cdpPort}`];
@@ -1329,6 +1352,7 @@ module.exports = {
   LOOPBACK_PROXY_BYPASS_LIST,
   probeWindowsAntigravityInstallPaths,
   resolveAntigravityBinary,
+  parseWindowsProxyRegistryOutput,
   detectSystemProxyUrl,
   resolveActiveProxyUrl,
   buildLaunchFlags,

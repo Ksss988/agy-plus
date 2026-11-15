@@ -97,7 +97,182 @@ if ($mode -eq 'read') {
 
 const WIN_CRED_ENCODED_COMMAND = Buffer.from(WIN_CRED_CSHARP_SCRIPT, 'utf16le').toString('base64');
 
-function runWinCredHelper(envVars, { ignoreErrors = false } = {}) {
+const WIN_CRED_EXE_SOURCE = `using System;
+using System.Text;
+using System.Runtime.InteropServices;
+
+internal static class AgyPlusWinCredProgram {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  private struct CREDENTIAL {
+    public uint Flags;
+    public uint Type;
+    public string TargetName;
+    public string Comment;
+    public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
+    public uint CredentialBlobSize;
+    public IntPtr CredentialBlob;
+    public uint Persist;
+    public uint AttributeCount;
+    public IntPtr Attributes;
+    public string TargetAlias;
+    public string UserName;
+  }
+
+  [DllImport("Advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  private static extern bool CredReadW(string target, uint type, uint reservedFlag, out IntPtr credPtr);
+
+  [DllImport("Advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  private static extern bool CredWriteW([In] ref CREDENTIAL userCredential, [In] uint flags);
+
+  [DllImport("Advapi32.dll", SetLastError = true)]
+  private static extern void CredFree([In] IntPtr credPtr);
+
+  private static string ReadUtf8(string target) {
+    IntPtr ptr;
+    if (!CredReadW(target, 1, 0, out ptr)) return "";
+    try {
+      CREDENTIAL cred = (CREDENTIAL)Marshal.PtrToStructure(ptr, typeof(CREDENTIAL));
+      if (cred.CredentialBlob == IntPtr.Zero || cred.CredentialBlobSize == 0) return "";
+      byte[] raw = new byte[cred.CredentialBlobSize];
+      Marshal.Copy(cred.CredentialBlob, raw, 0, (int)cred.CredentialBlobSize);
+      return Convert.ToBase64String(raw);
+    } finally {
+      CredFree(ptr);
+    }
+  }
+
+  private static void WriteUtf8(string target, string userName, string base64Payload) {
+    byte[] raw = Convert.FromBase64String(base64Payload ?? "");
+    IntPtr blobPtr = raw.Length > 0 ? Marshal.AllocHGlobal(raw.Length) : IntPtr.Zero;
+    try {
+      if (raw.Length > 0) Marshal.Copy(raw, 0, blobPtr, raw.Length);
+      CREDENTIAL cred = new CREDENTIAL();
+      cred.Flags = 0;
+      cred.Type = 1;
+      cred.TargetName = target;
+      cred.UserName = userName;
+      cred.CredentialBlobSize = (uint)raw.Length;
+      cred.CredentialBlob = blobPtr;
+      cred.Persist = 2;
+      if (!CredWriteW(ref cred, 0)) {
+        int err = Marshal.GetLastWin32Error();
+        throw new InvalidOperationException("CredWriteW failed with Win32 error " + err + " (size=" + raw.Length + "B)");
+      }
+    } finally {
+      if (blobPtr != IntPtr.Zero) Marshal.FreeHGlobal(blobPtr);
+    }
+  }
+
+  private static int Main() {
+    try { Console.OutputEncoding = Encoding.UTF8; } catch {}
+    string mode = Environment.GetEnvironmentVariable("AGYPLUS_CRED_MODE");
+    try {
+      if (string.Equals(mode, "read", StringComparison.Ordinal)) {
+        Console.WriteLine(ReadUtf8("${KEYRING_TARGET}"));
+        return 0;
+      }
+      if (string.Equals(mode, "write", StringComparison.Ordinal)) {
+        string b64 = Environment.GetEnvironmentVariable("AGYPLUS_CRED_B64") ?? "";
+        WriteUtf8("${KEYRING_TARGET}", "${KEYRING_ACCOUNT}", b64);
+        Console.WriteLine("OK");
+        return 0;
+      }
+      Console.Error.WriteLine("Invalid AGYPLUS_CRED_MODE");
+      return 2;
+    } catch (Exception ex) {
+      Console.Error.WriteLine(ex.Message);
+      return 1;
+    }
+  }
+}
+`;
+
+const WIN_CRED_EXE_HASH = crypto
+  .createHash('sha256')
+  .update(WIN_CRED_EXE_SOURCE, 'utf8')
+  .digest('hex')
+  .slice(0, 10);
+let cachedWinCredExePath = '';
+let winCredCompileFailed = false;
+
+
+function findCscCompiler() {
+  if (process.platform !== 'win32') return '';
+  const winDir = process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows';
+  const candidates = [
+    path.join(winDir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    path.join(winDir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe')
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return '';
+}
+
+function ensureWinCredHelperExe() {
+  if (process.platform !== 'win32') return '';
+  if (cachedWinCredExePath) {
+    try {
+      if (fs.statSync(cachedWinCredExePath).size > 0) return cachedWinCredExePath;
+    } catch {}
+    cachedWinCredExePath = '';
+  }
+
+  const cacheDir = path.join(os.tmpdir(), 'agyplus-wincred-cache');
+  const targetExe = path.join(cacheDir, `agyplus-wincred-${WIN_CRED_EXE_HASH}.exe`);
+  try {
+    if (fs.existsSync(targetExe) && fs.statSync(targetExe).size > 0) {
+      cachedWinCredExePath = targetExe;
+      return targetExe;
+    }
+  } catch {}
+
+  if (winCredCompileFailed) return '';
+  const cscPath = findCscCompiler();
+  if (!cscPath) {
+    winCredCompileFailed = true;
+    return '';
+  }
+
+  const tmpCs = path.join(cacheDir, `agyplus-wincred-${WIN_CRED_EXE_HASH}.tmp.${process.pid}.cs`);
+  const tmpExe = path.join(cacheDir, `agyplus-wincred-${WIN_CRED_EXE_HASH}.tmp.${process.pid}.exe`);
+  try {
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(tmpCs, `\ufeff${WIN_CRED_EXE_SOURCE}`, 'utf8');
+    execFileSync(
+      cscPath,
+      ['/nologo', '/utf8output', '/target:exe', '/optimize+', `/out:${tmpExe}`, tmpCs],
+      {
+        cwd: cacheDir,
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15000,
+        stdio: ['ignore', 'pipe', 'pipe']
+      }
+    );
+    if (!fs.existsSync(tmpExe) || fs.statSync(tmpExe).size === 0) {
+      winCredCompileFailed = true;
+      return '';
+    }
+    try {
+      fs.renameSync(tmpExe, targetExe);
+    } catch (renameErr) {
+      if (!fs.existsSync(targetExe) || fs.statSync(targetExe).size === 0) {
+        throw renameErr;
+      }
+    }
+    cachedWinCredExePath = targetExe;
+    return targetExe;
+  } catch {
+    winCredCompileFailed = true;
+    return '';
+  } finally {
+    try { if (fs.existsSync(tmpCs)) fs.unlinkSync(tmpCs); } catch {}
+    try { if (fs.existsSync(tmpExe)) fs.unlinkSync(tmpExe); } catch {}
+  }
+}
+
+function runWinCredHelperViaPowershell(envVars, { ignoreErrors = false } = {}) {
   try {
     return execFileSync(
       'powershell.exe',
@@ -118,6 +293,39 @@ function runWinCredHelper(envVars, { ignoreErrors = false } = {}) {
       .find((l) => /CredWriteW|CredReadW|InvalidOperationException|Win32 error/i.test(l));
     throw new Error(stderrText || 'Windows Credential Manager operation failed');
   }
+}
+
+function runWinCredHelper(envVars, { ignoreErrors = false } = {}) {
+  let exePath = '';
+  try {
+    exePath = ensureWinCredHelperExe();
+  } catch {
+    exePath = '';
+  }
+
+  if (exePath) {
+    try {
+      return execFileSync(exePath, [], {
+        env: { ...process.env, ...envVars },
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 4000,
+        stdio: ['ignore', 'pipe', 'pipe']
+      }).trim();
+    } catch (err) {
+      const credErrLine = String(err.stderr || err.message || '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => /CredWriteW|CredReadW|InvalidOperationException|Win32 error/i.test(l));
+      if (credErrLine) {
+        if (ignoreErrors) return '';
+        throw new Error(credErrLine);
+      }
+      cachedWinCredExePath = '';
+    }
+  }
+
+  return runWinCredHelperViaPowershell(envVars, { ignoreErrors });
 }
 
 function sleep(ms) {
@@ -275,7 +483,26 @@ function writeAtomicPrivateFile(filePath, contentStr) {
   fs.renameSync(tmpPath, filePath);
 }
 
-function readDesktopSystemCredential() {
+const SYS_CRED_CACHE_TTL_MS = 1500;
+let sysCredCache = { ts: 0, value: undefined };
+
+function cacheDesktopSystemCredential(parsed) {
+  sysCredCache = {
+    ts: Date.now(),
+    value: parsed ? { ...parsed } : null
+  };
+  return parsed ? { ...parsed } : null;
+}
+
+function readDesktopSystemCredential({ force = false } = {}) {
+  if (
+    !force &&
+    sysCredCache.value !== undefined &&
+    Date.now() - sysCredCache.ts < SYS_CRED_CACHE_TTL_MS
+  ) {
+    return sysCredCache.value ? { ...sysCredCache.value } : null;
+  }
+
   const paths = resolveGeminiPaths();
   if (process.platform === 'win32') {
     const outB64 = runWinCredHelper({ AGYPLUS_CRED_MODE: 'read' }, { ignoreErrors: true });
@@ -283,7 +510,7 @@ function readDesktopSystemCredential() {
       try {
         const jsonStr = Buffer.from(outB64, 'base64').toString('utf8');
         const parsed = parseHostTokenEnvelope(jsonStr);
-        if (parsed) return parsed;
+        if (parsed) return cacheDesktopSystemCredential(parsed);
       } catch {}
     }
   } else if (process.platform === 'darwin') {
@@ -294,7 +521,7 @@ function readDesktopSystemCredential() {
         { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }
       ).trim();
       const parsed = parseHostTokenEnvelope(secret);
-      if (parsed) return parsed;
+      if (parsed) return cacheDesktopSystemCredential(parsed);
     } catch {}
   } else {
     try {
@@ -304,99 +531,107 @@ function readDesktopSystemCredential() {
         { encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'] }
       ).trim();
       const parsed = parseHostTokenEnvelope(secret);
-      if (parsed) return parsed;
+      if (parsed) return cacheDesktopSystemCredential(parsed);
     } catch {}
   }
 
   if (fs.existsSync(paths.standaloneTokenFile)) {
     try {
       const parsed = parseHostTokenEnvelope(fs.readFileSync(paths.standaloneTokenFile, 'utf8'));
-      if (parsed) return parsed;
+      if (parsed) return cacheDesktopSystemCredential(parsed);
     } catch {}
   }
-  return null;
+  return cacheDesktopSystemCredential(null);
 }
 
 function writeDesktopSystemCredential(tokenInput) {
-  const envelope = buildHostTokenEnvelope(tokenInput);
-  let jsonStr = JSON.stringify(envelope);
-  const paths = resolveGeminiPaths();
+  try {
+    const envelope = buildHostTokenEnvelope(tokenInput);
+    let jsonStr = JSON.stringify(envelope);
+    const paths = resolveGeminiPaths();
 
-  if (process.platform === 'win32') {
-    if (Buffer.byteLength(jsonStr, 'utf8') > WIN_CRED_MAX_BLOB_BYTES - 32) {
-      const slim = {
-        token: {
-          access_token: envelope.token.access_token,
-          token_type: 'Bearer',
-          refresh_token: envelope.token.refresh_token,
-          expiry: envelope.token.expiry,
-          expires_in: envelope.token.expires_in
-        },
-        auth_method: envelope.auth_method,
-        id_token_email: envelope.id_token_email || '',
-        writer_id: envelope.writer_id
-      };
-      jsonStr = JSON.stringify(slim);
-      if (Buffer.byteLength(jsonStr, 'utf8') > WIN_CRED_MAX_BLOB_BYTES - 16) {
-        slim.token.access_token = '';
-        slim.token.expires_in = 1;
-        slim.token.expiry = formatMicrosecondIso(Date.now() - 60000);
+    if (process.platform === 'win32') {
+      if (Buffer.byteLength(jsonStr, 'utf8') > WIN_CRED_MAX_BLOB_BYTES - 32) {
+        const slim = {
+          token: {
+            access_token: envelope.token.access_token,
+            token_type: 'Bearer',
+            refresh_token: envelope.token.refresh_token,
+            expiry: envelope.token.expiry,
+            expires_in: envelope.token.expires_in
+          },
+          auth_method: envelope.auth_method,
+          id_token_email: envelope.id_token_email || '',
+          writer_id: envelope.writer_id
+        };
         jsonStr = JSON.stringify(slim);
+        if (Buffer.byteLength(jsonStr, 'utf8') > WIN_CRED_MAX_BLOB_BYTES - 16) {
+          slim.token.access_token = '';
+          slim.token.expires_in = 1;
+          slim.token.expiry = formatMicrosecondIso(Date.now() - 60000);
+          jsonStr = JSON.stringify(slim);
+        }
       }
-    }
-    const b64 = Buffer.from(jsonStr, 'utf8').toString('base64');
-    runWinCredHelper({ AGYPLUS_CRED_MODE: 'write', AGYPLUS_CRED_B64: b64 });
-    if (fs.existsSync(paths.standaloneTokenFile)) {
-      writeAtomicPrivateFile(paths.standaloneTokenFile, jsonStr);
-    }
-    return;
-  }
-
-  if (process.platform === 'darwin') {
-    const encoded = `${GO_KEYRING_PREFIX}${Buffer.from(jsonStr, 'utf8').toString('base64')}`;
-    try {
+      const b64 = Buffer.from(jsonStr, 'utf8').toString('base64');
+      runWinCredHelper({ AGYPLUS_CRED_MODE: 'write', AGYPLUS_CRED_B64: b64 });
+      if (fs.existsSync(paths.standaloneTokenFile)) {
+        writeAtomicPrivateFile(paths.standaloneTokenFile, jsonStr);
+      }
+    } else if (process.platform === 'darwin') {
+      const encoded = `${GO_KEYRING_PREFIX}${Buffer.from(jsonStr, 'utf8').toString('base64')}`;
+      try {
+        execFileSync(
+          '/usr/bin/security',
+          ['delete-generic-password', '-s', KEYRING_SERVICE, '-a', KEYRING_ACCOUNT],
+          { stdio: 'ignore', timeout: 4000 }
+        );
+      } catch {}
       execFileSync(
         '/usr/bin/security',
-        ['delete-generic-password', '-s', KEYRING_SERVICE, '-a', KEYRING_ACCOUNT],
-        { stdio: 'ignore', timeout: 4000 }
+        ['add-generic-password', '-U', '-A', '-s', KEYRING_SERVICE, '-a', KEYRING_ACCOUNT, '-w', encoded],
+        { stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 }
       );
-    } catch {}
-    execFileSync(
-      '/usr/bin/security',
-      ['add-generic-password', '-U', '-A', '-s', KEYRING_SERVICE, '-a', KEYRING_ACCOUNT, '-w', encoded],
-      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 }
-    );
-    if (fs.existsSync(paths.standaloneTokenFile)) {
+      if (fs.existsSync(paths.standaloneTokenFile)) {
+        writeAtomicPrivateFile(paths.standaloneTokenFile, jsonStr);
+      }
+    } else {
+      // Linux: write standalone file + Secret Service collections
       writeAtomicPrivateFile(paths.standaloneTokenFile, jsonStr);
+      try {
+        execFileSync(
+          'secret-tool',
+          ['store', '--label=gemini', 'service', KEYRING_SERVICE, 'username', KEYRING_ACCOUNT],
+          { input: jsonStr, encoding: 'utf8', timeout: 4000, stdio: ['pipe', 'ignore', 'ignore'] }
+        );
+        execFileSync(
+          'secret-tool',
+          [
+            'store',
+            '--collection=/org/freedesktop/secrets/collection/login',
+            "--label=Password for 'antigravity' on 'gemini'",
+            'service',
+            KEYRING_SERVICE,
+            'username',
+            KEYRING_ACCOUNT
+          ],
+          { input: jsonStr, encoding: 'utf8', timeout: 4000, stdio: ['pipe', 'ignore', 'ignore'] }
+        );
+      } catch {}
     }
-    return;
-  }
 
-  // Linux: write standalone file + Secret Service collections
-  writeAtomicPrivateFile(paths.standaloneTokenFile, jsonStr);
-  try {
-    execFileSync(
-      'secret-tool',
-      ['store', '--label=gemini', 'service', KEYRING_SERVICE, 'username', KEYRING_ACCOUNT],
-      { input: jsonStr, encoding: 'utf8', timeout: 4000, stdio: ['pipe', 'ignore', 'ignore'] }
-    );
-    execFileSync(
-      'secret-tool',
-      [
-        'store',
-        '--collection=/org/freedesktop/secrets/collection/login',
-        "--label=Password for 'antigravity' on 'gemini'",
-        'service',
-        KEYRING_SERVICE,
-        'username',
-        KEYRING_ACCOUNT
-      ],
-      { input: jsonStr, encoding: 'utf8', timeout: 4000, stdio: ['pipe', 'ignore', 'ignore'] }
-    );
-  } catch {}
+    const parsed = parseHostTokenEnvelope(jsonStr);
+    if (parsed) {
+      cacheDesktopSystemCredential(parsed);
+    } else {
+      sysCredCache = { ts: 0, value: undefined };
+    }
+  } catch (err) {
+    sysCredCache = { ts: 0, value: undefined };
+    throw err;
+  }
 }
 
-function readCliCredential() {
+function readCliCredential({ sysCredSnapshot } = {}) {
   const paths = resolveGeminiPaths();
   if (fs.existsSync(paths.cliTokenFile)) {
     try {
@@ -409,6 +644,9 @@ function readCliCredential() {
       const parsed = parseHostTokenEnvelope(fs.readFileSync(paths.legacyOauthCredsFile, 'utf8'));
       if (parsed) return { ...parsed, dedicatedCliFile: true };
     } catch {}
+  }
+  if (sysCredSnapshot !== undefined) {
+    return sysCredSnapshot ? { ...sysCredSnapshot, dedicatedCliFile: false } : null;
   }
   const sys = readDesktopSystemCredential();
   return sys ? { ...sys, dedicatedCliFile: false } : null;
@@ -796,9 +1034,13 @@ function terminateLanguageServerChildren() {
   }
 }
 
-async function probeAndHydrateRendererPages(pages, targetEmail, { pollTimeoutMs = 11000 } = {}) {
+async function probeAndHydrateRendererPages(
+  pages,
+  targetEmail,
+  { pollTimeoutMs = 11000, skipQuotaHydration = false } = {}
+) {
   const expectedLower = String(targetEmail || '').trim().toLowerCase();
-  const clampedPollMs = Math.max(1500, Math.min(20000, Number(pollTimeoutMs) || 11000));
+  const clampedPollMs = Math.max(250, Math.min(20000, Number(pollTimeoutMs) || 11000));
   const cdpTimeoutMs = Math.max(25000, clampedPollMs + 14000);
   let matched = false;
   let anyHydrated = false;
@@ -812,7 +1054,7 @@ async function probeAndHydrateRendererPages(pages, targetEmail, { pollTimeoutMs 
 
   for (const page of candidatePages) {
     try {
-      const evalExpr = `(async (expectedLower, maxWaitMs) => {
+      const evalExpr = `(async (expectedLower, maxWaitMs, skipQuota) => {
         try {
           const ctx = window.__AGYPLUS_CTX__;
           const svc = (ctx && typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : null) || {};
@@ -840,7 +1082,7 @@ async function probeAndHydrateRendererPages(pages, targetEmail, { pollTimeoutMs 
           let userStatus = null;
           let rpcEmail = '';
           if (ls) {
-            const deadline = Date.now() + Math.max(1500, Number(maxWaitMs) || 11000);
+            const deadline = Date.now() + Math.max(250, Number(maxWaitMs) || 11000);
             while (true) {
               if (typeof ls.hasAuthToken === 'function') {
                 try { await ls.hasAuthToken({}); } catch {}
@@ -861,7 +1103,7 @@ async function probeAndHydrateRendererPages(pages, targetEmail, { pollTimeoutMs 
               if (Date.now() >= deadline) {
                 break;
               }
-              await new Promise((r) => setTimeout(r, 350));
+              await new Promise((r) => setTimeout(r, 140));
             }
           }
 
@@ -877,45 +1119,65 @@ async function probeAndHydrateRendererPages(pages, targetEmail, { pollTimeoutMs 
               } catch {}
             }
             dispatchUserStatus(userStatus);
-            if (authService) {
-              if (typeof authService.checkCurrentAuthStatus === 'function') {
-                try { await authService.checkCurrentAuthStatus(); } catch {}
-              }
-              if (typeof authService.refreshUserStatus === 'function') {
-                try { await authService.refreshUserStatus(); } catch {}
-              }
-            }
-            // Re-assert Redux userStatus in case checkCurrentAuthStatus raced an earlier state transition
-            dispatchUserStatus(userStatus);
 
-            if (ctx && typeof ctx.invalidateAllQuotaCaches === 'function') {
-              try { await ctx.invalidateAllQuotaCaches(true, rpcEmail); } catch {}
+            const syncViewPills = () => {
+              if (ctx && typeof ctx.syncAccountTriggerPill === 'function') {
+                try { ctx.syncAccountTriggerPill(); } catch {}
+              } else if (ctx && typeof ctx.refreshEntryButton === 'function') {
+                try { ctx.refreshEntryButton(); } catch {}
+              }
+              if (ctx && typeof ctx.notifyAccountViewsUpdated === 'function') {
+                try { ctx.notifyAccountViewsUpdated(); } catch {}
+              }
+            };
+
+            const runPostSwitchHydration = async () => {
+              if (authService) {
+                if (typeof authService.checkCurrentAuthStatus === 'function') {
+                  try { await authService.checkCurrentAuthStatus(); } catch {}
+                }
+                if (typeof authService.refreshUserStatus === 'function') {
+                  try { await authService.refreshUserStatus(); } catch {}
+                }
+              }
+              // Re-assert Redux userStatus in case checkCurrentAuthStatus raced an earlier state transition
+              dispatchUserStatus(userStatus);
+
+              if (ctx && typeof ctx.invalidateAllQuotaCaches === 'function') {
+                try { await ctx.invalidateAllQuotaCaches(true, rpcEmail); } catch {}
+              } else {
+                if (ctx && typeof ctx.refreshOfficialModelSelectorQuota === 'function') {
+                  try { await ctx.refreshOfficialModelSelectorQuota(true); } catch {}
+                }
+                if (ctx && typeof ctx.fetchQuotaData === 'function') {
+                  try { await ctx.fetchQuotaData(true, rpcEmail); } catch {}
+                }
+              }
+              syncViewPills();
+            };
+
+            if (skipQuota) {
+              syncViewPills();
+              runPostSwitchHydration().catch(() => {});
             } else {
-              if (ctx && typeof ctx.refreshOfficialModelSelectorQuota === 'function') {
-                try { await ctx.refreshOfficialModelSelectorQuota(true); } catch {}
-              }
-              if (ctx && typeof ctx.fetchQuotaData === 'function') {
-                try { await ctx.fetchQuotaData(true, rpcEmail); } catch {}
-              }
-            }
-            if (ctx && typeof ctx.syncAccountTriggerPill === 'function') {
-              try { ctx.syncAccountTriggerPill(); } catch {}
-            } else if (ctx && typeof ctx.refreshEntryButton === 'function') {
-              try { ctx.refreshEntryButton(); } catch {}
-            }
-            if (ctx && typeof ctx.notifyAccountViewsUpdated === 'function') {
-              try { ctx.notifyAccountViewsUpdated(); } catch {}
+              await runPostSwitchHydration();
             }
           }
 
           const st = store && typeof store.getState === 'function' ? store.getState() : null;
           const reduxUser =
             (st && st.userStatus && (st.userStatus.email ? st.userStatus : st.userStatus.userStatus)) ||
-            (st && typeof window.Yq === 'function' ? window.Yq(st) : null);
+            (() => {
+              try {
+                return st && typeof window.Yq === 'function' ? window.Yq(st) : null;
+              } catch {
+                return null;
+              }
+            })();
           const finalEmail = rpcEmail || String((reduxUser && reduxUser.email) || '').trim();
 
           let safeQuota = null;
-          if (emailMatches && ctx && typeof ctx.getCachedQuotaData === 'function') {
+          if (!skipQuota && emailMatches && ctx && typeof ctx.getCachedQuotaData === 'function') {
             try {
               const rawQ = ctx.getCachedQuotaData();
               if (rawQ && Array.isArray(rawQ.groups) && rawQ.groups.length > 0) {
@@ -944,7 +1206,7 @@ async function probeAndHydrateRendererPages(pages, targetEmail, { pollTimeoutMs 
         } catch (err) {
           return { error: String(err) };
         }
-      })(${JSON.stringify(expectedLower)}, ${clampedPollMs})`;
+      })(${JSON.stringify(expectedLower)}, ${clampedPollMs}, ${JSON.stringify(Boolean(skipQuotaHydration))})`;
 
       const res = await executeCdpBatch(
         page.webSocketDebuggerUrl,
@@ -999,13 +1261,29 @@ async function evictInMemoryLsAuth(primaryPage) {
 
 async function performHotAccountSwitch(
   tokenInput,
-  { syncCli = true, savedConsent = null, cdpPort = 9229, allowProcessRestart = false } = {}
+  {
+    syncCli = true,
+    savedConsent = null,
+    cdpPort = 9229,
+    allowProcessRestart = false,
+    prevSysCred = undefined,
+    prevCliCred = undefined,
+    skipQuotaHydration = true
+  } = {}
 ) {
   const email = String(tokenInput.email || '').trim();
   const expectedLower = email.toLowerCase();
   if (email) {
     applyDesktopConsentForAccount(email, savedConsent);
   }
+
+  const resolvedPrevSysCred =
+    prevSysCred !== undefined ? prevSysCred : readDesktopSystemCredential();
+  const resolvedPrevCliCred = syncCli
+    ? prevCliCred !== undefined
+      ? prevCliCred
+      : readCliCredential({ sysCredSnapshot: resolvedPrevSysCred })
+    : null;
 
   const writeAllCredentials = () => {
     writeDesktopSystemCredential({
@@ -1015,6 +1293,27 @@ async function performHotAccountSwitch(
     if (syncCli) {
       writeCliCredential(tokenInput, { forceCreateFile: false });
     }
+  };
+
+  const rollbackCredentialsIfUnchangedHost = (observedEmailLower) => {
+    try {
+      const prevEmailLower = String(resolvedPrevSysCred?.email || '').trim().toLowerCase();
+      if (
+        resolvedPrevSysCred &&
+        resolvedPrevSysCred.refreshToken &&
+        prevEmailLower &&
+        prevEmailLower !== expectedLower &&
+        (!observedEmailLower || observedEmailLower === prevEmailLower)
+      ) {
+        writeDesktopSystemCredential({
+          ...resolvedPrevSysCred,
+          writerId: generateWriterId()
+        });
+        if (syncCli && resolvedPrevCliCred && resolvedPrevCliCred.dedicatedCliFile && resolvedPrevCliCred.refreshToken) {
+          writeCliCredential(resolvedPrevCliCred, { forceCreateFile: false });
+        }
+      }
+    } catch {}
   };
 
   // Primary keyring write with unique 43-char base64url writer_id so language_server detects external change
@@ -1043,24 +1342,33 @@ async function performHotAccountSwitch(
     }) ||
     discovery.pages[0];
 
-  // Phase 1a: Zero-restart, zero-logout in-place sync via external storage change detection
-  let syncRes = await probeAndHydrateRendererPages(discovery.pages, email, { pollTimeoutMs: 11000 });
+  // Phase 1a: Fast zero-restart, zero-logout in-place sync via external storage change detection
+  let syncRes = await probeAndHydrateRendererPages(discovery.pages, email, {
+    pollTimeoutMs: 900,
+    skipQuotaHydration
+  });
 
-  // Phase 1b: ONLY if Phase 1a did not match within 11s, evict language_server in-memory auth cache directly via
+  // Phase 1b: If Phase 1a did not match within 900ms, immediately evict language_server in-memory auth cache via
   // _lsClient.authLogout({}), re-write target credential, and re-hydrate Redux userStatus in-place.
   if (!syncRes.matched) {
     await evictInMemoryLsAuth(primaryWorkbenchPage);
     writeAllCredentials();
-    syncRes = await probeAndHydrateRendererPages(discovery.pages, email, { pollTimeoutMs: 12000 });
+    syncRes = await probeAndHydrateRendererPages(discovery.pages, email, {
+      pollTimeoutMs: 6000,
+      skipQuotaHydration
+    });
   }
 
   // Guard against an in-flight token refresh from the outgoing account overwriting keyring mid-switch
   if (expectedLower) {
-    const sysAfter = readDesktopSystemCredential();
+    const sysAfter = readDesktopSystemCredential({ force: true });
     const keyringLower = String(sysAfter?.email || '').trim().toLowerCase();
     if (keyringLower !== expectedLower) {
       writeAllCredentials();
-      const verifySync = await probeAndHydrateRendererPages(discovery.pages, email, { pollTimeoutMs: 6000 });
+      const verifySync = await probeAndHydrateRendererPages(discovery.pages, email, {
+        pollTimeoutMs: 6000,
+        skipQuotaHydration
+      });
       if (verifySync.matched) {
         syncRes = verifySync;
       }
@@ -1092,7 +1400,10 @@ async function performHotAccountSwitch(
         if (isLanguageServerRunning()) {
           const freshDisc = await discoverInspectablePages(cdpPort, { excludePorts: [47835, 47836] });
           if (freshDisc.connected && freshDisc.pages.length > 0) {
-            syncRes = await probeAndHydrateRendererPages(freshDisc.pages, email, { pollTimeoutMs: 10000 });
+            syncRes = await probeAndHydrateRendererPages(freshDisc.pages, email, {
+              pollTimeoutMs: 10000,
+              skipQuotaHydration
+            });
             break;
           }
         }
@@ -1113,6 +1424,7 @@ async function performHotAccountSwitch(
   }
 
   if (syncRes.anyHasLs && expectedLower) {
+    rollbackCredentialsIfUnchangedHost(String(syncRes.observedEmail || '').trim().toLowerCase());
     throw new Error(
       `Hot account switch did not converge to ${email} (active: ${syncRes.observedEmail || 'unknown'})`
     );
@@ -1136,6 +1448,7 @@ module.exports = {
   hashTokenFingerprint,
   buildHostTokenEnvelope,
   parseHostTokenEnvelope,
+  ensureWinCredHelperExe,
   readDesktopSystemCredential,
   writeDesktopSystemCredential,
   readCliCredential,

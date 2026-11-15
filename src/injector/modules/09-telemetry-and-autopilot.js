@@ -2362,6 +2362,7 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
   const dialog = document.createElement('div');
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('data-browser-occluder', 'true');
   dialog.className =
     'bg-background text-foreground rounded-2xl border border-border shadow-2xl select-none flex flex-col overflow-hidden';
   dialog.style.cssText =
@@ -2588,6 +2589,7 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
   overlay.style.cssText = 'position:fixed;inset:0;z-index:5125;-webkit-app-region:no-drag;';
 
   const card = document.createElement('div');
+  card.setAttribute('data-browser-occluder', 'true');
   card.className = 'bg-background text-foreground rounded-xl border border-border shadow-2xl select-none';
   card.style.cssText =
     'position:fixed;width:328px;padding:12px 14px;display:flex;flex-direction:column;gap:9px;font-size:12px;z-index:5126;box-shadow:0 20px 48px -10px rgba(0,0,0,0.58),0 0 0 1px rgba(148,163,184,0.12);';
@@ -2768,10 +2770,8 @@ ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
   for (const card of cards) {
     const footer = card.querySelector('.agy-composer-footer');
     if (!footer || !footer.firstElementChild) continue;
-    if (footer.querySelector('[data-testid*="context-usage"], [data-testid*="context-indicator"]')) {
-      footer.querySelectorAll(`[data-agyplus-ext="${TELEMETRY_PILL_ATTR}"]`).forEach((el) => el.remove());
-      continue;
-    }
+    // Coexist with 2.32.1 native right-side context-usage-indicator: telemetryPill mounts on leftGroup
+    // and stays controlled solely by AGY+ telemetryPillEnabled.
     const leftGroup = footer.firstElementChild;
 
     let pill = leftGroup.querySelector(`[data-agyplus-ext="${TELEMETRY_PILL_ATTR}"]`);
@@ -3532,6 +3532,7 @@ ctx.openSnippetsPopover = function openSnippetsPopover(anchorEl, cardEl, initial
   overlay.style.cssText = 'position:fixed;inset:0;z-index:5130;-webkit-app-region:no-drag;';
 
   const card = document.createElement('div');
+  card.setAttribute('data-browser-occluder', 'true');
   card.className = 'bg-background text-foreground rounded-xl border border-border shadow-2xl select-none';
   card.style.cssText =
     'position:fixed;width:336px;max-height:384px;padding:10px;display:flex;flex-direction:column;gap:6px;font-size:12px;z-index:5131;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.24));border-radius:12px;overflow:hidden;box-shadow:0 20px 48px -10px rgba(0,0,0,0.62);';

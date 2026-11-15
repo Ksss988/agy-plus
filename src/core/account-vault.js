@@ -83,6 +83,7 @@ const CLOUD_CODE_HOSTS = [
 const activeOAuthSessions = new Map();
 let cachedMasterKey = null;
 let cachedHostVersion = { key: '', version: '', expiresAt: 0 };
+let preferredCloudCodeHost = '';
 const DEFAULT_HOST_VERSION_FALLBACK = '2.31.2';
 
 function readPackageVersionFromAsarReadOnly(asarPath) {
@@ -364,6 +365,181 @@ function writeRawVault(vault) {
   }
 }
 
+const directKeepAliveAgent = new https.Agent({
+  keepAlive: true,
+  maxSockets: 8,
+  maxFreeSockets: 4,
+  keepAliveMsecs: 15000
+});
+
+const MAX_IDLE_PER_KEY = 6;
+const IDLE_TTL_MS = 25000;
+const proxyTunnelPool = new Map();
+
+function detachIdleProxyListeners(entry) {
+  if (!entry) return;
+  const { tlsSocket, rawSocket, idleListeners } = entry;
+  if (!idleListeners) return;
+  if (tlsSocket) {
+    tlsSocket.removeListener('error', idleListeners.onTlsError);
+    tlsSocket.removeListener('close', idleListeners.onTlsClose);
+    tlsSocket.removeListener('end', idleListeners.onTlsEnd);
+    tlsSocket.removeListener('data', idleListeners.onTlsData);
+  }
+  if (rawSocket) {
+    rawSocket.removeListener('error', idleListeners.onRawError);
+    rawSocket.removeListener('close', idleListeners.onRawClose);
+  }
+  entry.idleListeners = null;
+}
+
+function destroyPoolEntrySockets(entry) {
+  if (!entry) return;
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+  const { tlsSocket, rawSocket } = entry;
+  if (tlsSocket) tlsSocket.on('error', () => {});
+  if (rawSocket) rawSocket.on('error', () => {});
+  detachIdleProxyListeners(entry);
+  try {
+    if (tlsSocket && !tlsSocket.destroyed) tlsSocket.destroy();
+  } catch {}
+  try {
+    if (rawSocket && !rawSocket.destroyed) rawSocket.destroy();
+  } catch {}
+}
+
+function evictPooledProxyEntry(poolKey, entry) {
+  const list = proxyTunnelPool.get(poolKey);
+  if (list) {
+    const idx = list.indexOf(entry);
+    if (idx >= 0) list.splice(idx, 1);
+    if (list.length === 0) proxyTunnelPool.delete(poolKey);
+  }
+  destroyPoolEntrySockets(entry);
+}
+
+function borrowPooledProxyEntry(poolKey) {
+  const list = proxyTunnelPool.get(poolKey);
+  if (!list || list.length === 0) return null;
+  while (list.length > 0) {
+    const entry = list.pop();
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+    detachIdleProxyListeners(entry);
+    const s = entry.tlsSocket;
+    const raw = entry.rawSocket;
+    const healthy =
+      s &&
+      !s.destroyed &&
+      s.readable &&
+      s.writable &&
+      !s.readableEnded &&
+      !s.writableEnded &&
+      (!raw || !raw.destroyed);
+    if (!healthy) {
+      destroyPoolEntrySockets(entry);
+      continue;
+    }
+    if (list.length === 0) proxyTunnelPool.delete(poolKey);
+    try {
+      if (raw && typeof raw.ref === 'function') raw.ref();
+      if (typeof s.ref === 'function') s.ref();
+      s.setTimeout(0);
+    } catch {}
+    return entry;
+  }
+  proxyTunnelPool.delete(poolKey);
+  return null;
+}
+
+function returnPooledProxySocket(poolKey, { tlsSocket, rawSocket }) {
+  if (
+    !tlsSocket ||
+    tlsSocket.destroyed ||
+    !tlsSocket.readable ||
+    !tlsSocket.writable ||
+    tlsSocket.readableEnded ||
+    tlsSocket.writableEnded ||
+    (rawSocket && rawSocket.destroyed)
+  ) {
+    destroyPoolEntrySockets({ tlsSocket, rawSocket });
+    return;
+  }
+
+  let list = proxyTunnelPool.get(poolKey);
+  if (!list) {
+    list = [];
+    proxyTunnelPool.set(poolKey, list);
+  }
+  while (list.length >= MAX_IDLE_PER_KEY) {
+    const oldest = list.shift();
+    destroyPoolEntrySockets(oldest);
+  }
+
+  const entry = {
+    poolKey,
+    tlsSocket,
+    rawSocket,
+    idleTimer: null,
+    idleListeners: null
+  };
+  const evict = () => evictPooledProxyEntry(poolKey, entry);
+  const idleListeners = {
+    onTlsError: evict,
+    onTlsClose: evict,
+    onTlsEnd: evict,
+    onTlsData: evict,
+    onRawError: evict,
+    onRawClose: evict
+  };
+  entry.idleListeners = idleListeners;
+
+  tlsSocket.on('error', idleListeners.onTlsError);
+  tlsSocket.on('close', idleListeners.onTlsClose);
+  tlsSocket.on('end', idleListeners.onTlsEnd);
+  tlsSocket.on('data', idleListeners.onTlsData);
+  if (rawSocket) {
+    rawSocket.on('error', idleListeners.onRawError);
+    rawSocket.on('close', idleListeners.onRawClose);
+  }
+
+  try {
+    tlsSocket.setTimeout(0);
+    if (typeof tlsSocket.unref === 'function') tlsSocket.unref();
+    if (rawSocket && typeof rawSocket.unref === 'function') rawSocket.unref();
+  } catch {}
+
+  entry.idleTimer = setTimeout(evict, IDLE_TTL_MS);
+  if (typeof entry.idleTimer.unref === 'function') {
+    entry.idleTimer.unref();
+  }
+  list.push(entry);
+}
+
+function clearProxyKeepAlivePool() {
+  for (const list of proxyTunnelPool.values()) {
+    for (const entry of list) {
+      destroyPoolEntrySockets(entry);
+    }
+  }
+  proxyTunnelPool.clear();
+}
+
+function getProxyPoolStats() {
+  const keys = {};
+  let totalIdle = 0;
+  for (const [k, list] of proxyTunnelPool.entries()) {
+    keys[k] = list.length;
+    totalIdle += list.length;
+  }
+  return { totalIdle, keyCount: proxyTunnelPool.size, keys };
+}
+
 function requestHttpsDirect(targetUrl, { method = 'GET', headers = {}, body = null, timeoutMs = 15000 } = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -391,6 +567,7 @@ function requestHttpsDirect(targetUrl, { method = 'GET', headers = {}, body = nu
       {
         method,
         headers,
+        agent: directKeepAliveAgent,
         timeout: timeoutMs
       },
       (res) => {
@@ -419,17 +596,212 @@ function requestHttpsDirect(targetUrl, { method = 'GET', headers = {}, body = nu
   });
 }
 
-function requestHttpsViaHttpConnectProxy(
+function sendHttpsOverTunnelSocket({
   targetUrl,
+  targetPort,
+  method,
+  headers,
+  body,
+  effectiveTimeoutMs,
+  poolKey,
+  tlsSocket,
+  rawSocket,
+  isSettled,
+  clearHardTimer,
+  detachPerRequestListeners,
+  destroyTunnelRefs,
+  onHeadersArrived,
+  onReqCreated,
+  onSuccess,
+  onFailure
+}) {
+  if (isSettled()) return;
+  const tunnelAgent = new https.Agent({ keepAlive: true, maxSockets: 1, maxFreeSockets: 1 });
+  tunnelAgent.removeAllListeners('free');
+  tunnelAgent.createConnection = () => tlsSocket;
+
+  const reqHeaders = { ...headers };
+  delete reqHeaders.connection;
+  reqHeaders.Host = reqHeaders.Host || reqHeaders.host || targetUrl.host;
+  reqHeaders.Connection = 'keep-alive';
+
+  const req = https.request(
+    {
+      hostname: targetUrl.hostname,
+      port: targetPort,
+      path: `${targetUrl.pathname}${targetUrl.search || ''}`,
+      method,
+      headers: reqHeaders,
+      agent: tunnelAgent,
+      timeout: effectiveTimeoutMs
+    },
+    (httpsRes) => {
+      onHeadersArrived();
+      let rx = '';
+      httpsRes.setEncoding('utf8');
+      httpsRes.on('data', (chunk) => {
+        rx += chunk;
+      });
+      httpsRes.on('end', () => {
+        if (isSettled()) return;
+        const isClose = /close/i.test(String(httpsRes.headers?.connection || ''));
+        clearHardTimer();
+        if (!isClose) {
+          detachPerRequestListeners();
+          returnPooledProxySocket(poolKey, { tlsSocket, rawSocket });
+        } else {
+          destroyTunnelRefs();
+        }
+        onSuccess({ statusCode: httpsRes.statusCode || 0, headers: httpsRes.headers, body: rx });
+      });
+      httpsRes.on('aborted', () => onFailure(new Error('Proxied HTTPS response aborted')));
+      httpsRes.on('error', (e) => onFailure(e));
+    }
+  );
+  onReqCreated(req);
+  req.on('timeout', () => onFailure(new Error('Proxied HTTPS request timed out'), true));
+  req.on('error', (e) => onFailure(e));
+  req.on('close', () => {
+    setImmediate(() => {
+      if (!isSettled()) {
+        onFailure(new Error('Proxied HTTPS request closed before response completed'));
+      }
+    });
+  });
+  if (body) req.write(body);
+  req.end();
+}
+
+function requestHttpsViaHttpConnectProxy(
+  rawTargetUrl,
   proxyUrlStr,
-  { method = 'GET', headers = {}, body = null, timeoutMs = 15000, rejectUnauthorized = true } = {}
+  options = {},
+  _isRetry = false
 ) {
+  const {
+    method = 'GET',
+    headers = {},
+    body = null,
+    timeoutMs = 15000,
+    rejectUnauthorized = true
+  } = options || {};
+
   return new Promise((resolve, reject) => {
+    const targetUrl = rawTargetUrl instanceof URL ? rawTargetUrl : new URL(String(rawTargetUrl));
     const proxyUrl = new URL(proxyUrlStr);
     const targetPort = Number(targetUrl.port) || 443;
-    const proxyHeaders = {
-      Host: `${targetUrl.hostname}:${targetPort}`
+    const poolKey = `${proxyUrl.origin}|${targetUrl.hostname}:${targetPort}|${rejectUnauthorized ? 1 : 0}`;
+    const borrowed = _isRetry ? null : borrowPooledProxyEntry(poolKey);
+    const reusedSocket = Boolean(borrowed);
+
+    let settled = false;
+    let rawSocketRef = borrowed ? borrowed.rawSocket : null;
+    let tlsSocketRef = borrowed ? borrowed.tlsSocket : null;
+    let connectReqRef = null;
+    let reqRef = null;
+    let connectHandshakeDone = reusedSocket;
+    let responseHeadersArrived = false;
+
+    let onRawError = null;
+    let onTlsError = null;
+    let onTlsClose = null;
+    let onTlsSecureConnect = null;
+
+    const detachPerRequestListeners = () => {
+      try {
+        if (tlsSocketRef) tlsSocketRef.emit('agentRemove');
+      } catch {}
+      if (rawSocketRef && onRawError) rawSocketRef.removeListener('error', onRawError);
+      if (tlsSocketRef) {
+        if (onTlsError) tlsSocketRef.removeListener('error', onTlsError);
+        if (onTlsClose) tlsSocketRef.removeListener('close', onTlsClose);
+        if (onTlsSecureConnect) tlsSocketRef.removeListener('secureConnect', onTlsSecureConnect);
+      }
     };
+
+    const destroyTunnelRefs = () => {
+      try {
+        if (connectReqRef && !connectHandshakeDone) connectReqRef.destroy();
+      } catch {}
+      try {
+        if (reqRef) reqRef.destroy();
+      } catch {}
+      if (tlsSocketRef) tlsSocketRef.on('error', () => {});
+      if (rawSocketRef) rawSocketRef.on('error', () => {});
+      detachPerRequestListeners();
+      try {
+        if (tlsSocketRef && !tlsSocketRef.destroyed) tlsSocketRef.destroy();
+      } catch {}
+      try {
+        if (rawSocketRef && !rawSocketRef.destroyed) rawSocketRef.destroy();
+      } catch {}
+    };
+
+    const onFailure = (err, isTimeout = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimer);
+      destroyTunnelRefs();
+      if (reusedSocket && !_isRetry && !responseHeadersArrived && !isTimeout) {
+        resolve(requestHttpsViaHttpConnectProxy(targetUrl, proxyUrlStr, options, true));
+        return;
+      }
+      reject(err);
+    };
+
+    const effectiveTimeoutMs = Number(timeoutMs) > 0 ? Math.max(50, Number(timeoutMs)) : 15000;
+    const hardTimer = setTimeout(() => {
+      onFailure(new Error('Proxied HTTPS request timed out'), true);
+    }, effectiveTimeoutMs);
+
+    const startOverTunnel = (tlsSocket, rawSocket) =>
+      sendHttpsOverTunnelSocket({
+        targetUrl,
+        targetPort,
+        method,
+        headers,
+        body,
+        effectiveTimeoutMs,
+        poolKey,
+        tlsSocket,
+        rawSocket,
+        isSettled: () => settled,
+        clearHardTimer: () => {
+          settled = true;
+          clearTimeout(hardTimer);
+        },
+        detachPerRequestListeners,
+        destroyTunnelRefs,
+        onHeadersArrived: () => {
+          responseHeadersArrived = true;
+        },
+        onReqCreated: (req) => {
+          reqRef = req;
+        },
+        onSuccess: (val) => resolve(val),
+        onFailure
+      });
+
+    const attachSocketListeners = (tlsSocket, rawSocket) => {
+      onRawError = (e) => onFailure(e);
+      onTlsError = (e) => onFailure(e);
+      onTlsClose = () => {
+        setImmediate(() => {
+          if (!settled) onFailure(new Error('Proxied TLS connection closed before response completed'));
+        });
+      };
+      if (rawSocket) rawSocket.on('error', onRawError);
+      tlsSocket.on('error', onTlsError);
+      tlsSocket.on('close', onTlsClose);
+    };
+
+    if (reusedSocket) {
+      attachSocketListeners(tlsSocketRef, rawSocketRef);
+      startOverTunnel(tlsSocketRef, rawSocketRef);
+      return;
+    }
+
+    const proxyHeaders = { Host: `${targetUrl.hostname}:${targetPort}` };
     if (proxyUrl.username || proxyUrl.password) {
       const auth = Buffer.from(
         `${decodeURIComponent(proxyUrl.username)}:${decodeURIComponent(proxyUrl.password)}`,
@@ -438,54 +810,32 @@ function requestHttpsViaHttpConnectProxy(
       proxyHeaders['Proxy-Authorization'] = `Basic ${auth}`;
     }
 
-    let settled = false;
-    let rawSocketRef = null;
-    let tlsSocketRef = null;
-    let connectHandshakeDone = false;
-
-    const finish = (err, val) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(hardTimer);
-      if (err) {
-        try {
-          if (tlsSocketRef) tlsSocketRef.destroy();
-        } catch {}
-        try {
-          if (rawSocketRef) rawSocketRef.destroy();
-        } catch {}
-        reject(err);
-      } else {
-        resolve(val);
-      }
-    };
-
-    const hardTimer = setTimeout(() => {
-      finish(new Error('Proxied HTTPS request timed out'));
-    }, Math.max(1000, Number(timeoutMs) || 15000));
-
     const connectReq = http.request({
       host: proxyUrl.hostname,
       port: Number(proxyUrl.port) || 80,
       method: 'CONNECT',
       path: `${targetUrl.hostname}:${targetPort}`,
       headers: proxyHeaders,
-      timeout: Math.min(timeoutMs, 6000)
+      timeout: Math.min(effectiveTimeoutMs, 6000)
     });
+    connectReqRef = connectReq;
 
     connectReq.on('connect', (res, rawSocket, head) => {
       connectHandshakeDone = true;
       rawSocketRef = rawSocket;
-      if (res.statusCode !== 200) {
-        finish(new Error(`Proxy CONNECT failed with status ${res.statusCode}`));
+      if (settled) {
+        try {
+          if (rawSocket && !rawSocket.destroyed) rawSocket.destroy();
+        } catch {}
         return;
       }
-      // Clear connectReq's 6s socket timeout before upgrading to TLS
-      rawSocket.setTimeout(0);
-      if (head && head.length > 0) {
-        rawSocket.unshift(head);
+      if (res.statusCode !== 200) {
+        onFailure(new Error(`Proxy CONNECT failed with status ${res.statusCode}`));
+        return;
       }
-      rawSocket.on('error', finish);
+      // Clear connectReq's socket timeout before upgrading to TLS
+      rawSocket.setTimeout(0);
+      if (head && head.length > 0) rawSocket.unshift(head);
 
       const tlsSocket = tls.connect({
         socket: rawSocket,
@@ -494,65 +844,21 @@ function requestHttpsViaHttpConnectProxy(
         rejectUnauthorized
       });
       tlsSocketRef = tlsSocket;
-      tlsSocket.on('error', finish);
-      tlsSocket.on('close', () => {
-        setImmediate(() => {
-          if (!settled) finish(new Error('Proxied TLS connection closed before response completed'));
-        });
-      });
-
-      // Wait for TLS handshake completion before starting https.request (in Node v22+/v24,
-      // wrapping an already-connected net.Socket sets tlsSocket.connecting=false immediately,
-      // and https.globalAgent ignores options.createConnection without a dedicated Agent).
-      tlsSocket.once('secureConnect', () => {
-        if (settled) return;
-        const tunnelAgent = new https.Agent({ keepAlive: false });
-        tunnelAgent.createConnection = () => tlsSocket;
-
-        const req = https.request(
-          {
-            hostname: targetUrl.hostname,
-            port: targetPort,
-            path: `${targetUrl.pathname}${targetUrl.search || ''}`,
-            method,
-            headers: {
-              ...headers,
-              Host: headers.Host || headers.host || targetUrl.host,
-              Connection: 'close'
-            },
-            agent: tunnelAgent,
-            timeout: timeoutMs
-          },
-          (httpsRes) => {
-            let rx = '';
-            httpsRes.setEncoding('utf8');
-            httpsRes.on('data', (chunk) => {
-              rx += chunk;
-            });
-            httpsRes.on('end', () => {
-              finish(null, { statusCode: httpsRes.statusCode || 0, headers: httpsRes.headers, body: rx });
-            });
-            httpsRes.on('aborted', () => finish(new Error('Proxied HTTPS response aborted')));
-            httpsRes.on('error', finish);
-          }
-        );
-        req.on('timeout', () => finish(new Error('Proxied HTTPS request timed out')));
-        req.on('error', finish);
-        if (body) req.write(body);
-        req.end();
-      });
+      attachSocketListeners(tlsSocket, rawSocket);
+      onTlsSecureConnect = () => startOverTunnel(tlsSocket, rawSocket);
+      tlsSocket.once('secureConnect', onTlsSecureConnect);
     });
 
     connectReq.on('timeout', () => {
       if (!connectHandshakeDone) {
         connectReq.destroy(new Error('Proxy CONNECT timeout'));
-        finish(new Error('Proxy CONNECT timeout'));
+        onFailure(new Error('Proxy CONNECT timeout'), true);
       }
     });
-    connectReq.on('error', finish);
+    connectReq.on('error', (e) => onFailure(e));
     connectReq.on('close', () => {
       if (!connectHandshakeDone && !settled) {
-        finish(new Error('Proxy CONNECT socket closed before tunnel established'));
+        onFailure(new Error('Proxy CONNECT socket closed before tunnel established'));
       }
     });
     connectReq.end();
@@ -810,9 +1116,23 @@ function classifyUpstreamForbiddenError(errJson, statusCode = 403) {
   };
 }
 
-function normalizeCloudQuotaSummary(summaryJson, modelsJson) {
+function parseCloudResetMs(resetVal) {
+  if (!resetVal) return 0;
+  if (typeof resetVal === 'string') {
+    const parsed = Date.parse(resetVal);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (typeof resetVal === 'object' && resetVal.seconds !== undefined) {
+    const sec = Number(resetVal.seconds);
+    return Number.isFinite(sec) && sec > 0 ? sec * 1000 : 0;
+  }
+  return 0;
+}
+
+function normalizeCloudQuotaSummary(summaryJson, modelsJson, nowMs = Date.now()) {
   const groups = [];
   const rawGroups = Array.isArray(summaryJson?.groups) ? summaryJson.groups : [];
+  const fiveHourThresholdMs = (5 * 3600 + 600) * 1000;
 
   if (rawGroups.length > 0) {
     for (const g of rawGroups) {
@@ -824,18 +1144,27 @@ function normalizeCloudQuotaSummary(summaryJson, modelsJson) {
         ? 'gemini'
         : 'third-party';
       const buckets = (Array.isArray(g?.buckets) ? g.buckets : []).map((b) => {
-        // Proto3 omits remainingFraction when exhausted (0.0)
-        const frac = typeof b.remainingFraction === 'number' ? b.remainingFraction : 0;
-        const pct = Math.max(0, Math.min(100, Math.round(frac * 1000) / 10));
-        const win = String(b.window || '').toLowerCase();
-        const isFiveHour = win === '5h' || /5h|five/i.test(String(b.bucketId || ''));
-        const resetMs = b.resetTime ? Date.parse(String(b.resetTime)) || 0 : 0;
+        // Proto3 omits remainingFraction when exhausted (0.0); ConnectRPC wraps remaining.value
+        const frac =
+          typeof b?.remainingFraction === 'number'
+            ? b.remainingFraction
+            : b?.remaining?.case === 'remainingFraction'
+            ? Number(b.remaining.value) || 0
+            : 0;
+        const pct = Math.max(0, Math.min(100, Math.round(frac * 10000) / 100));
+        const win = String(b?.window || '').toLowerCase();
+        const isFiveHour = win === '5h' || /5h|five/i.test(String(b?.bucketId || b?.displayName || ''));
+        const rawResetMs = parseCloudResetMs(b?.resetTime);
+        // Official Antigravity Rpa(a) suppresses reset timers on unused 100% rolling windows where description === ""
+        const hasActiveReset = Boolean((b?.description && String(b.description).trim()) || pct < 100);
+        const resetMs = hasActiveReset && rawResetMs > nowMs ? rawResetMs : 0;
         return {
-          bucketId: String(b.bucketId || win),
+          bucketId: String(b?.bucketId || win),
           window: isFiveHour ? '5h' : 'weekly',
           isFiveHour,
           pct,
-          resetMs
+          resetMs,
+          hasActiveReset
         };
       });
       buckets.sort((a, b) => (a.isFiveHour === b.isFiveHour ? 0 : a.isFiveHour ? -1 : 1));
@@ -852,7 +1181,7 @@ function normalizeCloudQuotaSummary(summaryJson, modelsJson) {
         id,
         displayName: displayName || (id === 'gemini' ? 'Gemini' : 'Claude / GPT'),
         effectivePct,
-        fiveHourPct: b5h ? b5h.pct : bWeek ? bWeek.pct : 0,
+        fiveHourPct: b5h ? b5h.pct : null,
         fiveHourResetMs: b5h ? b5h.resetMs : 0,
         weeklyPct: bWeek ? bWeek.pct : null,
         weeklyResetMs: bWeek ? bWeek.resetMs : 0,
@@ -869,17 +1198,27 @@ function normalizeCloudQuotaSummary(summaryJson, modelsJson) {
     ]) {
       if (!m || !m.quotaInfo) continue;
       const frac = typeof m.quotaInfo.remainingFraction === 'number' ? m.quotaInfo.remainingFraction : 0;
-      const pct = Math.max(0, Math.min(100, Math.round(frac * 1000) / 10));
-      const resetMs = m.quotaInfo.resetTime ? Date.parse(String(m.quotaInfo.resetTime)) || 0 : 0;
+      const pct = Math.max(0, Math.min(100, Math.round(frac * 10000) / 100));
+      const rawResetMs = parseCloudResetMs(m.quotaInfo.resetTime);
+      const isWeeklyFallback = rawResetMs > nowMs + fiveHourThresholdMs;
+      const resetMs = pct < 100 && rawResetMs > nowMs ? rawResetMs : 0;
       groups.push({
         id,
         displayName: title,
         effectivePct: pct,
-        fiveHourPct: pct,
-        fiveHourResetMs: resetMs,
-        weeklyPct: null,
-        weeklyResetMs: 0,
-        buckets: [{ bucketId: `${id}-5h`, window: '5h', isFiveHour: true, pct, resetMs }]
+        fiveHourPct: isWeeklyFallback ? null : pct,
+        fiveHourResetMs: isWeeklyFallback ? 0 : resetMs,
+        weeklyPct: isWeeklyFallback ? pct : null,
+        weeklyResetMs: isWeeklyFallback ? resetMs : 0,
+        buckets: [
+          {
+            bucketId: `${id}-${isWeeklyFallback ? 'weekly' : '5h'}`,
+            window: isWeeklyFallback ? 'weekly' : '5h',
+            isFiveHour: !isWeeklyFallback,
+            pct,
+            resetMs
+          }
+        ]
       });
     }
   }
@@ -887,7 +1226,7 @@ function normalizeCloudQuotaSummary(summaryJson, modelsJson) {
   const gem = groups.find((g) => g.id === 'gemini') || null;
   const third = groups.find((g) => g.id === 'third-party') || null;
   return {
-    updatedAt: Date.now(),
+    updatedAt: nowMs,
     status: 'ok',
     statusMessage: '',
     appealUrl: '',
@@ -905,6 +1244,92 @@ function normalizeCloudQuotaSummary(summaryJson, modelsJson) {
   };
 }
 
+function applyQuotaWindowRollover(quota, nowMs = Date.now()) {
+  if (!quota || typeof quota !== 'object' || quota.status !== 'ok') {
+    return quota;
+  }
+  let rolled = false;
+  let cleanedUnused = false;
+  const next = { ...quota };
+
+  const rollPair = (pctKey, resetKey) => {
+    const p = next[pctKey];
+    const r = Number(next[resetKey]) || 0;
+    if (typeof p !== 'number' || Number.isNaN(p)) return;
+    if (r > 0 && nowMs >= r) {
+      next[pctKey] = 100;
+      next[resetKey] = 0;
+      rolled = true;
+    } else if (p >= 100 && r > 0) {
+      next[resetKey] = 0;
+      cleanedUnused = true;
+    }
+  };
+
+  rollPair('gemini5hPct', 'gemini5hResetMs');
+  rollPair('geminiWeekPct', 'geminiWeekResetMs');
+  rollPair('claude5hPct', 'claude5hResetMs');
+  rollPair('claudeWeekPct', 'claudeWeekResetMs');
+
+  if (Array.isArray(next.groups)) {
+    next.groups = next.groups.map((grp) => {
+      if (!grp || typeof grp !== 'object') return grp;
+      const gCopy = { ...grp };
+      if (Array.isArray(gCopy.buckets)) {
+        gCopy.buckets = gCopy.buckets.map((b) => {
+          if (!b || typeof b !== 'object' || typeof b.pct !== 'number') return b;
+          const r = Number(b.resetMs) || 0;
+          if (r > 0 && nowMs >= r) {
+            rolled = true;
+            return { ...b, pct: 100, resetMs: 0 };
+          }
+          if (b.pct >= 100 && r > 0 && !b.hasActiveReset) {
+            cleanedUnused = true;
+            return { ...b, resetMs: 0 };
+          }
+          return b;
+        });
+      }
+      if (gCopy.id === 'gemini') {
+        if (typeof next.gemini5hPct === 'number') {
+          gCopy.fiveHourPct = next.gemini5hPct;
+          gCopy.fiveHourResetMs = next.gemini5hResetMs;
+        }
+        if (typeof next.geminiWeekPct === 'number') {
+          gCopy.weeklyPct = next.geminiWeekPct;
+          gCopy.weeklyResetMs = next.geminiWeekResetMs;
+        }
+      } else if (gCopy.id === 'third-party') {
+        if (typeof next.claude5hPct === 'number') {
+          gCopy.fiveHourPct = next.claude5hPct;
+          gCopy.fiveHourResetMs = next.claude5hResetMs;
+        }
+        if (typeof next.claudeWeekPct === 'number') {
+          gCopy.weeklyPct = next.claudeWeekPct;
+          gCopy.weeklyResetMs = next.claudeWeekResetMs;
+        }
+      }
+      return gCopy;
+    });
+  }
+
+  if (rolled) {
+    const computeEff = (p5, pw) => {
+      const vals = [p5, pw].filter((v) => typeof v === 'number' && !Number.isNaN(v));
+      if (vals.length === 0) return null;
+      if (typeof pw === 'number' && pw <= 2) return 0;
+      return Math.min(...vals);
+    };
+    const gemEff = computeEff(next.gemini5hPct, next.geminiWeekPct);
+    if (gemEff !== null) next.geminiEffectivePct = gemEff;
+    const cldEff = computeEff(next.claude5hPct, next.claudeWeekPct);
+    if (cldEff !== null) next.claudeEffectivePct = cldEff;
+    next.expiredWindowRolledOver = true;
+  }
+
+  return rolled || cleanedUnused ? next : quota;
+}
+
 async function callCloudCodeEndpoint(verb, accessToken, bodyObj) {
   const bodyStr = JSON.stringify(bodyObj || {});
   const headers = {
@@ -914,8 +1339,13 @@ async function callCloudCodeEndpoint(verb, accessToken, bodyObj) {
     'Content-Length': Buffer.byteLength(bodyStr, 'utf8')
   };
 
+  const hostsToTry =
+    preferredCloudCodeHost && CLOUD_CODE_HOSTS.includes(preferredCloudCodeHost)
+      ? [preferredCloudCodeHost, ...CLOUD_CODE_HOSTS.filter((h) => h !== preferredCloudCodeHost)]
+      : CLOUD_CODE_HOSTS;
+
   let lastRes = null;
-  for (const host of CLOUD_CODE_HOSTS) {
+  for (const host of hostsToTry) {
     try {
       const res = await requestHttps(`${host}/v1internal:${verb}`, {
         method: 'POST',
@@ -925,6 +1355,7 @@ async function callCloudCodeEndpoint(verb, accessToken, bodyObj) {
       });
       lastRes = res;
       if (res.statusCode >= 200 && res.statusCode < 300) {
+        preferredCloudCodeHost = host;
         return { ok: true, statusCode: res.statusCode, data: JSON.parse(res.body || '{}') };
       }
       if (res.statusCode === 403 || res.statusCode === 401) {
@@ -946,7 +1377,125 @@ async function callCloudCodeEndpoint(verb, accessToken, bodyObj) {
   };
 }
 
-async function pollSingleAccountRemoteState(accessToken, knownProjectId = '') {
+function extractCloudCompanionProjectId(raw) {
+  if (!raw) return '';
+  if (typeof raw === 'string') return raw.trim();
+  if (typeof raw === 'object' && raw.id) return String(raw.id).trim();
+  return '';
+}
+
+async function ensureCloudCodeAccountOnboarded(loadData, accessToken, hostVer) {
+  let activeLoadData = loadData || {};
+  let projectId = extractCloudCompanionProjectId(activeLoadData?.cloudaicompanionProject);
+  if (projectId) {
+    return { projectId, loadData: activeLoadData };
+  }
+
+  const allowedTiers = Array.isArray(activeLoadData?.allowedTiers)
+    ? activeLoadData.allowedTiers
+    : [];
+  if (allowedTiers.length === 0) {
+    return { projectId: '', loadData: activeLoadData };
+  }
+
+  const defaultTier =
+    allowedTiers.find((t) => t && (t.isDefault || t.is_default)) || allowedTiers[0] || null;
+  const tierId = String(defaultTier?.id || 'free-tier').trim();
+
+  try {
+    const onboardRes = await callCloudCodeEndpoint('onboardUser', accessToken, {
+      tierId,
+      metadata: {
+        ideType: 'ANTIGRAVITY',
+        ide_type: 'ANTIGRAVITY',
+        platform: 'PLATFORM_UNSPECIFIED',
+        pluginType: 'GEMINI',
+        ide_version: hostVer,
+        ide_name: 'antigravity'
+      }
+    });
+    if (onboardRes.ok && onboardRes.data) {
+      projectId =
+        extractCloudCompanionProjectId(onboardRes.data?.response?.cloudaicompanionProject) ||
+        extractCloudCompanionProjectId(onboardRes.data?.cloudaicompanionProject);
+      if (!projectId || !onboardRes.data.done) {
+        await new Promise((r) => setTimeout(r, 650));
+        const reloadRes = await callCloudCodeEndpoint('loadCodeAssist', accessToken, {
+          metadata: {
+            ideType: 'ANTIGRAVITY',
+            ide_type: 'ANTIGRAVITY',
+            ide_version: hostVer,
+            ide_name: 'antigravity'
+          }
+        });
+        if (reloadRes.ok && reloadRes.data) {
+          activeLoadData = reloadRes.data;
+          projectId =
+            extractCloudCompanionProjectId(activeLoadData?.cloudaicompanionProject) || projectId;
+        }
+      }
+    }
+  } catch {}
+
+  return { projectId, loadData: activeLoadData };
+}
+
+function buildRemoteForbiddenOutcome(projectId, tierInfo, cls, fallbackStatus, loadCodeAssistRan) {
+  const qStatus = cls ? (cls.isTosDisabled ? 'tos_disabled' : 'forbidden') : 'error';
+  const appealUrl = cls ? cls.appealUrl : '';
+  const statusMessage = cls ? cls.statusMessage : `HTTP ${fallbackStatus || 'ERR'}`;
+  return {
+    projectId,
+    tier: tierInfo?.tier || '',
+    tierName: tierInfo?.tierName || '',
+    loadCodeAssistRan: Boolean(loadCodeAssistRan),
+    healthStatus: qStatus,
+    appealUrl,
+    statusMessage,
+    quota: {
+      updatedAt: Date.now(),
+      status: qStatus,
+      healthStatus: qStatus,
+      ...(cls?.reason ? { reason: cls.reason } : {}),
+      statusMessage,
+      appealUrl,
+      groups: []
+    }
+  };
+}
+
+async function pollSingleAccountRemoteState(
+  accessToken,
+  knownProjectId = '',
+  { knownTier = '', knownTierName = '', skipLoadCodeAssist = false } = {}
+) {
+  const cleanKnownProjectId = String(knownProjectId || '').trim();
+  const knownTierInfo = { tier: knownTier || '', tierName: knownTierName || '' };
+  let summaryRes = null;
+
+  if (cleanKnownProjectId && skipLoadCodeAssist === true) {
+    summaryRes = await callCloudCodeEndpoint('retrieveUserQuotaSummary', accessToken, {
+      project: cleanKnownProjectId
+    });
+    if (!summaryRes.ok && summaryRes.statusCode === 403) {
+      const sumCls = classifyUpstreamForbiddenError(summaryRes.errorJson, 403);
+      if (sumCls.isTosDisabled) {
+        return buildRemoteForbiddenOutcome(cleanKnownProjectId, knownTierInfo, sumCls, 403, false);
+      }
+    }
+    if (summaryRes.ok && Array.isArray(summaryRes.data?.groups) && summaryRes.data.groups.length > 0) {
+      return {
+        projectId: cleanKnownProjectId,
+        ...knownTierInfo,
+        loadCodeAssistRan: false,
+        healthStatus: 'healthy',
+        appealUrl: '',
+        statusMessage: '',
+        quota: normalizeCloudQuotaSummary(summaryRes.data, null)
+      };
+    }
+  }
+
   const hostVer = getInstalledAntigravityVersion();
   const loadRes = await callCloudCodeEndpoint('loadCodeAssist', accessToken, {
     metadata: {
@@ -959,62 +1508,47 @@ async function pollSingleAccountRemoteState(accessToken, knownProjectId = '') {
 
   if (!loadRes.ok && loadRes.statusCode === 403) {
     const cls = classifyUpstreamForbiddenError(loadRes.errorJson, 403);
-    const qStatus = cls.isTosDisabled ? 'tos_disabled' : 'forbidden';
-    return {
-      projectId: knownProjectId,
-      tier: '',
-      tierName: '',
-      healthStatus: cls.healthStatus,
-      appealUrl: cls.appealUrl,
-      statusMessage: cls.statusMessage,
-      quota: {
-        updatedAt: Date.now(),
-        status: qStatus,
-        healthStatus: cls.healthStatus,
-        reason: cls.reason,
-        statusMessage: cls.statusMessage,
-        appealUrl: cls.appealUrl,
-        groups: []
-      }
-    };
+    return buildRemoteForbiddenOutcome(cleanKnownProjectId, { tier: '', tierName: '' }, cls, 403, false);
   }
 
-  const projectId = String(loadRes.data?.cloudaicompanionProject || knownProjectId || '').trim();
-  const tierInfo = loadRes.ok ? normalizeTierLabel(loadRes.data) : { tier: '', tierName: '' };
+  let effectiveLoadData = loadRes.data || {};
+  let projectId =
+    extractCloudCompanionProjectId(effectiveLoadData?.cloudaicompanionProject) || cleanKnownProjectId;
+  if (loadRes.ok && !projectId) {
+    const onboarded = await ensureCloudCodeAccountOnboarded(effectiveLoadData, accessToken, hostVer);
+    effectiveLoadData = onboarded.loadData || effectiveLoadData;
+    projectId = onboarded.projectId || projectId;
+  }
+  const tierInfo = loadRes.ok ? normalizeTierLabel(effectiveLoadData) : knownTierInfo;
+  const loadCodeAssistRan = Boolean(loadRes.ok);
 
-  let summaryRes = await callCloudCodeEndpoint(
-    'retrieveUserQuotaSummary',
-    accessToken,
-    projectId ? { project: projectId } : {}
-  );
-  if (!summaryRes.ok && summaryRes.statusCode === 403) {
-    const sumCls = classifyUpstreamForbiddenError(summaryRes.errorJson, 403);
-    if (sumCls.isTosDisabled) {
-      return {
-        projectId,
-        ...tierInfo,
-        healthStatus: 'tos_disabled',
-        appealUrl: sumCls.appealUrl,
-        statusMessage: sumCls.statusMessage,
-        quota: {
-          updatedAt: Date.now(),
-          status: 'tos_disabled',
-          healthStatus: 'tos_disabled',
-          reason: sumCls.reason,
-          statusMessage: sumCls.statusMessage,
-          appealUrl: sumCls.appealUrl,
-          groups: []
+  if (!summaryRes || (!summaryRes.ok && (projectId !== cleanKnownProjectId || summaryRes.statusCode === 403))) {
+    summaryRes = await callCloudCodeEndpoint(
+      'retrieveUserQuotaSummary',
+      accessToken,
+      projectId ? { project: projectId } : {}
+    );
+    if (!summaryRes.ok && summaryRes.statusCode === 403) {
+      const sumCls = classifyUpstreamForbiddenError(summaryRes.errorJson, 403);
+      if (sumCls.isTosDisabled) {
+        return buildRemoteForbiddenOutcome(projectId, tierInfo, sumCls, 403, loadCodeAssistRan);
+      }
+      if (projectId) {
+        summaryRes = await callCloudCodeEndpoint('retrieveUserQuotaSummary', accessToken, {});
+        if (!summaryRes.ok && summaryRes.statusCode === 403) {
+          const retryCls = classifyUpstreamForbiddenError(summaryRes.errorJson, 403);
+          if (retryCls.isTosDisabled) {
+            return buildRemoteForbiddenOutcome(projectId, tierInfo, retryCls, 403, loadCodeAssistRan);
+          }
         }
-      };
-    }
-    if (projectId) {
-      summaryRes = await callCloudCodeEndpoint('retrieveUserQuotaSummary', accessToken, {});
+      }
     }
   }
 
   let modelsData = null;
+  let modRes = null;
   if (!summaryRes.ok || !Array.isArray(summaryRes.data?.groups) || summaryRes.data.groups.length === 0) {
-    let modRes = await callCloudCodeEndpoint(
+    modRes = await callCloudCodeEndpoint(
       'fetchAvailableModels',
       accessToken,
       projectId ? { project: projectId } : {}
@@ -1022,60 +1556,45 @@ async function pollSingleAccountRemoteState(accessToken, knownProjectId = '') {
     if (!modRes.ok && modRes.statusCode === 403) {
       const modCls = classifyUpstreamForbiddenError(modRes.errorJson, 403);
       if (modCls.isTosDisabled) {
-        return {
-          projectId,
-          ...tierInfo,
-          healthStatus: 'tos_disabled',
-          appealUrl: modCls.appealUrl,
-          statusMessage: modCls.statusMessage,
-          quota: {
-            updatedAt: Date.now(),
-            status: 'tos_disabled',
-            healthStatus: 'tos_disabled',
-            reason: modCls.reason,
-            statusMessage: modCls.statusMessage,
-            appealUrl: modCls.appealUrl,
-            groups: []
-          }
-        };
+        return buildRemoteForbiddenOutcome(projectId, tierInfo, modCls, 403, loadCodeAssistRan);
       }
       if (projectId) {
         modRes = await callCloudCodeEndpoint('fetchAvailableModels', accessToken, {});
+        if (!modRes.ok && modRes.statusCode === 403) {
+          const retryModCls = classifyUpstreamForbiddenError(modRes.errorJson, 403);
+          if (retryModCls.isTosDisabled) {
+            return buildRemoteForbiddenOutcome(projectId, tierInfo, retryModCls, 403, loadCodeAssistRan);
+          }
+        }
       }
     }
     if (modRes.ok) modelsData = modRes.data;
   }
 
   if (!summaryRes.ok && !modelsData) {
-    const fallbackCls =
+    const errSource =
       summaryRes.statusCode === 403
-        ? classifyUpstreamForbiddenError(summaryRes.errorJson, 403)
+        ? summaryRes
+        : modRes?.statusCode === 403
+        ? modRes
+        : summaryRes;
+    const fallbackCls =
+      errSource.statusCode === 403
+        ? classifyUpstreamForbiddenError(errSource.errorJson, 403)
         : null;
-    const isTos = Boolean(fallbackCls?.isTosDisabled);
-    const appealUrl = fallbackCls ? fallbackCls.appealUrl : '';
-    const statusMessage = fallbackCls
-      ? fallbackCls.statusMessage
-      : `HTTP ${summaryRes.statusCode || 'ERR'}`;
-    return {
+    return buildRemoteForbiddenOutcome(
       projectId,
-      ...tierInfo,
-      healthStatus: isTos ? 'tos_disabled' : summaryRes.statusCode === 403 ? 'forbidden' : 'error',
-      appealUrl,
-      statusMessage,
-      quota: {
-        updatedAt: Date.now(),
-        status: isTos ? 'tos_disabled' : summaryRes.statusCode === 403 ? 'forbidden' : 'error',
-        healthStatus: isTos ? 'tos_disabled' : summaryRes.statusCode === 403 ? 'forbidden' : 'error',
-        statusMessage,
-        appealUrl,
-        groups: []
-      }
-    };
+      tierInfo,
+      fallbackCls,
+      errSource.statusCode,
+      loadCodeAssistRan
+    );
   }
 
   return {
     projectId,
     ...tierInfo,
+    loadCodeAssistRan,
     healthStatus: 'healthy',
     appealUrl: '',
     statusMessage: '',
@@ -1094,7 +1613,7 @@ function isAccountTosDisabled(acc) {
 
 function scoreAccountCandidate(acc) {
   if (!acc || acc.disabled || isAccountTosDisabled(acc)) return -1;
-  const q = acc.quota;
+  const q = applyQuotaWindowRollover(acc.quota);
   if (
     q &&
     (q.status === 'tos_disabled' ||
@@ -1203,6 +1722,7 @@ function upsertVaultAccount({
   projectId,
   tier,
   tierName,
+  tierCheckedAt = 0,
   quota,
   consent,
   source = 'oauth'
@@ -1256,6 +1776,7 @@ function upsertVaultAccount({
     projectId: String(projectId || prev?.projectId || '').trim(),
     tier: String(tier || prev?.tier || '').trim(),
     tierName: String(tierName || prev?.tierName || '').trim(),
+    tierCheckedAt: Number(tierCheckedAt) || Number(prev?.tierCheckedAt || 0),
     tokenFingerprint: fp || prev?.tokenFingerprint || '',
     encryptedTokens: encryptTokenBundle(tokenBundle),
     quota: mergedQuota,
@@ -1276,7 +1797,7 @@ function upsertVaultAccount({
 
 async function syncActiveSystemAccountIntoVault({ enrichRemote = false } = {}) {
   const sysCred = readDesktopSystemCredential();
-  const cliCred = readCliCredential();
+  const cliCred = readCliCredential({ sysCredSnapshot: sysCred });
   const consent = snapshotDesktopConsent();
   const vault = readRawVault();
 
@@ -1325,6 +1846,7 @@ async function syncActiveSystemAccountIntoVault({ enrichRemote = false } = {}) {
         projectId: remoteMeta?.projectId || sysCred.projectId || existing?.projectId || '',
         tier: remoteMeta?.tier || existing?.tier || '',
         tierName: remoteMeta?.tierName || existing?.tierName || '',
+        tierCheckedAt: remoteMeta?.loadCodeAssistRan ? Date.now() : 0,
         quota: remoteMeta?.quota || existing?.quota || null,
         consent:
           consent && (!profile.email || consent.email.toLowerCase() === profile.email.toLowerCase())
@@ -1346,15 +1868,26 @@ async function syncActiveSystemAccountIntoVault({ enrichRemote = false } = {}) {
   return { sysCred, cliCred };
 }
 
-function toPublicAccountView(record, activeState = {}) {
-  const isDesktop =
+function isRecordActiveInDesktop(record, activeState = {}) {
+  if (!record || activeState.desktopSignedOut) return false;
+  if (activeState.liveDesktopEmail) {
+    return Boolean(
+      record.email && record.email.toLowerCase() === activeState.liveDesktopEmail.toLowerCase()
+    );
+  }
+  return (
     Boolean(activeState.desktopFp && record.tokenFingerprint === activeState.desktopFp) ||
     Boolean(
       !activeState.desktopFp &&
         activeState.desktopEmail &&
         record.email &&
         record.email.toLowerCase() === activeState.desktopEmail.toLowerCase()
-    );
+    )
+  );
+}
+
+function toPublicAccountView(record, activeState = {}) {
+  const isDesktop = isRecordActiveInDesktop(record, activeState);
   const isCli =
     Boolean(activeState.cliFp && record.tokenFingerprint === activeState.cliFp) ||
     Boolean(
@@ -1365,6 +1898,7 @@ function toPublicAccountView(record, activeState = {}) {
     );
 
   const health = resolveAccountHealthFields(record);
+  const effectiveQuota = record.quota ? applyQuotaWindowRollover(record.quota) : null;
 
   return {
     id: record.id,
@@ -1382,14 +1916,14 @@ function toPublicAccountView(record, activeState = {}) {
     activeInDesktop: isDesktop,
     activeInCli: isCli,
     hasDedicatedCliToken: Boolean(activeState.dedicatedCliFile),
-    quota: record.quota || null,
+    quota: effectiveQuota,
     recommendScore: typeof record._recommendScore === 'number' ? record._recommendScore : 0,
     createdAt: record.createdAt || 0,
     updatedAt: record.updatedAt || 0
   };
 }
 
-async function listVaultAccounts({ syncCurrent = true } = {}) {
+async function listVaultAccounts({ syncCurrent = true, activeDesktopEmail = '' } = {}) {
   let sysCred = null;
   let cliCred = null;
   if (syncCurrent) {
@@ -1398,11 +1932,21 @@ async function listVaultAccounts({ syncCurrent = true } = {}) {
     cliCred = synced.cliCred;
   } else {
     sysCred = readDesktopSystemCredential();
-    cliCred = readCliCredential();
+    cliCred = readCliCredential({ sysCredSnapshot: sysCred });
   }
 
+  const hintRaw = String(activeDesktopEmail || '').trim();
+  const desktopSignedOut = hintRaw === '__signed_out__';
+  const liveDesktopEmail = !desktopSignedOut && hintRaw.includes('@') ? hintRaw.toLowerCase() : '';
+
   const vault = readRawVault();
+  const hasLiveMatchInVault = liveDesktopEmail
+    ? vault.accounts.some((a) => a.email && a.email.toLowerCase() === liveDesktopEmail)
+    : false;
+
   const activeState = {
+    desktopSignedOut,
+    liveDesktopEmail: hasLiveMatchInVault ? liveDesktopEmail : '',
     desktopFp: sysCred?.fingerprint || '',
     desktopEmail: sysCred?.email || '',
     cliFp: cliCred?.fingerprint || '',
@@ -1410,13 +1954,7 @@ async function listVaultAccounts({ syncCurrent = true } = {}) {
     dedicatedCliFile: Boolean(cliCred?.dedicatedCliFile)
   };
 
-  const activeDesktopAcc = vault.accounts.find(
-    (a) =>
-      (activeState.desktopFp && a.tokenFingerprint === activeState.desktopFp) ||
-      (activeState.desktopEmail &&
-        a.email &&
-        a.email.toLowerCase() === activeState.desktopEmail.toLowerCase())
-  );
+  const activeDesktopAcc = vault.accounts.find((a) => isRecordActiveInDesktop(a, activeState));
   const recommendation = computeSmartRecommendation(vault.accounts, activeDesktopAcc?.id || '');
   const accounts = vault.accounts.map((r) => toPublicAccountView(r, activeState));
 
@@ -1456,6 +1994,7 @@ async function enrollAccountFromRefreshToken(rawRefreshToken, hints = {}) {
     projectId: remote.projectId || hints.projectId || '',
     tier: remote.tier || hints.tier || '',
     tierName: remote.tierName || hints.tierName || '',
+    tierCheckedAt: remote.loadCodeAssistRan ? Date.now() : 0,
     quota: remote.quota,
     source: hints.source || 'import'
   });
@@ -1478,7 +2017,7 @@ function renderOAuthCallbackHtml(ok, detailText) {
 }
 
 async function finalizeOAuthCodeExchange(session, code, stateParam) {
-  if (stateParam && stateParam !== session.state) {
+  if (stateParam && session.state && stateParam !== session.state) {
     throw new Error('OAuth CSRF state mismatch');
   }
   const client = OAUTH_CLIENTS.consumer;
@@ -1487,7 +2026,8 @@ async function finalizeOAuthCodeExchange(session, code, stateParam) {
     client_secret: client.clientSecret,
     code,
     redirect_uri: session.redirectUri,
-    grant_type: 'authorization_code'
+    grant_type: 'authorization_code',
+    ...(session.codeVerifier ? { code_verifier: session.codeVerifier } : {})
   });
   if (!exchanged.refreshToken) {
     throw new Error('Google did not return a refresh_token (please ensure prompt=consent was completed)');
@@ -1502,6 +2042,7 @@ async function finalizeOAuthCodeExchange(session, code, stateParam) {
     projectId: remote.projectId,
     tier: remote.tier,
     tierName: remote.tierName,
+    tierCheckedAt: remote.loadCodeAssistRan ? Date.now() : 0,
     quota: remote.quota,
     source: 'oauth'
   });
@@ -1512,22 +2053,42 @@ async function finalizeOAuthCodeExchange(session, code, stateParam) {
   return saved;
 }
 
+function pruneStaleOAuthSessions() {
+  const now = Date.now();
+  for (const [id, sess] of activeOAuthSessions.entries()) {
+    if (now > Number(sess?.retainUntil || 0)) {
+      try {
+        sess.cleanup?.();
+      } catch {}
+      activeOAuthSessions.delete(id);
+    }
+  }
+}
+
 function startOAuthLoginSession() {
+  pruneStaleOAuthSessions();
   return new Promise((resolve, reject) => {
     const sessionId = crypto.randomBytes(12).toString('hex');
     const csrfState = crypto.randomBytes(16).toString('hex');
+    const codeVerifier = crypto.randomBytes(32).toString('base64url');
+    const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
     const servers = [];
+    const now = Date.now();
 
     const session = {
       sessionId,
       state: csrfState,
+      codeVerifier,
+      codeChallenge,
       status: 'pending',
       error: '',
       accountId: '',
       accountEmail: '',
       redirectUri: '',
       authUrl: '',
-      expiresAt: Date.now() + 10 * 60 * 1000,
+      createdAt: now,
+      expiresAt: now + 10 * 60 * 1000,
+      retainUntil: now + 30 * 60 * 1000,
       cleanup() {
         clearTimeout(session.timer);
         for (const srv of servers) {
@@ -1541,7 +2102,7 @@ function startOAuthLoginSession() {
     const handler = async (req, res) => {
       try {
         const parsed = new URL(req.url || '/', 'http://localhost');
-        if (parsed.pathname !== '/oauth-callback') {
+        if (parsed.pathname !== '/auth/callback' && parsed.pathname !== '/oauth-callback') {
           res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('Not Found');
           return;
@@ -1588,7 +2149,7 @@ function startOAuthLoginSession() {
         servers.push(v6Server);
       } catch {}
 
-      session.redirectUri = `http://localhost:${port}/oauth-callback`;
+      session.redirectUri = `http://localhost:${port}/auth/callback`;
       const authParams = new URLSearchParams({
         client_id: OAUTH_CLIENTS.consumer.clientId,
         redirect_uri: session.redirectUri,
@@ -1597,7 +2158,9 @@ function startOAuthLoginSession() {
         access_type: 'offline',
         prompt: 'consent',
         include_granted_scopes: 'true',
-        state: csrfState
+        state: csrfState,
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256'
       });
       session.authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${authParams.toString()}`;
       session.timer = setTimeout(() => {
@@ -1634,26 +2197,59 @@ function getOAuthSessionStatus(sessionId) {
   };
 }
 
+function cancelOAuthLoginSession(sessionId) {
+  const id = String(sessionId || '');
+  const session = activeOAuthSessions.get(id);
+  if (!session) return { ok: true, found: false };
+  try {
+    session.cleanup?.();
+  } catch {}
+  if (session.status === 'pending') {
+    session.status = 'canceled';
+  }
+  activeOAuthSessions.delete(id);
+  return { ok: true, found: true };
+}
+
+function resolveRedeemableOAuthSession(sessionId = '', stateParam = '') {
+  pruneStaleOAuthSessions();
+  let session = sessionId ? activeOAuthSessions.get(String(sessionId)) : null;
+  if (session && stateParam && session.state && session.state !== stateParam) {
+    session = null;
+  }
+  if (!session && stateParam) {
+    for (const candidate of activeOAuthSessions.values()) {
+      if (candidate.state === stateParam) {
+        session = candidate;
+        break;
+      }
+    }
+  }
+  if (!session && !stateParam) {
+    let latest = null;
+    for (const candidate of activeOAuthSessions.values()) {
+      if (candidate.status !== 'pending' && candidate.status !== 'expired') continue;
+      if (!latest || (candidate.createdAt || 0) > (latest.createdAt || 0)) {
+        latest = candidate;
+      }
+    }
+    session = latest;
+  }
+  return session || null;
+}
+
 async function completeManualOAuthOrImport(rawPayload, sessionId = '') {
   const trimmed = String(rawPayload || '').trim();
   if (!trimmed) {
     throw new Error('Input payload is empty');
   }
 
-  // Case 1: Pasted localhost OAuth callback URL containing ?code=...
+  // Case 1a: Pasted localhost OAuth callback URL containing ?code=...
   if (/^https?:\/\//i.test(trimmed) && trimmed.includes('code=')) {
     const parsedUrl = new URL(trimmed);
     const code = parsedUrl.searchParams.get('code');
     const stateParam = parsedUrl.searchParams.get('state') || '';
-    let session = sessionId ? activeOAuthSessions.get(sessionId) : null;
-    if (!session && stateParam) {
-      for (const candidate of activeOAuthSessions.values()) {
-        if (candidate.state === stateParam) {
-          session = candidate;
-          break;
-        }
-      }
-    }
+    let session = resolveRedeemableOAuthSession(sessionId, stateParam);
     if (!session) {
       const originPort = parsedUrl.port ? `:${parsedUrl.port}` : '';
       session = {
@@ -1664,6 +2260,29 @@ async function completeManualOAuthOrImport(rawPayload, sessionId = '') {
       };
     }
     const saved = await finalizeOAuthCodeExchange(session, code, stateParam);
+    return { importedCount: 1, emails: [saved.email] };
+  }
+
+  // Case 1b: Pasted query fragment ("?code=4/...&state=...") or bare Google authorization code ("4/...")
+  if (
+    (/^\??(?:[^=\s]+=.+&)*code=4\//.test(trimmed) || /^4\/[0-9A-Za-z_-]{10,}$/.test(trimmed)) &&
+    !trimmed.startsWith('{') &&
+    !trimmed.startsWith('[')
+  ) {
+    let code = trimmed;
+    let stateParam = '';
+    if (trimmed.includes('code=')) {
+      const qs = new URLSearchParams(trimmed.startsWith('?') ? trimmed.slice(1) : trimmed);
+      code = qs.get('code') || '';
+      stateParam = qs.get('state') || '';
+    }
+    const session = resolveRedeemableOAuthSession(sessionId, stateParam);
+    if (!session || !session.redirectUri) {
+      throw new Error(
+        'No active OAuth login session found for this authorization code; start OAuth login first or paste the full callback URL'
+      );
+    }
+    const saved = await finalizeOAuthCodeExchange(session, code, stateParam || session.state);
     return { importedCount: 1, emails: [saved.email] };
   }
 
@@ -1726,14 +2345,6 @@ async function completeManualOAuthOrImport(rawPayload, sessionId = '') {
   return { importedCount: emails.length, emails };
 }
 
-function sleepJitterMs(minMs = 1000, maxMs = 2200) {
-  const lo = Math.max(0, Math.floor(minMs));
-  const hi = Math.max(lo, Math.floor(maxMs));
-  const waitMs = lo === hi ? lo : lo + crypto.randomInt(0, hi - lo + 1);
-  if (waitMs <= 0) return Promise.resolve();
-  return new Promise((resolve) => setTimeout(resolve, waitMs));
-}
-
 function casUpdateVaultAccount(accountId, expectedTokenState = null, mutator) {
   const latestVault = readRawVault();
   const idx = latestVault.accounts.findIndex((a) => a.id === String(accountId || ''));
@@ -1759,42 +2370,53 @@ function casUpdateVaultAccount(accountId, expectedTokenState = null, mutator) {
 
 let inFlightBulkRefresh = null;
 
-async function refreshAccountsQuotaImpl({ accountId = '', jitterRangeMs = [1000, 2200] } = {}) {
+async function refreshAccountsQuotaImpl({
+  accountId = '',
+  activeDesktopEmail = '',
+  forceAll = false
+} = {}) {
   await syncActiveSystemAccountIntoVault({ enrichRemote: false });
   const initialVault = readRawVault();
+  const activeEmailLower =
+    activeDesktopEmail && activeDesktopEmail !== '__signed_out__' && activeDesktopEmail.includes('@')
+      ? String(activeDesktopEmail).trim().toLowerCase()
+      : '';
+  const nowMs = Date.now();
+  const shouldSkipFreshActive = (acc) => {
+    if (accountId || forceAll || !activeEmailLower) return false;
+    if (String(acc.email || '').trim().toLowerCase() !== activeEmailLower) return false;
+    const q = acc.quota;
+    return Boolean(
+      q &&
+        q.status === 'ok' &&
+        Array.isArray(q.groups) &&
+        q.groups.length > 0 &&
+        nowMs - Number(q.updatedAt || 0) < 90000
+    );
+  };
+
   const targetIds = (
     accountId
       ? initialVault.accounts.filter((a) => a.id === accountId && !isAccountTosDisabled(a))
-      : initialVault.accounts.filter((a) => !a.disabled && !isAccountTosDisabled(a))
+      : initialVault.accounts.filter(
+          (a) => !a.disabled && !isAccountTosDisabled(a) && !shouldSkipFreshActive(a)
+        )
   ).map((a) => a.id);
 
-  const minJitter = Array.isArray(jitterRangeMs) ? Number(jitterRangeMs[0]) : 1000;
-  const maxJitter = Array.isArray(jitterRangeMs) ? Number(jitterRangeMs[1]) : 2200;
-
-  let polledCount = 0;
-  for (let i = 0; i < targetIds.length; i++) {
-    const targetId = targetIds[i];
-    if (polledCount > 0) {
-      await sleepJitterMs(
-        Number.isFinite(minJitter) ? minJitter : 1000,
-        Number.isFinite(maxJitter) ? maxJitter : 2200
-      );
-    }
-
+  const refreshSingleTarget = async (targetId) => {
     const preVault = readRawVault();
     const accSnapshot = preVault.accounts.find((a) => a.id === targetId);
-    if (!accSnapshot) continue;
-    if (isAccountTosDisabled(accSnapshot)) continue;
-    if (!accountId && accSnapshot.disabled) continue;
+    if (!accSnapshot) return;
+    if (isAccountTosDisabled(accSnapshot)) return;
+    if (!accountId && accSnapshot.disabled) return;
 
     const expectedState = {
       tokenFingerprint: accSnapshot.tokenFingerprint || '',
       encryptedTokens: accSnapshot.encryptedTokens || ''
     };
     const bundle = decryptTokenBundle(expectedState.encryptedTokens);
-    if (!bundle || !bundle.refreshToken) continue;
+    if (!bundle || !bundle.refreshToken) return;
 
-    polledCount += 1;
     try {
       let activeBundle = bundle;
       let refreshedEncrypted = '';
@@ -1812,9 +2434,19 @@ async function refreshAccountsQuotaImpl({ accountId = '', jitterRangeMs = [1000,
         } catch {}
       }
 
+      const skipLoadCodeAssist = Boolean(
+        accSnapshot.projectId &&
+          accSnapshot.tier &&
+          Date.now() - Number(accSnapshot.tierCheckedAt || 0) < 12 * 3600 * 1000
+      );
       const remote = await pollSingleAccountRemoteState(
         activeBundle.accessToken,
-        accSnapshot.projectId
+        accSnapshot.projectId,
+        {
+          knownTier: accSnapshot.tier || '',
+          knownTierName: accSnapshot.tierName || '',
+          skipLoadCodeAssist
+        }
       );
 
       casUpdateVaultAccount(targetId, expectedState, (curAcc) => {
@@ -1830,6 +2462,9 @@ async function refreshAccountsQuotaImpl({ accountId = '', jitterRangeMs = [1000,
         if (remote.projectId) curAcc.projectId = remote.projectId;
         if (remote.tier) curAcc.tier = remote.tier;
         if (remote.tierName) curAcc.tierName = remote.tierName;
+        if (remote.loadCodeAssistRan) {
+          curAcc.tierCheckedAt = Date.now();
+        }
         curAcc.quota = remote.quota;
         if (remote.healthStatus === 'tos_disabled' || remote.quota?.status === 'tos_disabled') {
           curAcc.healthStatus = 'tos_disabled';
@@ -1865,22 +2500,49 @@ async function refreshAccountsQuotaImpl({ accountId = '', jitterRangeMs = [1000,
         };
       });
     }
+  };
+
+  const POOL_CONCURRENCY = 4;
+  const workerCount = Math.min(POOL_CONCURRENCY, targetIds.length);
+  const staggerWorkers = targetIds.length > 4;
+  let nextIdx = 0;
+  if (workerCount > 0) {
+    await Promise.all(
+      Array.from({ length: workerCount }, async (_, workerIdx) => {
+        if (staggerWorkers && workerIdx > 0) {
+          await new Promise((r) => setTimeout(r, 60 * workerIdx));
+        }
+        while (nextIdx < targetIds.length) {
+          const idx = nextIdx;
+          nextIdx += 1;
+          await refreshSingleTarget(targetIds[idx]);
+        }
+      })
+    );
   }
 
-  return listVaultAccounts({ syncCurrent: false });
+  return listVaultAccounts({ syncCurrent: false, activeDesktopEmail });
 }
 
 async function refreshAccountsQuota(options = {}) {
   const accountId = String(options?.accountId || '').trim();
+  const activeDesktopEmail = String(options?.activeDesktopEmail || '').trim();
+  const forceAll = Boolean(options?.forceAll);
   if (!accountId) {
-    if (inFlightBulkRefresh) return inFlightBulkRefresh;
-    const run = refreshAccountsQuotaImpl(options).finally(() => {
+    if (inFlightBulkRefresh && !forceAll) {
+      const res = await inFlightBulkRefresh;
+      if (activeDesktopEmail) {
+        return listVaultAccounts({ syncCurrent: false, activeDesktopEmail });
+      }
+      return res;
+    }
+    const run = refreshAccountsQuotaImpl({ ...options, forceAll }).finally(() => {
       if (inFlightBulkRefresh === run) inFlightBulkRefresh = null;
     });
     inFlightBulkRefresh = run;
     return run;
   }
-  return refreshAccountsQuotaImpl(options);
+  return refreshAccountsQuotaImpl({ ...options, forceAll });
 }
 
 const refreshAllAccountsQuota = refreshAccountsQuota;
@@ -1889,8 +2551,13 @@ function convertLiveRendererQuotaToVaultQuota(liveQuota, prevQuota = null) {
   if (!liveQuota || !Array.isArray(liveQuota.groups) || liveQuota.groups.length === 0) {
     return null;
   }
-  const gem = liveQuota.groups.find((g) => g.id === 'gemini');
-  const cld = liveQuota.groups.find((g) => g.id !== 'gemini');
+  const gem = liveQuota.groups.find(
+    (g) => g.id === 'gemini' || /gemini/i.test(g.zhTitle || g.enTitle || g.displayName || '')
+  );
+  const cld = liveQuota.groups.find(
+    (g) =>
+      g.id === 'third-party' || /claude|gpt/i.test(g.zhTitle || g.enTitle || g.displayName || '')
+  );
   const pick = (grp) => {
     if (!grp || !Array.isArray(grp.buckets)) {
       return { p5: null, r5: 0, pw: null, rw: 0, eff: null };
@@ -1910,31 +2577,67 @@ function convertLiveRendererQuotaToVaultQuota(liveQuota, prevQuota = null) {
   };
   const g = pick(gem);
   const c = pick(cld);
-  return {
+  return applyQuotaWindowRollover({
     ...(prevQuota || {}),
     updatedAt: Number(liveQuota.updatedAt) || Date.now(),
     status: 'ok',
     statusMessage: '',
     appealUrl: '',
-    gemini5hPct: g.p5 ?? prevQuota?.gemini5hPct ?? null,
-    gemini5hResetMs: g.r5 || prevQuota?.gemini5hResetMs || 0,
-    geminiWeekPct: g.pw ?? prevQuota?.geminiWeekPct ?? null,
-    geminiWeekResetMs: g.rw || prevQuota?.geminiWeekResetMs || 0,
-    geminiEffectivePct: g.eff ?? prevQuota?.geminiEffectivePct ?? null,
-    claude5hPct: c.p5 ?? prevQuota?.claude5hPct ?? null,
-    claude5hResetMs: c.r5 || prevQuota?.claude5hResetMs || 0,
-    claudeWeekPct: c.pw ?? prevQuota?.claudeWeekPct ?? null,
-    claudeWeekResetMs: c.rw || prevQuota?.claudeWeekResetMs || 0,
-    claudeEffectivePct: c.eff ?? prevQuota?.claudeEffectivePct ?? null
-  };
+    gemini5hPct: g.p5 !== null ? g.p5 : (prevQuota?.gemini5hPct ?? null),
+    gemini5hResetMs: g.p5 !== null ? g.r5 : (prevQuota?.gemini5hResetMs || 0),
+    geminiWeekPct: g.pw !== null ? g.pw : (prevQuota?.geminiWeekPct ?? null),
+    geminiWeekResetMs: g.pw !== null ? g.rw : (prevQuota?.geminiWeekResetMs || 0),
+    geminiEffectivePct: g.eff !== null ? g.eff : (prevQuota?.geminiEffectivePct ?? null),
+    claude5hPct: c.p5 !== null ? c.p5 : (prevQuota?.claude5hPct ?? null),
+    claude5hResetMs: c.p5 !== null ? c.r5 : (prevQuota?.claude5hResetMs || 0),
+    claudeWeekPct: c.pw !== null ? c.pw : (prevQuota?.claudeWeekPct ?? null),
+    claudeWeekResetMs: c.pw !== null ? c.rw : (prevQuota?.claudeWeekResetMs || 0),
+    claudeEffectivePct: c.eff !== null ? c.eff : (prevQuota?.claudeEffectivePct ?? null)
+  });
+}
+
+async function syncLiveDesktopQuota({ activeEmail = '', liveQuota = null } = {}) {
+  const hintRaw = String(activeEmail || liveQuota?.accountEmail || '').trim();
+  const emailLower = hintRaw !== '__signed_out__' && hintRaw.includes('@') ? hintRaw.toLowerCase() : '';
+  if (emailLower && liveQuota && Array.isArray(liveQuota.groups) && liveQuota.groups.length > 0) {
+    const vault = readRawVault();
+    const acc = vault.accounts.find((a) => a.email && a.email.toLowerCase() === emailLower);
+    if (acc) {
+      casUpdateVaultAccount(acc.id, null, (curAcc) => {
+        const merged = convertLiveRendererQuotaToVaultQuota(liveQuota, curAcc.quota);
+        if (merged) {
+          curAcc.quota = merged;
+          if (curAcc.healthStatus === 'error') {
+            curAcc.healthStatus = 'healthy';
+            curAcc.statusMessage = '';
+          }
+        }
+      });
+    }
+  }
+  return listVaultAccounts({ syncCurrent: false, activeDesktopEmail: hintRaw });
 }
 
 async function switchActiveAccount(
   accountId,
-  { target = 'both', outgoingQuota = null, closeCliProcesses = false, cliPids = null } = {}
+  {
+    target = 'both',
+    outgoingQuota = null,
+    closeCliProcesses = false,
+    cliPids = null,
+    activeDesktopEmail = '',
+    requireCleanCli = false
+  } = {}
 ) {
+  if (requireCleanCli && !closeCliProcesses && target !== 'cli') {
+    const processes = listRunningAgyCliProcesses();
+    if (processes.length > 0) {
+      return { ok: true, requiresCliConfirmation: true, processes };
+    }
+  }
+
   // Always snapshot the currently active account first so manual logins are never lost
-  await syncActiveSystemAccountIntoVault({ enrichRemote: false });
+  const { sysCred, cliCred } = await syncActiveSystemAccountIntoVault({ enrichRemote: false });
 
   let closedCliCount = 0;
   if (closeCliProcesses && target !== 'cli') {
@@ -1991,6 +2694,16 @@ async function switchActiveAccount(
     } catch {}
   }
 
+  let switchOnboardedRemote = null;
+  if (!acc.projectId) {
+    try {
+      switchOnboardedRemote = await pollSingleAccountRemoteState(freshBundle.accessToken, '');
+      if (switchOnboardedRemote.projectId) acc.projectId = switchOnboardedRemote.projectId;
+      if (switchOnboardedRemote.tier) acc.tier = switchOnboardedRemote.tier;
+      if (switchOnboardedRemote.tierName) acc.tierName = switchOnboardedRemote.tierName;
+    } catch {}
+  }
+
   casUpdateVaultAccount(acc.id, expectedSwitchState, (curAcc) => {
     if (refreshedSwitchEncrypted) {
       curAcc.encryptedTokens = refreshedSwitchEncrypted;
@@ -2000,6 +2713,17 @@ async function switchActiveAccount(
       if (switchFetchedProf.email) curAcc.email = switchFetchedProf.email;
       if (switchFetchedProf.name && !curAcc.name) curAcc.name = switchFetchedProf.name;
       if (switchFetchedProf.picture && !curAcc.picture) curAcc.picture = switchFetchedProf.picture;
+    }
+    if (switchOnboardedRemote) {
+      if (switchOnboardedRemote.projectId) curAcc.projectId = switchOnboardedRemote.projectId;
+      if (switchOnboardedRemote.tier && !curAcc.tier) curAcc.tier = switchOnboardedRemote.tier;
+      if (switchOnboardedRemote.tierName && !curAcc.tierName) {
+        curAcc.tierName = switchOnboardedRemote.tierName;
+      }
+      if (switchOnboardedRemote.loadCodeAssistRan) {
+        curAcc.tierCheckedAt = Date.now();
+      }
+      if (switchOnboardedRemote.quota?.status === 'ok') curAcc.quota = switchOnboardedRemote.quota;
     }
     curAcc.lastSwitchedAt = Date.now();
   });
@@ -2019,14 +2743,16 @@ async function switchActiveAccount(
   const cfg = readConfig();
   if (target === 'cli') {
     writeCliCredential(tokenPayload, { forceCreateFile: true });
-    const view = await listVaultAccounts({ syncCurrent: false });
+    const view = await listVaultAccounts({ syncCurrent: false, activeDesktopEmail });
     return { ok: true, target: 'cli', switchedEmail: acc.email, ...view };
   }
 
   const switchRes = await performHotAccountSwitch(tokenPayload, {
     syncCli: target === 'both',
     savedConsent: acc.consent || null,
-    cdpPort: cfg.cdpPort || 9229
+    cdpPort: cfg.cdpPort || 9229,
+    prevSysCred: sysCred,
+    prevCliCred: cliCred
   });
 
   if (switchRes && (switchRes.syncedProfile || switchRes.liveQuota)) {
@@ -2062,7 +2788,7 @@ async function switchActiveAccount(
     }
   }
 
-  const view = await listVaultAccounts({ syncCurrent: false });
+  const view = await listVaultAccounts({ syncCurrent: false, activeDesktopEmail: acc.email });
   return {
     ...switchRes,
     target,
@@ -2072,7 +2798,7 @@ async function switchActiveAccount(
   };
 }
 
-function updateAccountMetadata(accountId, patch = {}) {
+function updateAccountMetadata(accountId, patch = {}, options = {}) {
   const vault = readRawVault();
   const acc = vault.accounts.find((a) => a.id === String(accountId || ''));
   if (!acc) {
@@ -2086,17 +2812,23 @@ function updateAccountMetadata(accountId, patch = {}) {
   }
   acc.updatedAt = Date.now();
   writeRawVault(vault);
-  return listVaultAccounts({ syncCurrent: false });
+  return listVaultAccounts({
+    syncCurrent: false,
+    activeDesktopEmail: options?.activeDesktopEmail || ''
+  });
 }
 
-function deleteVaultAccount(accountId) {
+function deleteVaultAccount(accountId, options = {}) {
   const vault = readRawVault();
   const before = vault.accounts.length;
   vault.accounts = vault.accounts.filter((a) => a.id !== String(accountId || ''));
   if (vault.accounts.length !== before) {
     writeRawVault(vault);
   }
-  return listVaultAccounts({ syncCurrent: false });
+  return listVaultAccounts({
+    syncCurrent: false,
+    activeDesktopEmail: options?.activeDesktopEmail || ''
+  });
 }
 
 function exportVaultBackup({ includeTokens = false } = {}) {
@@ -2136,6 +2868,9 @@ module.exports = {
   resolveOAuthClient,
   getInstalledAntigravityVersion,
   requestHttpsViaHttpConnectProxy,
+  clearProxyKeepAlivePool,
+  getProxyPoolStats,
+  pollSingleAccountRemoteState,
   sanitizeHttpsAppealUrl,
   classifyUpstreamForbiddenError,
   isAccountTosDisabled,
@@ -2145,14 +2880,17 @@ module.exports = {
   scoreAccountCandidate,
   computeSmartRecommendation,
   normalizeCloudQuotaSummary,
+  applyQuotaWindowRollover,
   toPublicAccountView,
   syncActiveSystemAccountIntoVault,
   listVaultAccounts,
   startOAuthLoginSession,
   getOAuthSessionStatus,
+  cancelOAuthLoginSession,
   completeManualOAuthOrImport,
   refreshAccountsQuota,
   refreshAllAccountsQuota,
+  syncLiveDesktopQuota,
   switchActiveAccount,
   updateAccountMetadata,
   deleteVaultAccount,

@@ -541,6 +541,7 @@ ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
   overlay.style.cssText = 'position:fixed;inset:0;z-index:5120;-webkit-app-region:no-drag;';
 
   const card = document.createElement('div');
+  card.setAttribute('data-browser-occluder', 'true');
   card.className = 'bg-background text-foreground rounded-xl border border-border shadow-2xl select-none';
   card.style.cssText =
     'position:fixed;width:308px;max-height:368px;padding:8px;display:flex;flex-direction:column;gap:6px;font-size:12px;z-index:5121;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.24));border-radius:12px;box-shadow:0 20px 48px -10px rgba(0,0,0,0.62);overflow:hidden;';
@@ -681,7 +682,7 @@ function resolveActiveConvoCliContext() {
     const st = store && typeof store.getState === 'function' ? store.getState() : null;
     if (st) {
       cascadeId =
-        (typeof window.yn === 'function' ? window.yn(st) : '') ||
+        (typeof ctx.getActiveCascadeId === 'function' ? ctx.getActiveCascadeId(st) : '') ||
         st.conversation?.convoState?.cascadeId ||
         '';
       const sum = cascadeId ? st.trajectorySummaries?.summaries?.[cascadeId] : null;
@@ -1026,11 +1027,10 @@ function collectSidebarMonitorData() {
   const indexes = (st && st.trajectorySummaries && st.trajectorySummaries.indexes) || {};
   const localTimes = (st && st.conversation && st.conversation.localLastViewedTimes) || {};
   const activeCid =
-    typeof window.yn === 'function' && st
-      ? window.yn(st)
-      : st && st.conversation && st.conversation.convoState
-      ? st.conversation.convoState.cascadeId
-      : null;
+    (typeof ctx.getActiveCascadeId === 'function'
+      ? ctx.getActiveCascadeId(st)
+      : st && st.conversation && st.conversation.convoState && st.conversation.convoState.cascadeId) ||
+    null;
   const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
   const hostHooks = typeof ctx.resolveHostHooks === 'function' ? ctx.resolveHostHooks() || {} : {};
   const qcbFn = (hostHooks.Qcb && hostHooks.Qcb.fn) || window.Qcb;
@@ -1461,6 +1461,34 @@ function getEfficiencyAgentService() {
   return null;
 }
 
+function resolveMarkReadThunk() {
+  if (
+    typeof window.__AGYPLUS_MARK_READ_THUNK__ === 'function' &&
+    window.__AGYPLUS_MARK_READ_THUNK__.typePrefix === 'trajectorySummaries/markConversationAsReadThunk'
+  ) {
+    return window.__AGYPLUS_MARK_READ_THUNK__;
+  }
+  try {
+    for (const k of Object.getOwnPropertyNames(window)) {
+      if (!k || /^\d+$/.test(k) || k.length > 6 || k.startsWith('__')) continue;
+      let fn = null;
+      try {
+        fn = window[k];
+      } catch {
+        continue;
+      }
+      if (
+        typeof fn === 'function' &&
+        fn.typePrefix === 'trajectorySummaries/markConversationAsReadThunk'
+      ) {
+        window.__AGYPLUS_MARK_READ_THUNK__ = fn;
+        return fn;
+      }
+    }
+  } catch {}
+  return null;
+}
+
 ctx.markConversationsAsRead = async function markConversationsAsRead(cids) {
   const list = (Array.isArray(cids) ? cids : [cids]).filter(Boolean);
   if (list.length === 0) return false;
@@ -1470,6 +1498,7 @@ ctx.markConversationsAsRead = async function markConversationsAsRead(cids) {
     store = hs && hs.store;
   } catch {}
   const svc = getEfficiencyAgentService();
+  const markReadThunk = resolveMarkReadThunk();
 
   if (store && typeof store.dispatch === 'function') {
     for (const cid of list) {
@@ -1484,19 +1513,28 @@ ctx.markConversationsAsRead = async function markConversationsAsRead(cids) {
         });
       } catch {}
       if (
-        typeof window.d_b === 'function' &&
+        typeof markReadThunk === 'function' &&
         svc &&
         typeof svc.updateConversationAnnotations === 'function'
       ) {
         try {
           store.dispatch(
-            window.d_b({
+            markReadThunk({
               cascadeId: cid,
               agentService: {
                 updateConversationAnnotations: svc.updateConversationAnnotations.bind(svc)
               }
             })
           );
+        } catch {}
+      } else if (svc && typeof svc.updateConversationAnnotations === 'function') {
+        try {
+          Promise.resolve(
+            svc.updateConversationAnnotations({
+              cascadeId: cid,
+              annotations: { markedAsUnread: false }
+            })
+          ).catch(() => {});
         } catch {}
       }
     }
@@ -1781,6 +1819,7 @@ function toggleSidebarMonitorPopover(anchorRow, mode) {
   const popover = document.createElement('div');
   popover.setAttribute('data-agyplus-ext', 'sidebar-convo-monitor-popover');
   popover.setAttribute('data-agyplus-ignore', '1');
+  popover.setAttribute('data-browser-occluder', 'true');
   popover.className =
     'bg-background text-foreground rounded-xl border border-border shadow-2xl select-none';
   popover.style.cssText =

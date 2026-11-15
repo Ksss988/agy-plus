@@ -317,6 +317,15 @@ async function runCli() {
 
   if (subcommand === 'reload') {
     const health = await getBridgeHealth(config.bridgePort);
+    if (health && (health.protocolVersion || 1) >= BRIDGE_PROTOCOL_VERSION) {
+      const reloadedViaDaemon = await postBridgeEndpoint(config.bridgePort, '/api/reload');
+      if (reloadedViaDaemon) {
+        console.log(
+          `[agy-plus] Hot-reloaded active target(s) via running bridge on 127.0.0.1:${config.bridgePort}.`
+        );
+        return;
+      }
+    }
     if (health && (health.protocolVersion || 1) < BRIDGE_PROTOCOL_VERSION) {
       await ensureFreshBackgroundBridge(config.bridgePort);
     }

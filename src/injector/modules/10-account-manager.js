@@ -20,33 +20,34 @@ function wrapNativeWcvBridge(bridge) {
   const cached = window.__AGYPLUS_WCV_WRAP_MAP__.get(bridge);
   if (cached) return cached;
 
-  const wrapper = {};
-  for (const key of Object.keys(bridge)) {
-    const val = bridge[key];
-    if (key === 'acquire' && typeof val === 'function') {
-      wrapper.acquire = function agyplusWcvAcquire(req) {
-        let nextReq = req;
-        if (
-          shouldUseSharedBrowserPartition() &&
-          req &&
-          typeof req === 'object' &&
-          typeof req.partition === 'string' &&
-          req.partition.startsWith('persist:hub-browser-') &&
-          req.partition !== SHARED_BROWSER_PARTITION
-        ) {
-          nextReq = { ...req, partition: SHARED_BROWSER_PARTITION };
-        }
-        return val.call(bridge, nextReq);
-      };
-    } else if (typeof val === 'function') {
-      wrapper[key] = val.bind(bridge);
-    } else {
-      wrapper[key] = val;
+  const origAcquireFn = bridge.acquire;
+  const wrappedAcquireMethod = function agyplusWcvAcquire(req) {
+    let nextReq = req;
+    if (
+      shouldUseSharedBrowserPartition() &&
+      req &&
+      typeof req === 'object' &&
+      typeof req.partition === 'string' &&
+      req.partition.startsWith('persist:hub-browser-') &&
+      req.partition !== SHARED_BROWSER_PARTITION
+    ) {
+      nextReq = { ...req, partition: SHARED_BROWSER_PARTITION };
     }
-  }
-  Object.defineProperty(wrapper, '__agyplusWcvWrapped', {
-    value: true,
-    enumerable: false
+    return origAcquireFn.call(bridge, nextReq);
+  };
+
+  // Transparent Proxy preserves prototype getters (e.g. Y9a Reflect.get(bridge, 'isThreeLayerStack')) and dynamic methods
+  const wrapper = new Proxy(bridge, {
+    get(target, prop) {
+      if (prop === '__agyplusWcvWrapped') return true;
+      if (prop === 'acquire') return wrappedAcquireMethod;
+      const val = Reflect.get(target, prop, target);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+    has(target, prop) {
+      if (prop === '__agyplusWcvWrapped') return true;
+      return Reflect.has(target, prop);
+    }
   });
   window.__AGYPLUS_WCV_WRAP_MAP__.set(bridge, wrapper);
   return wrapper;
@@ -308,7 +309,40 @@ ctx.ensureSharedBrowserPartitionHook = function ensureSharedBrowserPartitionHook
             this.defaultWcvBridge = wrapNativeWcvBridge(this.defaultWcvBridge);
           } catch {}
         }
-        return origAcquire.call(this, tabKey, nextOpts);
+        const res = origAcquire.call(this, tabKey, nextOpts);
+        try {
+          const wv = res && res.webview;
+          if (
+            wv &&
+            !wv.__agyplusCrashHealAttached &&
+            typeof wv.addEventListener === 'function'
+          ) {
+            wv.__agyplusCrashHealAttached = true;
+            const onGuestCrash = () => {
+              try {
+                const now = Date.now();
+                if (now - (wv.__agyplusLastCrashReloadAt || 0) <= 10000) return;
+                if ((wv.__agyplusCrashReloadCount || 0) >= 2) return;
+                if (!res.placeholder || !res.placeholder.isConnected) return;
+                wv.__agyplusLastCrashReloadAt = now;
+                wv.__agyplusCrashReloadCount = (wv.__agyplusCrashReloadCount || 0) + 1;
+                if (typeof ctx.reconcileWcvBrowserHoles === 'function') {
+                  ctx.reconcileWcvBrowserHoles(0);
+                }
+                setTimeout(() => {
+                  try {
+                    if (res.placeholder && res.placeholder.isConnected && typeof wv.reload === 'function') {
+                      wv.reload();
+                    }
+                  } catch {}
+                }, 350);
+              } catch {}
+            };
+            wv.addEventListener('render-process-gone', onGuestCrash);
+            wv.addEventListener('crashed', onGuestCrash);
+          }
+        } catch {}
+        return res;
       };
       wrappedAcquire.__agyplusPoolAcquireWrapped = true;
       poolProto.acquire = wrappedAcquire;
@@ -370,11 +404,13 @@ const vaultState = window.__AGYPLUS_VAULT_STATE__ || {
   editingLabelId: '',
   lastAutoQuotaPollAt: 0,
   oauthSession: null,
-  banner: null
+  banner: null,
+  bridgeError: ''
 };
 if (!Array.isArray(vaultState.runningCliProcesses)) vaultState.runningCliProcesses = [];
 if (typeof vaultState.lastIntendedDesktopEmail !== 'string') vaultState.lastIntendedDesktopEmail = '';
 if (!('cliHijackAlert' in vaultState)) vaultState.cliHijackAlert = null;
+if (typeof vaultState.bridgeError !== 'string') vaultState.bridgeError = '';
 // Expire orphaned in-flight locks left behind by hot-reloads or aborted bridge requests
 vaultState.loading = false;
 if (!vaultState.switchingStartedAt || Date.now() - vaultState.switchingStartedAt > 35000) {
@@ -387,6 +423,7 @@ if (!vaultState.refreshingStartedAt || Date.now() - vaultState.refreshingStarted
   vaultState.refreshingStartedAt = 0;
 }
 window.__AGYPLUS_VAULT_STATE__ = vaultState;
+ctx.vaultState = vaultState;
 
 function aIsZh() {
   return ctx.state.language !== 'en-US';
@@ -441,23 +478,29 @@ function resolveActiveAccountContext() {
       : { user: null, authState: 'signedOut', store: null, authService: null };
   const list = vaultState.accounts || [];
   const userEmail = String(user?.email || '').trim().toLowerCase();
-  const activeVaultAcc =
-    (userEmail
-      ? list.find((a) => String(a.email || '').trim().toLowerCase() === userEmail)
-      : null) ||
-    list.find((a) => a.activeInDesktop) ||
-    null;
+  const hostExplicitlySignedOut = Boolean(
+    store && authState !== 'signedIn' && authState !== 'uninitialized' && !userEmail
+  );
+  const activeVaultAcc = hostExplicitlySignedOut
+    ? null
+    : (userEmail
+        ? list.find((a) => String(a.email || '').trim().toLowerCase() === userEmail)
+        : null) ||
+      list.find((a) => a.activeInDesktop) ||
+      null;
   const vaultEmail = String(activeVaultAcc?.email || '').trim().toLowerCase();
-  const activeEmail = user?.email || activeVaultAcc?.email || '';
+  const activeEmail = hostExplicitlySignedOut ? '' : user?.email || activeVaultAcc?.email || '';
   const isSignedIn =
-    Boolean(activeEmail || user?.name || activeVaultAcc?.name) || authState === 'signedIn';
+    !hostExplicitlySignedOut &&
+    (Boolean(activeEmail || user?.name || activeVaultAcc?.name) || authState === 'signedIn');
   const userMatchesVault = !userEmail || !vaultEmail || userEmail === vaultEmail;
-  const avatarSource =
-    user && user.profilePictureUrl && userMatchesVault
-      ? user
-      : activeVaultAcc && activeVaultAcc.picture
-      ? activeVaultAcc
-      : user || activeVaultAcc;
+  const avatarSource = hostExplicitlySignedOut
+    ? null
+    : user && user.profilePictureUrl && userMatchesVault
+    ? user
+    : activeVaultAcc && activeVaultAcc.picture
+    ? activeVaultAcc
+    : user || activeVaultAcc;
 
   return {
     user,
@@ -465,11 +508,18 @@ function resolveActiveAccountContext() {
     store,
     authService,
     userEmail,
+    hostExplicitlySignedOut,
     activeVaultAcc,
     activeEmail,
     isSignedIn,
     avatarSource
   };
+}
+
+function getHostLiveEmailHint() {
+  const { userEmail, hostExplicitlySignedOut } = resolveActiveAccountContext();
+  if (hostExplicitlySignedOut) return '__signed_out__';
+  return userEmail || '';
 }
 
 ctx.formatActiveSidebarAccountLabel = function formatActiveSidebarAccountLabel(user, isSignedIn) {
@@ -686,7 +736,30 @@ function buildAccountQuotaTooltip(acc) {
   return parts.join(' · ') || aT('配额正常', 'Quota healthy');
 }
 
-function renderSingleRingSvgHtml(pct, labelText, resetMs, tipText) {
+function applyClientQuotaRollover(rawQuota, nowMs = Date.now()) {
+  if (!rawQuota || typeof rawQuota !== 'object') return rawQuota;
+  const out = { ...rawQuota };
+  const pairs = [
+    ['gemini5hPct', 'gemini5hResetMs'],
+    ['geminiWeekPct', 'geminiWeekResetMs'],
+    ['claude5hPct', 'claude5hResetMs'],
+    ['claudeWeekPct', 'claudeWeekResetMs']
+  ];
+  for (const [pctKey, resetKey] of pairs) {
+    const pct = out[pctKey];
+    const r = Number(out[resetKey]) || 0;
+    if (r > 0 && nowMs >= r) {
+      out[pctKey] = 100;
+      out[resetKey] = 0;
+      out.expiredWindowRolledOver = true;
+    } else if (typeof pct === 'number' && pct >= 100 && r > 0) {
+      out[resetKey] = 0;
+    }
+  }
+  return out;
+}
+
+function renderSingleRingSvgHtml(pct, labelText, resetMs, tipText, dimmed = false) {
   const hasVal = typeof pct === 'number' && !Number.isNaN(pct);
   const clamped = hasVal ? Math.max(0, Math.min(100, pct)) : 0;
   const color = hasVal ? getPctColor(clamped) : 'rgba(148,163,184,0.45)';
@@ -695,9 +768,10 @@ function renderSingleRingSvgHtml(pct, labelText, resetMs, tipText) {
   const dash = (clamped / 100) * circ;
   const disp = hasVal ? `${Math.round(clamped)}%` : '--';
   const resetStr = formatCompactResetAbbrev(resetMs) || '--';
+  const dimStyle = dimmed ? 'opacity:0.52;' : '';
   return `<span data-agyplus-role="quota-ring-unit" title="${esc(
     tipText || `${labelText}: ${disp}`
-  )}" style="display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-width:48px;flex-shrink:0;font-variant-numeric:tabular-nums;">
+  )}" style="display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-width:48px;flex-shrink:0;font-variant-numeric:tabular-nums;${dimStyle}">
     <span data-agyplus-role="quota-ring-top" style="display:inline-flex;align-items:center;justify-content:center;gap:2.5px;font-size:10px;line-height:14px;white-space:nowrap;">
       <svg width="14" height="14" viewBox="0 0 14 14" style="transform:rotate(-90deg);flex-shrink:0;">
         <circle cx="7" cy="7" r="${r}" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="2"/>
@@ -724,7 +798,7 @@ function formatRingWindowTooltip(poolName, windowLabel, pct, resetMs) {
 }
 
 function renderCompactDualPillsHtml(acc) {
-  const q = acc && (acc.quota || acc);
+  const q = applyClientQuotaRollover(acc && (acc.quota || acc));
   if (isAccountTosRestricted(acc) || q?.status === 'tos_disabled') {
     return `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:rgba(252,65,61,0.18);color:#fc413d;border:1px solid rgba(252,65,61,0.34);font-weight:600;">${aT(
       '风控受限',
@@ -751,14 +825,29 @@ function renderCompactDualPillsHtml(acc) {
   }
 
   const wkLabel = aT('周', 'W');
-  const g5Tip = formatRingWindowTooltip('Gemini', '5h', q.gemini5hPct, q.gemini5hResetMs);
+  const blockedSuffix = ` · ${aT('受周额度 0% 限制', 'Blocked by 0% weekly limit')}`;
+  const gBlocked =
+    typeof q.geminiWeekPct === 'number' &&
+    q.geminiWeekPct <= 0 &&
+    typeof q.gemini5hPct === 'number' &&
+    q.gemini5hPct > 0;
+  const cBlocked =
+    typeof q.claudeWeekPct === 'number' &&
+    q.claudeWeekPct <= 0 &&
+    typeof q.claude5hPct === 'number' &&
+    q.claude5hPct > 0;
+  const g5Tip =
+    formatRingWindowTooltip('Gemini', '5h', q.gemini5hPct, q.gemini5hResetMs) +
+    (gBlocked ? blockedSuffix : '');
   const gwTip = formatRingWindowTooltip(
     'Gemini',
     aT('周额度', 'Weekly'),
     q.geminiWeekPct,
     q.geminiWeekResetMs
   );
-  const c5Tip = formatRingWindowTooltip('Claude', '5h', q.claude5hPct, q.claude5hResetMs);
+  const c5Tip =
+    formatRingWindowTooltip('Claude', '5h', q.claude5hPct, q.claude5hResetMs) +
+    (cBlocked ? blockedSuffix : '');
   const cwTip = formatRingWindowTooltip(
     'Claude',
     aT('周额度', 'Weekly'),
@@ -774,7 +863,7 @@ function renderCompactDualPillsHtml(acc) {
         wkLabel,
         q.geminiWeekResetMs,
         gwTip
-      )}${renderSingleRingSvgHtml(q.gemini5hPct, '5h', q.gemini5hResetMs, g5Tip)}</span>
+      )}${renderSingleRingSvgHtml(q.gemini5hPct, '5h', q.gemini5hResetMs, g5Tip, gBlocked)}</span>
     </div>
     <span style="width:1px;height:22px;background:var(--border);flex-shrink:0;"></span>
     <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0;">
@@ -784,55 +873,60 @@ function renderCompactDualPillsHtml(acc) {
         wkLabel,
         q.claudeWeekResetMs,
         cwTip
-      )}${renderSingleRingSvgHtml(q.claude5hPct, '5h', q.claude5hResetMs, c5Tip)}</span>
+      )}${renderSingleRingSvgHtml(q.claude5hPct, '5h', q.claude5hResetMs, c5Tip, cBlocked)}</span>
     </div>
   </div>`;
 }
 
 function convertLiveGroupsToQuotaShape(liveData, fallbackQuota, expectedEmail = '') {
+  const rolledFallback = applyClientQuotaRollover(fallbackQuota) || null;
   const expLower = String(expectedEmail || '').trim().toLowerCase();
   const liveLower = String(liveData?.accountEmail || '').trim().toLowerCase();
   if (expLower && liveLower && expLower !== liveLower) {
-    return fallbackQuota || null;
+    return rolledFallback;
   }
   if (expLower && !liveLower && liveData) {
     const curEmail = String(ctx.getUserAccountInfo?.()?.user?.email || '')
       .trim()
       .toLowerCase();
     if (curEmail && curEmail !== expLower) {
-      return fallbackQuota || null;
+      return rolledFallback;
     }
   }
   if (liveData && Array.isArray(liveData.groups) && liveData.groups.length > 0) {
-    const gem = liveData.groups.find((g) => g.id === 'gemini');
-    const cld = liveData.groups.find((g) => g.id !== 'gemini');
+    const gem = liveData.groups.find(
+      (g) => g.id === 'gemini' || /gemini/i.test(g.zhTitle || g.enTitle || '')
+    );
+    const cld = liveData.groups.find(
+      (g) => g.id === 'third-party' || /claude|gpt/i.test(g.zhTitle || g.enTitle || '')
+    );
     const pick = (grp) => {
       if (!grp || !Array.isArray(grp.buckets)) return { p5: null, r5: 0, pw: null, rw: 0 };
       const b5 = grp.buckets.find((b) => b.isFiveHour) || null;
       const bw = grp.buckets.find((b) => !b.isFiveHour) || null;
       return {
-        p5: b5 ? b5.pct : null,
-        r5: b5 ? b5.resetMs : 0,
-        pw: bw ? bw.pct : null,
-        rw: bw ? bw.resetMs : 0
+        p5: b5 && typeof b5.pct === 'number' ? b5.pct : null,
+        r5: b5 ? Number(b5.resetMs) || 0 : 0,
+        pw: bw && typeof bw.pct === 'number' ? bw.pct : null,
+        rw: bw ? Number(bw.resetMs) || 0 : 0
       };
     };
     const g = pick(gem);
     const c = pick(cld);
-    return {
-      ...(fallbackQuota || {}),
+    return applyClientQuotaRollover({
+      ...(rolledFallback || {}),
       status: 'ok',
-      gemini5hPct: g.p5 ?? fallbackQuota?.gemini5hPct ?? null,
-      gemini5hResetMs: g.r5 || fallbackQuota?.gemini5hResetMs || 0,
-      geminiWeekPct: g.pw ?? fallbackQuota?.geminiWeekPct ?? null,
-      geminiWeekResetMs: g.rw || fallbackQuota?.geminiWeekResetMs || 0,
-      claude5hPct: c.p5 ?? fallbackQuota?.claude5hPct ?? null,
-      claude5hResetMs: c.r5 || fallbackQuota?.claude5hResetMs || 0,
-      claudeWeekPct: c.pw ?? fallbackQuota?.claudeWeekPct ?? null,
-      claudeWeekResetMs: c.rw || fallbackQuota?.claudeWeekResetMs || 0
-    };
+      gemini5hPct: g.p5 !== null ? g.p5 : (rolledFallback?.gemini5hPct ?? null),
+      gemini5hResetMs: g.p5 !== null ? g.r5 : (rolledFallback?.gemini5hResetMs || 0),
+      geminiWeekPct: g.pw !== null ? g.pw : (rolledFallback?.geminiWeekPct ?? null),
+      geminiWeekResetMs: g.pw !== null ? g.rw : (rolledFallback?.geminiWeekResetMs || 0),
+      claude5hPct: c.p5 !== null ? c.p5 : (rolledFallback?.claude5hPct ?? null),
+      claude5hResetMs: c.p5 !== null ? c.r5 : (rolledFallback?.claude5hResetMs || 0),
+      claudeWeekPct: c.pw !== null ? c.pw : (rolledFallback?.claudeWeekPct ?? null),
+      claudeWeekResetMs: c.pw !== null ? c.rw : (rolledFallback?.claudeWeekResetMs || 0)
+    });
   }
-  return fallbackQuota || null;
+  return rolledFallback;
 }
 
 async function copyTextSafe(text) {
@@ -892,13 +986,19 @@ async function callAccountApi(route, method = 'GET', bodyObj = null, timeoutMs =
 
 function applyVaultPayload(data) {
   if (!data || typeof data !== 'object') return;
+  vaultState.bridgeError = '';
   if (Array.isArray(data.accounts)) {
     vaultState.accounts = data.accounts;
     vaultState.loaded = true;
     if (!vaultState.lastIntendedDesktopEmail && !vaultState.switchingId) {
-      const initActive = data.accounts.find((a) => a.activeInDesktop && a.email);
-      if (initActive) {
-        vaultState.lastIntendedDesktopEmail = String(initActive.email).trim().toLowerCase();
+      const hint = typeof getHostLiveEmailHint === 'function' ? getHostLiveEmailHint() : '';
+      if (hint && hint.includes('@')) {
+        vaultState.lastIntendedDesktopEmail = hint;
+      } else {
+        const initActive = data.accounts.find((a) => a.activeInDesktop && a.email);
+        if (initActive) {
+          vaultState.lastIntendedDesktopEmail = String(initActive.email).trim().toLowerCase();
+        }
       }
     }
   }
@@ -933,13 +1033,19 @@ function notifyAccountViewsUpdated() {
   }
 
   const popoverSlot = document.querySelector('[data-agyplus-role="popover-vault-slot"]');
-  if (popoverSlot && typeof renderPopoverVaultSlot === 'function') {
+  const activeEl = document.activeElement;
+  const keepPopoverFocus = Boolean(
+    popoverSlot &&
+      activeEl &&
+      popoverSlot.contains(activeEl) &&
+      activeEl.getAttribute('data-agyplus-role') === 'oauth-inline-paste-input'
+  );
+  if (popoverSlot && typeof renderPopoverVaultSlot === 'function' && !keepPopoverFocus) {
     renderPopoverVaultSlot(popoverSlot);
   }
 
   const tabRoot = document.querySelector('[data-agyplus-role="accounts-tab-root"]');
   if (tabRoot) {
-    const activeEl = document.activeElement;
     if (
       activeEl &&
       tabRoot.contains(activeEl) &&
@@ -1057,19 +1163,91 @@ ctx.getBestQuotaSwitchRecommendation = function getBestQuotaSwitchRecommendation
   return candidates[0];
 };
 
+ctx.syncLiveQuotaToVault = function syncLiveQuotaToVault(liveData) {
+  if (ctx.hostMode === 'web' || !ctx.state.bridgePort) return;
+  const emailLower = String(liveData?.accountEmail || '').trim().toLowerCase();
+  if (!emailLower || !Array.isArray(liveData?.groups) || liveData.groups.length === 0) return;
+  const sig = liveData.groups
+    .map(
+      (g) =>
+        `${g.id}:${(g.buckets || [])
+          .map((b) => `${b.isFiveHour ? '5' : 'w'}=${b.pct}@${b.resetMs || 0}`)
+          .join(',')}`
+    )
+    .join('|');
+  const prev = vaultState._lastLiveSyncByEmail || (vaultState._lastLiveSyncByEmail = {});
+  const now = Date.now();
+  const prevEntry = prev[emailLower];
+  if (prevEntry && prevEntry.sig === sig && now - prevEntry.at < 8000) return;
+  if (prevEntry && now - prevEntry.at < 8000 && prevEntry.sig === sig) return;
+  prev[emailLower] = { sig, at: now };
+
+  const acc = (vaultState.accounts || []).find(
+    (a) => String(a.email || '').trim().toLowerCase() === emailLower
+  );
+  if (acc) {
+    const merged = convertLiveGroupsToQuotaShape(liveData, acc.quota, emailLower);
+    if (merged) {
+      acc.quota = { ...(acc.quota || {}), ...merged, updatedAt: liveData.updatedAt || now };
+    }
+  }
+
+  callAccountApi(
+    '/api/accounts/sync-live',
+    'POST',
+    {
+      activeEmail: emailLower,
+      liveQuota: {
+        accountEmail: emailLower,
+        updatedAt: liveData.updatedAt || now,
+        groups: liveData.groups
+      }
+    },
+    15000
+  )
+    .then((res) => {
+      if (res && Array.isArray(res.accounts)) {
+        applyVaultPayload(res);
+      }
+    })
+    .catch(() => {});
+};
+
+function maybeTriggerOnOpenStaleQuotaRefresh() {
+  if (ctx.hostMode === 'web' || !ctx.state.bridgePort) return;
+  if (vaultState.refreshingAll) return;
+  const now = Date.now();
+  if (now - (Number(vaultState.lastStaleAutoRefreshAt) || 0) < 3 * 60 * 1000) return;
+  const list = Array.isArray(vaultState.accounts) ? vaultState.accounts : [];
+  const hasStale = list.some((a) => {
+    if (!a || a.disabled || isAccountTosRestricted(a) || a.activeInDesktop) return false;
+    const q = applyClientQuotaRollover(a.quota, now);
+    if (!q) return true;
+    if (q.expiredWindowRolledOver) return true;
+    return now - (Number(q.updatedAt) || 0) > 15 * 60 * 1000;
+  });
+  if (!hasStale) return;
+  vaultState.lastStaleAutoRefreshAt = now;
+  ctx.refreshAllVaultQuotas('').catch(() => {});
+}
+
 ctx.fetchVaultAccounts = async function fetchVaultAccounts(force = false) {
   if (ctx.hostMode === 'web' || !ctx.state.bridgePort) return vaultState;
   if (vaultState.loading && !force) return vaultState;
   vaultState.loading = true;
+  let fetchErrMsg = '';
   try {
-    const data = await callAccountApi('/api/accounts', 'GET');
+    const hint = getHostLiveEmailHint();
+    const qs = hint ? `?activeEmail=${encodeURIComponent(hint)}` : '';
+    const data = await callAccountApi(`/api/accounts${qs}`, 'GET', null, 10000);
     applyVaultPayload(data);
-    notifyAccountViewsUpdated();
-  } catch {
-    // Silent fallback when bridge is restarting
+  } catch (err) {
+    fetchErrMsg = (err && err.message) || String(err);
+    vaultState.bridgeError = fetchErrMsg;
   } finally {
     vaultState.loading = false;
   }
+  notifyAccountViewsUpdated();
   return vaultState;
 };
 
@@ -1092,7 +1270,12 @@ ctx.refreshAllVaultQuotas = async function refreshAllVaultQuotas(accountId = '')
   vaultState.refreshingStartedAt = Date.now();
   notifyAccountViewsUpdated();
   try {
-    const data = await callAccountApi('/api/accounts/refresh-quota', 'POST', { accountId }, 45000);
+    const data = await callAccountApi(
+      '/api/accounts/refresh-quota',
+      'POST',
+      { accountId, activeEmail: getHostLiveEmailHint() },
+      45000
+    );
     applyVaultPayload(data);
   } catch (err) {
     setBanner('err', err.message || String(err));
@@ -1246,6 +1429,9 @@ function openRunningTasksSwitchGuardModal(accountId, target, activeTasks = [], c
     'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:16px;-webkit-app-region:no-drag;pointer-events:auto;';
 
   const dialog = document.createElement('div');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('data-browser-occluder', 'true');
   dialog.className = 'bg-background text-foreground border border-border shadow-2xl';
   dialog.style.cssText =
     'width:432px;max-width:100%;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.26));border-radius:14px;box-shadow:0 24px 56px -12px rgba(0,0,0,0.68);padding:16px;display:flex;flex-direction:column;gap:12px;';
@@ -1454,7 +1640,20 @@ function openRunningTasksSwitchGuardModal(accountId, target, activeTasks = [], c
 ctx.handleHostAccountChanged = async function handleHostAccountChanged(nextEmail) {
   if (vaultState.switchingId) return;
   const emailLower = String(nextEmail || '').trim().toLowerCase();
-  if (!emailLower) return;
+  if (!emailLower) {
+    vaultState.cliHijackAlert = null;
+    vaultState.lastIntendedDesktopEmail = '';
+    try {
+      if (typeof ctx.invalidateAllQuotaCaches === 'function') {
+        await ctx.invalidateAllQuotaCaches(false);
+      }
+      if (typeof ctx.fetchVaultAccounts === 'function') {
+        await ctx.fetchVaultAccounts(true);
+      }
+    } catch {}
+    notifyAccountViewsUpdated();
+    return;
+  }
   try {
     if (typeof ctx.invalidateAllQuotaCaches === 'function') {
       await ctx.invalidateAllQuotaCaches(true, emailLower);
@@ -1491,6 +1690,128 @@ ctx.handleHostAccountChanged = async function handleHostAccountChanged(nextEmail
   notifyAccountViewsUpdated();
 };
 
+function dispatchReduxUserStatus(store, us) {
+  if (!us || !store || typeof store.dispatch !== 'function') return;
+  try {
+    if (typeof window.Xq === 'function' && window.Xq.type === 'userStatus/setUserStatus') {
+      store.dispatch(window.Xq(us));
+    } else if (typeof window.Kq === 'function' && window.Kq.type === 'userStatus/setUserStatus') {
+      store.dispatch(window.Kq(us));
+    } else {
+      store.dispatch({ type: 'userStatus/setUserStatus', payload: us });
+    }
+  } catch {
+    try {
+      store.dispatch({ type: 'userStatus/setUserStatus', payload: us });
+    } catch {}
+  }
+}
+
+function resolveImmediateUserStatusUpdate(user, res, targetEmailLower) {
+  if (!targetEmailLower) return null;
+  const directUs = res && res.userStatus;
+  if (directUs && String(directUs.email || '').trim().toLowerCase() === targetEmailLower) {
+    return { full: true, userStatus: directUs };
+  }
+  const prof =
+    res &&
+    res.syncedProfile &&
+    String(res.syncedProfile.email || '').trim().toLowerCase() === targetEmailLower
+      ? res.syncedProfile
+      : (vaultState.accounts || []).find(
+          (a) => String(a.email || '').trim().toLowerCase() === targetEmailLower
+        );
+  if (!prof) return null;
+  const base = user && typeof user === 'object' ? user : {};
+  const pic = prof.picture || prof.profilePictureUrl || '';
+  return {
+    full: false,
+    userStatus: {
+      ...base,
+      email: prof.email || res.switchedEmail,
+      name: prof.name || prof.email || res.switchedEmail,
+      ...(pic ? { profilePictureUrl: pic } : {}),
+      ...(prof.tierName ? { userTier: { ...(base.userTier || {}), description: prof.tierName } } : {})
+    }
+  };
+}
+
+async function syncPostSwitchAuthAndUserStatus({
+  targetEmailLower,
+  store,
+  authService,
+  usedSyntheticProfile,
+  isStaleSwitch
+}) {
+  try {
+    const ls = authService?._lsClient || null;
+    let fetchedUs = null;
+    const liveInfo = typeof ctx.getUserAccountInfo === 'function' ? ctx.getUserAccountInfo() : {};
+    const liveReduxLower = String(liveInfo.user?.email || '').trim().toLowerCase();
+    if (
+      targetEmailLower &&
+      (liveReduxLower !== targetEmailLower || usedSyntheticProfile) &&
+      ls &&
+      typeof ls.getUserStatus === 'function'
+    ) {
+      const usResp = await ls.getUserStatus({});
+      fetchedUs = usResp?.userStatus || null;
+      if (
+        !isStaleSwitch() &&
+        fetchedUs &&
+        (!targetEmailLower || String(fetchedUs.email || '').trim().toLowerCase() === targetEmailLower)
+      ) {
+        dispatchReduxUserStatus(store, fetchedUs);
+      }
+    }
+    if (isStaleSwitch()) return;
+    if (authService && typeof authService.checkCurrentAuthStatus === 'function') {
+      await authService.checkCurrentAuthStatus();
+    }
+    if (isStaleSwitch()) return;
+    if (authService && typeof authService.refreshUserStatus === 'function') {
+      await authService.refreshUserStatus();
+    }
+    if (isStaleSwitch()) return;
+    if (targetEmailLower && store && typeof store.getState === 'function') {
+      const postInfo = typeof ctx.getUserAccountInfo === 'function' ? ctx.getUserAccountInfo() : {};
+      const postReduxLower = String(postInfo.user?.email || '').trim().toLowerCase();
+      if (postReduxLower !== targetEmailLower) {
+        if (!fetchedUs && ls && typeof ls.getUserStatus === 'function') {
+          const usResp2 = await ls.getUserStatus({});
+          fetchedUs = usResp2?.userStatus || null;
+        }
+        if (
+          !isStaleSwitch() &&
+          fetchedUs &&
+          String(fetchedUs.email || '').trim().toLowerCase() === targetEmailLower
+        ) {
+          dispatchReduxUserStatus(store, fetchedUs);
+        }
+      }
+    }
+  } catch {}
+}
+
+async function syncPostSwitchQuotaCaches(targetEmailLower) {
+  const cachedNow = typeof ctx.getCachedQuotaData === 'function' ? ctx.getCachedQuotaData() : null;
+  const cacheReadyForTarget = Boolean(
+    cachedNow &&
+      Array.isArray(cachedNow.groups) &&
+      cachedNow.groups.length > 0 &&
+      (!targetEmailLower || cachedNow.accountEmail === targetEmailLower)
+  );
+  if (!cacheReadyForTarget && typeof ctx.invalidateAllQuotaCaches === 'function') {
+    await ctx.invalidateAllQuotaCaches(true, targetEmailLower);
+  } else {
+    if (typeof ctx.refreshOfficialModelSelectorQuota === 'function') {
+      ctx.refreshOfficialModelSelectorQuota(true).catch(() => {});
+    }
+    ctx.syncAllComposerQuotaPills?.();
+    ctx.syncOpenQuotaPopover?.();
+  }
+}
+
 ctx.triggerSeamlessAccountSwitch = async function triggerSeamlessAccountSwitch(
   accountId,
   scopeOverride,
@@ -1504,20 +1825,21 @@ ctx.triggerSeamlessAccountSwitch = async function triggerSeamlessAccountSwitch(
     vaultState.switchingStartedAt = 0;
   }
   const target = scopeOverride || vaultState.switchScope || 'both';
+  let activeTasks = [];
 
   if (target !== 'cli' && !opts.skipRunningCheck) {
-    const activeTasks = getActiveRunningConversations();
-    let cliProcesses = Array.isArray(vaultState.runningCliProcesses)
-      ? vaultState.runningCliProcesses
-      : [];
-    try {
-      const cliRes = await callAccountApi('/api/accounts/cli-processes', 'GET');
-      if (cliRes && Array.isArray(cliRes.processes)) {
-        cliProcesses = cliRes.processes;
-        vaultState.runningCliProcesses = cliProcesses;
-      }
-    } catch {}
-    if (activeTasks.length > 0 || cliProcesses.length > 0) {
+    activeTasks = getActiveRunningConversations();
+    if (activeTasks.length > 0) {
+      let cliProcesses = Array.isArray(vaultState.runningCliProcesses)
+        ? vaultState.runningCliProcesses
+        : [];
+      try {
+        const cliRes = await callAccountApi('/api/accounts/cli-processes', 'GET');
+        if (cliRes && Array.isArray(cliRes.processes)) {
+          cliProcesses = cliRes.processes;
+          vaultState.runningCliProcesses = cliProcesses;
+        }
+      } catch {}
       openRunningTasksSwitchGuardModal(accountId, target, activeTasks, cliProcesses);
       return;
     }
@@ -1549,13 +1871,15 @@ ctx.triggerSeamlessAccountSwitch = async function triggerSeamlessAccountSwitch(
         }
       }
     }
-    if (typeof ctx.invalidateAllQuotaCaches === 'function') {
-      ctx.invalidateAllQuotaCaches(false).catch(() => {});
-    }
   }
 
   const preSwitchTasks =
-    target !== 'cli' ? opts.snapshotTasks || getActiveRunningConversations() : [];
+    target !== 'cli'
+      ? opts.snapshotTasks ||
+        (opts.skipRunningCheck ? getActiveRunningConversations() : activeTasks)
+      : [];
+  const shouldRequireCleanCli =
+    target !== 'cli' && !opts.skipRunningCheck && !opts.closeCliProcesses && activeTasks.length === 0;
   vaultState.banner = null;
   clearAccountSwitchToast();
   vaultState.switchingId = accountId;
@@ -1568,8 +1892,21 @@ ctx.triggerSeamlessAccountSwitch = async function triggerSeamlessAccountSwitch(
       target,
       outgoingQuota,
       closeCliProcesses: Boolean(opts.closeCliProcesses),
+      requireCleanCli: shouldRequireCleanCli,
       cliPids: Array.isArray(opts.cliPids) ? opts.cliPids : null
     });
+    if (
+      res &&
+      res.requiresCliConfirmation &&
+      Array.isArray(res.processes) &&
+      res.processes.length > 0
+    ) {
+      vaultState.runningCliProcesses = res.processes;
+      vaultState.switchingId = '';
+      vaultState.switchingStartedAt = 0;
+      openRunningTasksSwitchGuardModal(accountId, target, [], res.processes);
+      return;
+    }
     applyVaultPayload(res);
 
     if (target !== 'cli') {
@@ -1581,69 +1918,20 @@ ctx.triggerSeamlessAccountSwitch = async function triggerSeamlessAccountSwitch(
       if (targetEmailLower && typeof ctx.syncHostOnboardingConsent === 'function') {
         ctx.syncHostOnboardingConsent(res.switchedEmail);
       }
+      let hostInfo = {};
+      let usedSyntheticProfile = false;
       try {
-        const dispatchReduxUserStatus = (store, us) => {
-          if (!us || !store || typeof store.dispatch !== 'function') return;
-          if (typeof window.Xq === 'function') {
-            store.dispatch(window.Xq(us));
-          } else if (typeof window.Kq === 'function') {
-            store.dispatch(window.Kq(us));
-          } else {
-            store.dispatch({ type: 'userStatus/setUserStatus', payload: us });
-          }
-        };
-        const { user, store, authService } =
-          typeof ctx.getUserAccountInfo === 'function' ? ctx.getUserAccountInfo() : {};
+        hostInfo = typeof ctx.getUserAccountInfo === 'function' ? ctx.getUserAccountInfo() : {};
+        const { user, store } = hostInfo || {};
         const curReduxLower = String(user?.email || '').trim().toLowerCase();
-        const ls = authService?._lsClient || null;
-        let fetchedUs = null;
-        if (targetEmailLower && curReduxLower !== targetEmailLower && ls && typeof ls.getUserStatus === 'function') {
-          const usResp = await ls.getUserStatus({});
-          fetchedUs = usResp?.userStatus || null;
-          if (fetchedUs) {
-            dispatchReduxUserStatus(store, fetchedUs);
-          }
-        }
-        if (authService && typeof authService.checkCurrentAuthStatus === 'function') {
-          await authService.checkCurrentAuthStatus();
-        }
-        if (authService && typeof authService.refreshUserStatus === 'function') {
-          await authService.refreshUserStatus();
-        }
-        if (targetEmailLower && store && typeof store.getState === 'function') {
-          const postInfo =
-            typeof ctx.getUserAccountInfo === 'function' ? ctx.getUserAccountInfo() : {};
-          const postReduxLower = String(postInfo.user?.email || '').trim().toLowerCase();
-          if (postReduxLower !== targetEmailLower) {
-            if (!fetchedUs && ls && typeof ls.getUserStatus === 'function') {
-              const usResp2 = await ls.getUserStatus({});
-              fetchedUs = usResp2?.userStatus || null;
-            }
-            if (fetchedUs && String(fetchedUs.email || '').trim().toLowerCase() === targetEmailLower) {
-              dispatchReduxUserStatus(store, fetchedUs);
-            }
+        if (targetEmailLower && curReduxLower !== targetEmailLower) {
+          const patch = resolveImmediateUserStatusUpdate(user, res, targetEmailLower);
+          if (patch) {
+            usedSyntheticProfile = !patch.full;
+            dispatchReduxUserStatus(store, patch.userStatus);
           }
         }
       } catch {}
-
-      const cachedNow =
-        typeof ctx.getCachedQuotaData === 'function' ? ctx.getCachedQuotaData() : null;
-      const cacheReadyForTarget = Boolean(
-        cachedNow &&
-          Array.isArray(cachedNow.groups) &&
-          cachedNow.groups.length > 0 &&
-          (!targetEmailLower || cachedNow.accountEmail === targetEmailLower)
-      );
-
-      if (!cacheReadyForTarget && typeof ctx.invalidateAllQuotaCaches === 'function') {
-        await ctx.invalidateAllQuotaCaches(true, targetEmailLower);
-      } else {
-        if (typeof ctx.refreshOfficialModelSelectorQuota === 'function') {
-          ctx.refreshOfficialModelSelectorQuota(true).catch(() => {});
-        }
-        ctx.syncAllComposerQuotaPills?.();
-        ctx.syncOpenQuotaPopover?.();
-      }
 
       if (typeof ctx.syncAccountTriggerPill === 'function') {
         ctx.syncAccountTriggerPill();
@@ -1653,6 +1941,34 @@ ctx.triggerSeamlessAccountSwitch = async function triggerSeamlessAccountSwitch(
       if (preSwitchTasks.length > 0) {
         watchTasksAfterHotSwitch(preSwitchTasks, Boolean(res.restartedLanguageServer));
       }
+
+      const { store, authService } = hostInfo || {};
+      (async () => {
+        await Promise.resolve();
+        const isStaleSwitch = () =>
+          Boolean(
+            vaultState.switchingId ||
+              (targetEmailLower &&
+                vaultState.lastIntendedDesktopEmail &&
+                vaultState.lastIntendedDesktopEmail !== targetEmailLower)
+          );
+        if (isStaleSwitch()) return;
+        await syncPostSwitchAuthAndUserStatus({
+          targetEmailLower,
+          store,
+          authService,
+          usedSyntheticProfile,
+          isStaleSwitch
+        });
+        if (isStaleSwitch()) return;
+        await syncPostSwitchQuotaCaches(targetEmailLower);
+        if (typeof ctx.syncAccountTriggerPill === 'function') {
+          ctx.syncAccountTriggerPill();
+        } else if (typeof ctx.refreshEntryButton === 'function') {
+          ctx.refreshEntryButton();
+        }
+        notifyAccountViewsUpdated();
+      })().catch(() => {});
     }
 
     const labelTarget =
@@ -1679,6 +1995,43 @@ function stopOAuthPolling() {
   if (window.__AGYPLUS_ACCOUNT_OAUTH_TIMER__) {
     clearInterval(window.__AGYPLUS_ACCOUNT_OAUTH_TIMER__);
     delete window.__AGYPLUS_ACCOUNT_OAUTH_TIMER__;
+  }
+}
+
+function cancelPendingOAuthUiSession() {
+  const sid = vaultState.oauthSession?.sessionId || '';
+  stopOAuthPolling();
+  vaultState.oauthSession = null;
+  vaultState.banner = null;
+  if (sid) {
+    callAccountApi('/api/accounts/oauth/cancel', 'POST', { sessionId: sid }, 5000).catch(() => {});
+  }
+  notifyAccountViewsUpdated();
+}
+
+async function submitManualOAuthPayload(rawVal, onCleared) {
+  const val = String(rawVal || '').trim();
+  if (!val) return;
+  try {
+    const res = await callAccountApi('/api/accounts/import', 'POST', {
+      payload: val,
+      sessionId: vaultState.oauthSession?.sessionId || '',
+      activeEmail: getHostLiveEmailHint()
+    });
+    if (typeof onCleared === 'function') onCleared();
+    stopOAuthPolling();
+    vaultState.oauthSession = null;
+    applyVaultPayload(res);
+    setBanner(
+      'ok',
+      aT(
+        `已成功添加账号 ${(res.emails && res.emails[0]) || ''}`,
+        `Imported ${res.importedCount || 1} account(s)`
+      ),
+      8000
+    );
+  } catch (err) {
+    setBanner('err', err.message || String(err));
   }
 }
 
@@ -1724,8 +2077,10 @@ ctx.startZeroLogoutOAuth = async function startZeroLogoutOAuth({ openBrowser = t
         return;
       }
       try {
+        const hint = getHostLiveEmailHint();
+        const hintQs = hint ? `&activeEmail=${encodeURIComponent(hint)}` : '';
         const st = await callAccountApi(
-          `/api/accounts/oauth/status?sessionId=${encodeURIComponent(cur.sessionId)}`,
+          `/api/accounts/oauth/status?sessionId=${encodeURIComponent(cur.sessionId)}${hintQs}`,
           'GET'
         );
         if (st.status === 'completed') {
@@ -1740,7 +2095,17 @@ ctx.startZeroLogoutOAuth = async function startZeroLogoutOAuth({ openBrowser = t
             ),
             8000
           );
-        } else if (st.status === 'error' || st.status === 'expired' || st.status === 'not_found') {
+        } else if (st.status === 'expired') {
+          stopOAuthPolling();
+          setBanner(
+            'warn',
+            aT(
+              '本地回调等待超时；若已完成授权，请直接粘贴回调链接或授权码',
+              'Callback timed out; paste callback URL or auth code below to complete'
+            ),
+            20000
+          );
+        } else if (st.status === 'error' || st.status === 'not_found') {
           stopOAuthPolling();
           vaultState.oauthSession = null;
           if (st.status === 'error') {
@@ -1759,6 +2124,12 @@ ctx.startZeroLogoutOAuth = async function startZeroLogoutOAuth({ openBrowser = t
 async function openExternalUrlViaBridge(url) {
   const clean = String(url || '').trim();
   if (!/^https?:\/\/[^\s"'<>]+$/i.test(clean)) return;
+  try {
+    if (window.electronNative && typeof window.electronNative.openExternal === 'function') {
+      await window.electronNative.openExternal(clean);
+      return;
+    }
+  } catch {}
   try {
     await callAccountApi('/api/open-url', 'POST', { url: clean });
     return;
@@ -1798,14 +2169,22 @@ async function exportVaultJsonFile(includeTokens) {
   }
 }
 
-function renderSingleBarRowHtml(windowLabel, pct, resetMs, compact = false) {
+function renderSingleBarRowHtml(
+  windowLabel,
+  pct,
+  resetMs,
+  compact = false,
+  { dimmed = false, tipText = '' } = {}
+) {
   const hasVal = typeof pct === 'number' && !Number.isNaN(pct);
   const clamped = hasVal ? Math.max(0, Math.min(100, pct)) : 0;
   const color = hasVal ? getPctColor(clamped) : 'var(--muted-foreground)';
   const disp = hasVal ? `${Math.round(clamped)}%` : '--';
   const resetStr = formatShortReset(resetMs);
   const barH = compact ? 4 : 4.5;
-  return `<div style="display:flex;flex-direction:column;gap:2.5px;">
+  const rowAttr = tipText ? ` title="${esc(tipText)}"` : '';
+  const rowDim = dimmed ? 'opacity:0.52;' : '';
+  return `<div${rowAttr} style="display:flex;flex-direction:column;gap:2.5px;${rowDim}">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:10px;line-height:13px;font-variant-numeric:tabular-nums;">
       <span style="color:var(--muted-foreground);white-space:nowrap;">${esc(windowLabel)}</span>
       <span style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;">${
@@ -1835,51 +2214,58 @@ function renderPoolMetricCardHtml(
   const gap = compact ? '5px' : '6px';
   const l5h = compact ? '5h' : aT('5小时 (5h)', '5h Window');
   const lWk = compact ? aT('周额度', 'Weekly') : aT('周额度 (7d)', 'Weekly');
+  const blocked5h =
+    typeof pctWeek === 'number' && pctWeek <= 0 && typeof pct5h === 'number' && pct5h > 0;
+  const blockedTip = blocked5h ? aT('受周额度 0% 限制', 'Blocked by 0% weekly limit') : '';
   return `<div style="padding:${pad};border-radius:8px;border:1px solid var(--border);background:rgba(148,163,184,0.04);display:flex;flex-direction:column;gap:${gap};min-width:0;">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
       <span style="font-size:11px;font-weight:600;color:var(--foreground);">${esc(title)}</span>
     </div>
     ${renderSingleBarRowHtml(lWk, pctWeek, resetWeekMs, compact)}
-    ${renderSingleBarRowHtml(l5h, pct5h, reset5hMs, compact)}
+    ${renderSingleBarRowHtml(l5h, pct5h, reset5hMs, compact, {
+      dimmed: blocked5h,
+      tipText: blockedTip
+    })}
   </div>`;
 }
 
 function renderFourBarOrRingQuotaHtml(quotaObj, { useRings = false, compact = false } = {}) {
-  if (!quotaObj) {
+  const q = applyClientQuotaRollover(quotaObj);
+  if (!q) {
     return `<div style="font-size:11px;color:var(--muted-foreground);padding:2px 0;">${aT(
       '点击右上角刷新获取 Gemini / Claude 周额度与 5h 额度',
       'Click Refresh at top-right to load Weekly & 5h quotas'
     )}</div>`;
   }
   if (
-    quotaObj.status === 'tos_disabled' ||
-    quotaObj.status === 'validation_blocked' ||
-    quotaObj.status === 'expired' ||
-    quotaObj.status === 'forbidden'
+    q.status === 'tos_disabled' ||
+    q.status === 'validation_blocked' ||
+    q.status === 'expired' ||
+    q.status === 'forbidden'
   ) {
-    return renderCompactDualPillsHtml({ quota: quotaObj });
+    return renderCompactDualPillsHtml({ quota: q });
   }
   if (useRings) {
-    return renderCompactDualPillsHtml({ quota: quotaObj });
+    return renderCompactDualPillsHtml({ quota: q });
   }
   const claudeTitle = compact ? 'Claude' : 'Claude / GPT';
   return `<div style="display:grid;grid-template-columns:1fr 1fr;gap:7px;width:100%;">
     ${renderPoolMetricCardHtml(
       'Gemini',
-      quotaObj.gemini5hPct,
-      quotaObj.gemini5hResetMs,
-      quotaObj.geminiWeekPct,
-      quotaObj.geminiWeekResetMs,
-      quotaObj.geminiEffectivePct,
+      q.gemini5hPct,
+      q.gemini5hResetMs,
+      q.geminiWeekPct,
+      q.geminiWeekResetMs,
+      q.geminiEffectivePct,
       compact
     )}
     ${renderPoolMetricCardHtml(
       claudeTitle,
-      quotaObj.claude5hPct,
-      quotaObj.claude5hResetMs,
-      quotaObj.claudeWeekPct,
-      quotaObj.claudeWeekResetMs,
-      quotaObj.claudeEffectivePct,
+      q.claude5hPct,
+      q.claude5hResetMs,
+      q.claudeWeekPct,
+      q.claudeWeekResetMs,
+      q.claudeEffectivePct,
       compact
     )}
   </div>`;
@@ -2025,14 +2411,16 @@ function renderPopoverVaultSlot(slotEl) {
   }
 
   const accounts = vaultState.accounts || [];
-  const { activeVaultAcc: curActiveAcc } = resolveActiveAccountContext();
+  const { activeVaultAcc: curActiveAcc, isSignedIn: hostSignedIn } = resolveActiveAccountContext();
   const activeDesktopId = curActiveAcc?.id || '';
   const bestOverall = accounts.find((a) => a.id === vaultState.recommendedAccountId) || null;
   const switchCandidate = accounts.find((a) => a.id === vaultState.switchCandidateId) || null;
 
   if (accounts.length >= 2 && (switchCandidate || bestOverall)) {
     const alreadyOptimal = Boolean(
-      bestOverall && (activeDesktopId ? bestOverall.id === activeDesktopId : bestOverall.activeInDesktop)
+      hostSignedIn &&
+        bestOverall &&
+        (activeDesktopId ? bestOverall.id === activeDesktopId : bestOverall.activeInDesktop)
     );
     const displayAcc = alreadyOptimal ? bestOverall : bestOverall || switchCandidate;
     if (displayAcc) {
@@ -2083,7 +2471,7 @@ function renderPopoverVaultSlot(slotEl) {
 
   const switchableAccounts = activeDesktopId
     ? accounts.filter((a) => a.id !== activeDesktopId)
-    : accounts.some((a) => a.activeInDesktop)
+    : hostSignedIn && accounts.some((a) => a.activeInDesktop)
     ? accounts.filter((a) => !a.activeInDesktop)
     : accounts;
 
@@ -2195,6 +2583,19 @@ function renderPopoverVaultSlot(slotEl) {
       'padding:10px 12px;border-top:1px solid var(--border);font-size:11px;color:var(--muted-foreground);text-align:center;';
     loadingRow.textContent = aT('正在同步本地账号保险库…', 'Loading local account vault…');
     slotEl.appendChild(loadingRow);
+  } else if (vaultState.bridgeError && accounts.length === 0) {
+    const errRow = document.createElement('button');
+    errRow.type = 'button';
+    errRow.setAttribute('data-agyplus-role', 'vault-bridge-retry');
+    errRow.title = vaultState.bridgeError;
+    errRow.style.cssText =
+      'width:100%;padding:9px 12px;border:0;border-top:1px solid var(--border);background:rgba(252,65,61,0.08);font-size:11px;color:#fc413d;text-align:center;cursor:pointer;';
+    errRow.textContent = aT('本地桥接连接异常，点击重试', 'Bridge connection failed; click to retry');
+    errRow.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ctx.fetchVaultAccounts(true);
+    });
+    slotEl.appendChild(errRow);
   }
 
   const banner = getActiveBanner();
@@ -2209,14 +2610,18 @@ function renderPopoverVaultSlot(slotEl) {
         ? '#fbbc04'
         : '#60a5fa';
     const bDiv = document.createElement('div');
-    bDiv.style.cssText = `padding:6px 10px;border-top:1px solid var(--border);font-size:11px;line-height:15px;color:${toneColor};background:rgba(148,163,184,0.06);display:flex;align-items:center;justify-content:space-between;gap:8px;`;
+    bDiv.style.cssText = `padding:7px 10px;border-top:1px solid var(--border);font-size:11px;line-height:15px;color:${toneColor};background:rgba(148,163,184,0.06);display:flex;flex-direction:column;gap:6px;`;
+
+    const topOAuthRow = document.createElement('div');
+    topOAuthRow.style.cssText =
+      'display:flex;align-items:center;justify-content:space-between;gap:8px;';
 
     const bMsg = document.createElement('span');
     bMsg.style.cssText = 'min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;';
     bMsg.textContent =
       (banner && banner.text) ||
       aT('正在等待浏览器完成 Google OAuth 授权…', 'Waiting for Google OAuth sign-in…');
-    bDiv.appendChild(bMsg);
+    topOAuthRow.appendChild(bMsg);
 
     if (vaultState.oauthSession && vaultState.oauthSession.authUrl) {
       const oauthAct = document.createElement('div');
@@ -2240,15 +2645,59 @@ function renderPopoverVaultSlot(slotEl) {
       cxBtn.textContent = aT('取消', 'Cancel');
       cxBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        stopOAuthPolling();
-        vaultState.oauthSession = null;
-        vaultState.banner = null;
-        notifyAccountViewsUpdated();
+        cancelPendingOAuthUiSession();
       });
 
       oauthAct.appendChild(cpBtn);
       oauthAct.appendChild(cxBtn);
-      bDiv.appendChild(oauthAct);
+      topOAuthRow.appendChild(oauthAct);
+    }
+
+    bDiv.appendChild(topOAuthRow);
+
+    if (vaultState.oauthSession && vaultState.oauthSession.authUrl) {
+      const pasteRow = document.createElement('div');
+      pasteRow.style.cssText = 'display:flex;align-items:center;gap:5px;';
+
+      const pasteInp = document.createElement('input');
+      pasteInp.type = 'text';
+      pasteInp.setAttribute('data-agyplus-role', 'oauth-inline-paste-input');
+      pasteInp.placeholder = aT(
+        '回调失败时粘贴回调 URL 或 4/... 授权码',
+        'Paste callback URL or 4/... code if redirect fails'
+      );
+      pasteInp.spellcheck = false;
+      pasteInp.autocomplete = 'off';
+      pasteInp.className =
+        'rounded-md border border-border bg-secondary/40 text-foreground outline-none focus:border-primary font-mono';
+      pasteInp.style.cssText = 'flex:1;min-width:0;height:24px;padding:0 7px;font-size:10.5px;';
+      pasteInp.addEventListener('click', (e) => e.stopPropagation());
+      pasteInp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          submitManualOAuthPayload(pasteInp.value, () => {
+            pasteInp.value = '';
+          });
+        }
+      });
+
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'button';
+      submitBtn.setAttribute('data-agyplus-role', 'oauth-inline-paste-submit');
+      submitBtn.style.cssText =
+        'height:24px;padding:0 8px;border-radius:5px;border:1px solid rgba(49,134,255,0.45);background:rgba(49,134,255,0.18);color:#60a5fa;font-size:10.5px;font-weight:600;cursor:pointer;flex-shrink:0;';
+      submitBtn.textContent = aT('完成', 'Done');
+      submitBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        submitManualOAuthPayload(pasteInp.value, () => {
+          pasteInp.value = '';
+        });
+      });
+
+      pasteRow.appendChild(pasteInp);
+      pasteRow.appendChild(submitBtn);
+      bDiv.appendChild(pasteRow);
     }
 
     slotEl.appendChild(bDiv);
@@ -2258,7 +2707,7 @@ function renderPopoverVaultSlot(slotEl) {
 function renderPopoverProfileHeader(profileSec) {
   if (!profileSec) return;
   profileSec.innerHTML = '';
-  const { user, activeVaultAcc, activeEmail, isSignedIn, avatarSource } =
+  const { user, authService, activeVaultAcc, activeEmail, isSignedIn, avatarSource } =
     resolveActiveAccountContext();
 
   const avatarWrap = document.createElement('div');
@@ -2416,6 +2865,21 @@ function renderPopoverProfileHeader(profileSec) {
     }
   });
 
+  if (!isSignedIn && authService && typeof authService.showLoginFlow === 'function') {
+    const signInBtn = document.createElement('button');
+    signInBtn.type = 'button';
+    signInBtn.setAttribute('data-agyplus-role', 'popover-native-signin-btn');
+    signInBtn.title = aT('唤起 Antigravity 原生登录流程', 'Launch native Antigravity sign-in');
+    signInBtn.style.cssText =
+      'height:26px;padding:0 9px;border-radius:7px;border:1px solid rgba(49,134,255,0.55);background:#3186ff;color:#ffffff;font-size:11.5px;font-weight:600;cursor:pointer;flex-shrink:0;';
+    signInBtn.textContent = aT('登录', 'Sign In');
+    signInBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ctx.closeAccountPopover();
+      authService.showLoginFlow();
+    });
+    headerActions.appendChild(signInBtn);
+  }
   headerActions.appendChild(addAccBtn);
   headerActions.appendChild(refreshAllBtn);
   headerActions.appendChild(centerJumpBtn);
@@ -2444,6 +2908,7 @@ ctx.openAccountPopover = function openAccountPopover(anchorEl) {
   overlay.style.cssText = 'position:fixed;inset:0;z-index:5100;-webkit-app-region:no-drag;';
 
   const card = document.createElement('div');
+  card.setAttribute('data-browser-occluder', 'true');
   card.className =
     'bg-background text-foreground border border-border shadow-2xl overflow-hidden flex flex-col select-none animate-modalScaleIn';
   card.style.cssText = `position:fixed;width:${cardWidth}px;border-radius:12px;font-size:13px;line-height:18px;z-index:5101;box-shadow:0 22px 50px -10px rgba(0,0,0,0.58);`;
@@ -2500,7 +2965,7 @@ ctx.openAccountPopover = function openAccountPopover(anchorEl) {
   });
   document.body.appendChild(overlay);
 
-  ctx.fetchVaultAccounts(true);
+  ctx.fetchVaultAccounts(true).then(() => maybeTriggerOnOpenStaleQuotaRefresh());
 };
 
 ctx.renderAccountsTab = function renderAccountsTab(container) {
@@ -2690,7 +3155,10 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
   if (vaultState.oauthSession || activeBanner) {
     const statusBox = document.createElement('div');
     statusBox.style.cssText =
-      'padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(49,134,255,0.07);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;';
+      'padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(49,134,255,0.07);display:flex;flex-direction:column;gap:8px;font-size:12px;';
+
+    const topRow = document.createElement('div');
+    topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
 
     const msgSpan = document.createElement('span');
     msgSpan.style.cssText = 'min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;';
@@ -2700,7 +3168,7 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     msgSpan.textContent =
       (activeBanner && activeBanner.text) ||
       aT('正在等待浏览器完成 Google OAuth 授权…', 'Waiting for Google OAuth completion in browser…');
-    statusBox.appendChild(msgSpan);
+    topRow.appendChild(msgSpan);
 
     if (vaultState.oauthSession && vaultState.oauthSession.authUrl) {
       const oauthBtns = document.createElement('div');
@@ -2721,17 +3189,56 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
       cancelOAuthBtn.style.cssText =
         'height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);font-size:11px;cursor:pointer;';
       cancelOAuthBtn.textContent = aT('取消', 'Cancel');
-      cancelOAuthBtn.addEventListener('click', () => {
-        stopOAuthPolling();
-        vaultState.oauthSession = null;
-        vaultState.banner = null;
-        notifyAccountViewsUpdated();
-      });
+      cancelOAuthBtn.addEventListener('click', cancelPendingOAuthUiSession);
 
       oauthBtns.appendChild(copyUrlBtn);
       oauthBtns.appendChild(cancelOAuthBtn);
-      statusBox.appendChild(oauthBtns);
+      topRow.appendChild(oauthBtns);
     }
+    statusBox.appendChild(topRow);
+
+    if (vaultState.oauthSession && vaultState.oauthSession.authUrl) {
+      const pasteRow = document.createElement('div');
+      pasteRow.style.cssText = 'display:flex;align-items:center;gap:6px;';
+
+      const pasteInp = document.createElement('input');
+      pasteInp.type = 'text';
+      pasteInp.setAttribute('data-agyplus-role', 'oauth-inline-paste-input');
+      pasteInp.placeholder = aT(
+        '若浏览器回调失败，请粘贴回调 URL 或 4/... 授权码',
+        'If redirect fails, paste callback URL or 4/... code'
+      );
+      pasteInp.spellcheck = false;
+      pasteInp.autocomplete = 'off';
+      pasteInp.className =
+        'rounded-md border border-border bg-secondary/40 text-foreground outline-none focus:border-primary font-mono';
+      pasteInp.style.cssText = 'flex:1;min-width:0;height:26px;padding:0 8px;font-size:11px;';
+      pasteInp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          submitManualOAuthPayload(pasteInp.value, () => {
+            pasteInp.value = '';
+          });
+        }
+      });
+
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'button';
+      submitBtn.setAttribute('data-agyplus-role', 'oauth-inline-paste-submit');
+      submitBtn.style.cssText =
+        'height:26px;padding:0 10px;border-radius:6px;border:1px solid rgba(49,134,255,0.45);background:rgba(49,134,255,0.18);color:#60a5fa;font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;';
+      submitBtn.textContent = aT('完成授权', 'Complete');
+      submitBtn.addEventListener('click', () => {
+        submitManualOAuthPayload(pasteInp.value, () => {
+          pasteInp.value = '';
+        });
+      });
+
+      pasteRow.appendChild(pasteInp);
+      pasteRow.appendChild(submitBtn);
+      statusBox.appendChild(pasteRow);
+    }
+
     root.appendChild(statusBox);
   }
 
@@ -2740,7 +3247,17 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     const addSec = ui.createSection(aT('接入与备份', 'Onboarding & Backup'));
 
     const oauthCtrl = document.createElement('div');
-    oauthCtrl.style.cssText = 'display:flex;align-items:center;gap:6px;';
+    oauthCtrl.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
+    const activeCtxNow = resolveActiveAccountContext();
+    if (!activeCtxNow.isSignedIn && activeCtxNow.authService?.showLoginFlow) {
+      const nativeBtn = ui.createActionButton(aT('唤起原生登录', 'Native Sign-In'), () => {
+        ctx.closeModal?.();
+        activeCtxNow.authService.showLoginFlow();
+      });
+      nativeBtn.style.borderColor = 'rgba(49,134,255,0.5)';
+      nativeBtn.style.color = '#60a5fa';
+      oauthCtrl.appendChild(nativeBtn);
+    }
     const openBrBtn = ui.createActionButton(aT('打开浏览器登录', 'Browser Sign-In'), () => {
       ctx.startZeroLogoutOAuth({ openBrowser: true });
     });
@@ -2766,36 +3283,20 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     const importInput = document.createElement('input');
     importInput.type = 'text';
     importInput.setAttribute('data-agyplus-role', 'account-import-input');
-    importInput.placeholder = aT('回调 URL / 1//... / JSON', 'Callback URL / 1//... / JSON');
+    importInput.placeholder = aT(
+      '回调 URL / 4/... / 1//... / JSON',
+      'Callback URL / 4/... / 1//... / JSON'
+    );
     importInput.spellcheck = false;
     importInput.autocomplete = 'off';
     importInput.className =
       'rounded-md border border-border bg-secondary/40 text-foreground outline-none focus:border-primary transition-colors font-mono';
     importInput.style.cssText = 'width:196px;height:28px;padding:0 8px;font-size:11px;';
 
-    const submitImport = async () => {
-      const val = importInput.value.trim();
-      if (!val) return;
-      try {
-        const res = await callAccountApi('/api/accounts/import', 'POST', {
-          payload: val,
-          sessionId: vaultState.oauthSession?.sessionId || ''
-        });
+    const submitImport = () =>
+      submitManualOAuthPayload(importInput.value, () => {
         importInput.value = '';
-        stopOAuthPolling();
-        vaultState.oauthSession = null;
-        applyVaultPayload(res);
-        setBanner(
-          'ok',
-          aT(
-            `成功导入 ${res.importedCount || 1} 个账号`,
-            `Imported ${res.importedCount || 1} account(s)`
-          )
-        );
-      } catch (err) {
-        setBanner('err', err.message || String(err));
-      }
-    };
+      });
     importInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -2948,14 +3449,16 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
   }
 
   const accounts = vaultState.accounts || [];
-  const { activeVaultAcc: curActiveAcc } = resolveActiveAccountContext();
+  const { activeVaultAcc: curActiveAcc, isSignedIn: hostSignedIn } = resolveActiveAccountContext();
   const activeDesktopId = curActiveAcc?.id || '';
   const bestOverall = accounts.find((a) => a.id === vaultState.recommendedAccountId) || null;
   const switchCandidate = accounts.find((a) => a.id === vaultState.switchCandidateId) || null;
 
   if (accounts.length >= 2 && (switchCandidate || bestOverall)) {
     const alreadyOptimal = Boolean(
-      bestOverall && (activeDesktopId ? bestOverall.id === activeDesktopId : bestOverall.activeInDesktop)
+      hostSignedIn &&
+        bestOverall &&
+        (activeDesktopId ? bestOverall.id === activeDesktopId : bestOverall.activeInDesktop)
     );
     const displayAcc = alreadyOptimal ? bestOverall : bestOverall || switchCandidate;
     const recRight = document.createElement('div');
@@ -3018,16 +3521,34 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
   cardsStack.style.cssText = 'display:flex;flex-direction:column;gap:10px;';
 
   if (accounts.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'agy-card rounded-xl border border-border p-4 text-xs text-muted-foreground text-center';
-    empty.textContent = vaultState.loading
-      ? aT('正在读取本地加密账号库…', 'Loading encrypted account vault…')
-      : aT('暂无已保存账号，点击右上角「+ 添加 / 导入」免退号接入新账号', 'No accounts in vault yet; click "+ Add / Import" above');
-    cardsStack.appendChild(empty);
+    if (vaultState.bridgeError && !vaultState.loading) {
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.setAttribute('data-agyplus-role', 'vault-bridge-retry');
+      retryBtn.title = vaultState.bridgeError;
+      retryBtn.className = 'agy-card rounded-xl border p-4 text-xs text-center';
+      retryBtn.style.cssText =
+        'width:100%;border-color:rgba(252,65,61,0.38);background:rgba(252,65,61,0.08);color:#fc413d;cursor:pointer;';
+      retryBtn.textContent = aT(
+        `本地桥接连接异常（${vaultState.bridgeError}），点击重试`,
+        `Bridge connection failed (${vaultState.bridgeError}); click to retry`
+      );
+      retryBtn.addEventListener('click', () => ctx.fetchVaultAccounts(true));
+      cardsStack.appendChild(retryBtn);
+    } else {
+      const empty = document.createElement('div');
+      empty.className = 'agy-card rounded-xl border border-border p-4 text-xs text-muted-foreground text-center';
+      empty.textContent = vaultState.loading
+        ? aT('正在读取本地加密账号库…', 'Loading encrypted account vault…')
+        : aT('暂无已保存账号，点击右上角「+ 添加 / 导入」免退号接入新账号', 'No accounts in vault yet; click "+ Add / Import" above');
+      cardsStack.appendChild(empty);
+    }
   }
 
   for (const acc of accounts) {
-    const isDesktopCur = Boolean(acc.activeInDesktop);
+    const isDesktopCur = Boolean(
+      hostSignedIn && (curActiveAcc ? acc.id === curActiveAcc.id : acc.activeInDesktop)
+    );
     const isCliCur = Boolean(acc.activeInCli);
     const scope = vaultState.switchScope || 'both';
     const isScopeAlreadyActive =
@@ -3131,7 +3652,8 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
             const nextVal = lblInp.value.trim();
             const res = await callAccountApi('/api/accounts/update', 'POST', {
               accountId: acc.id,
-              patch: { label: nextVal }
+              patch: { label: nextVal },
+              activeEmail: getHostLiveEmailHint()
             });
             applyVaultPayload(res);
           } catch {}
@@ -3293,7 +3815,8 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
           try {
             const res = await callAccountApi('/api/accounts/update', 'POST', {
               accountId: acc.id,
-              patch: { disabled: !acc.disabled }
+              patch: { disabled: !acc.disabled },
+              activeEmail: getHostLiveEmailHint()
             });
             applyVaultPayload(res);
             notifyAccountViewsUpdated();
@@ -3317,7 +3840,10 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
         vaultState.confirmDeleteId = '';
         vaultState.confirmDeleteUntil = 0;
         try {
-          const res = await callAccountApi('/api/accounts/delete', 'POST', { accountId: acc.id });
+          const res = await callAccountApi('/api/accounts/delete', 'POST', {
+            accountId: acc.id,
+            activeEmail: getHostLiveEmailHint()
+          });
           applyVaultPayload(res);
           setBanner('ok', aT(`已从保险库移除 ${acc.email}`, `Removed ${acc.email} from vault`));
         } catch (err) {
@@ -3344,13 +3870,15 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     accCard.appendChild(topRow);
 
     // Dual-pool 5h + Weekly Quota Grid
-    const q = isDesktopCur
-      ? convertLiveGroupsToQuotaShape(
-          typeof ctx.getCachedQuotaData === 'function' ? ctx.getCachedQuotaData() : null,
-          acc.quota,
-          acc.email
-        )
-      : acc.quota;
+    const q = applyClientQuotaRollover(
+      isDesktopCur
+        ? convertLiveGroupsToQuotaShape(
+            typeof ctx.getCachedQuotaData === 'function' ? ctx.getCachedQuotaData() : null,
+            acc.quota,
+            acc.email
+          )
+        : acc.quota
+    );
     const gridWrap = document.createElement('div');
     gridWrap.style.cssText =
       'display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;';
@@ -3380,7 +3908,9 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
   container.appendChild(root);
 
   if (!vaultState.loaded && !vaultState.loading) {
-    ctx.fetchVaultAccounts(true);
+    ctx.fetchVaultAccounts(true).then(() => maybeTriggerOnOpenStaleQuotaRefresh());
+  } else {
+    maybeTriggerOnOpenStaleQuotaRefresh();
   }
 };
 

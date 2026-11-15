@@ -38,8 +38,10 @@ const {
   listVaultAccounts,
   startOAuthLoginSession,
   getOAuthSessionStatus,
+  cancelOAuthLoginSession,
   completeManualOAuthOrImport,
   refreshAccountsQuota,
+  syncLiveDesktopQuota,
   switchActiveAccount,
   updateAccountMetadata,
   deleteVaultAccount,
@@ -48,6 +50,7 @@ const {
 } = require('../core/account-vault');
 const {
   executeCdpBatch,
+  openPersistentCdpSession,
   discoverInspectablePages,
   getDevToolsActivePortFiles
 } = require('../core/cdp-client');
@@ -67,15 +70,21 @@ const {
 } = require('../../scripts/serve-userscript');
 const { renderInstallGuideHtml } = require('./install-guide-page');
 
-const BRIDGE_PROTOCOL_VERSION = 30;
+const BRIDGE_PROTOCOL_VERSION = 32;
 const BRIDGE_LOG_PATH = path.join(CONFIG_DIR, 'bridge.log');
 const BRIDGE_LOG_BACKUP_PATH = path.join(CONFIG_DIR, 'bridge.log.1');
 const BRIDGE_LOG_MAX_BYTES = 256 * 1024;
 const PAYLOAD_ENTRY = path.resolve(__dirname, '..', 'injector', 'runtime-payload.js');
 const activeTargets = new Map();
+const targetRpcChannels = new Map();
+const targetRpcPending = new Map();
 const lastHealAttempt = new Map();
+const deadProbeCounts = new Map();
+const healBackoff = new Map();
+const lastFailedBootRev = new Map();
 let latestRevision = '';
 let lastConnectedPort = null;
+let activeServerPort = 0;
 let syncInFlight = null;
 let daemonApplyPromise = null;
 let daemonBridgeToken = '';
@@ -439,6 +448,236 @@ function composeRuntimeScript(config, revision, activePort) {
   });
 }
 
+function closeAllTargetRpcBindings() {
+  for (const ch of targetRpcChannels.values()) {
+    try {
+      ch.session?.close?.();
+    } catch {}
+  }
+  targetRpcChannels.clear();
+  targetRpcPending.clear();
+}
+
+function forwardCdpRpcToLoopback(bridgePort, reqObj) {
+  return new Promise((resolve, reject) => {
+    const method = String(reqObj?.method || 'GET').toUpperCase();
+    const rawHeaders = reqObj?.headers && typeof reqObj.headers === 'object' ? reqObj.headers : {};
+    const safeHeaders = { Origin: `http://127.0.0.1:${bridgePort}` };
+    const blocked = new Set([
+      'host',
+      'origin',
+      'connection',
+      'content-length',
+      'transfer-encoding',
+      'x-forwarded-for',
+      'x-forwarded-host',
+      'x-agyplus-gateway-client',
+      'cookie'
+    ]);
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      const lower = String(k || '').toLowerCase();
+      if (!lower || blocked.has(lower) || typeof v !== 'string') continue;
+      safeHeaders[k] = v;
+    }
+    const activeTok = getActiveBridgeToken();
+    if (activeTok) {
+      for (const hk of Object.keys(safeHeaders)) {
+        if (hk.toLowerCase() === 'x-agyplus-token') {
+          delete safeHeaders[hk];
+        }
+      }
+      safeHeaders['X-AGYPlus-Token'] = activeTok;
+    }
+    const bodyBuf = reqObj?.body != null ? Buffer.from(String(reqObj.body), 'utf8') : null;
+    if (bodyBuf && !('Content-Length' in safeHeaders) && !('content-length' in safeHeaders)) {
+      safeHeaders['Content-Length'] = String(bodyBuf.length);
+    }
+
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port: bridgePort,
+        path: reqObj.route,
+        method,
+        headers: safeHeaders,
+        timeout: 50000
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const resHeaders = {};
+          for (const [hk, hv] of Object.entries(res.headers || {})) {
+            const hl = hk.toLowerCase();
+            if (hl === 'transfer-encoding' || hl === 'connection' || hl === 'content-length') continue;
+            resHeaders[hk] = Array.isArray(hv) ? hv.join(', ') : String(hv || '');
+          }
+          resolve({
+            status: res.statusCode || 200,
+            statusText: res.statusMessage || '',
+            headers: resHeaders,
+            bodyBase64: Buffer.concat(chunks).toString('base64')
+          });
+        });
+        res.on('error', reject);
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error('Bridge loopback RPC timeout'));
+    });
+    req.on('error', reject);
+    if (bodyBuf) req.write(bodyBuf);
+    req.end();
+  });
+}
+
+function ensureTargetRpcBinding(targetKey, wsEndpoint, bridgePort) {
+  const existing = targetRpcChannels.get(targetKey);
+  if (
+    existing &&
+    existing.wsEndpoint === wsEndpoint &&
+    existing.bridgePort === bridgePort &&
+    existing.session &&
+    !existing.session.isClosed()
+  ) {
+    return Promise.resolve(existing);
+  }
+  const inflight = targetRpcPending.get(targetKey);
+  if (inflight) return inflight;
+
+  const job = (async () => {
+    if (existing) {
+      try {
+        existing.session?.close?.();
+      } catch {}
+      targetRpcChannels.delete(targetKey);
+    }
+    let session = null;
+    try {
+      session = await openPersistentCdpSession(wsEndpoint, {
+        connectTimeoutMs: 2500,
+        onEvent: (evt) => {
+          if (evt?.method !== 'Runtime.bindingCalled' || evt?.params?.name !== '__agyplusBridgeRpc') {
+            return;
+          }
+          let reqObj = null;
+          try {
+            reqObj = JSON.parse(evt.params.payload || '{}');
+          } catch {
+            return;
+          }
+          if (
+            !reqObj ||
+            typeof reqObj.id !== 'string' ||
+            reqObj.id.length === 0 ||
+            reqObj.id.length > 96 ||
+            typeof reqObj.route !== 'string' ||
+            !reqObj.route.startsWith('/') ||
+            reqObj.route.includes('://')
+          ) {
+            return;
+          }
+          session
+            .send('Runtime.evaluate', {
+              expression: `window.__agyplusBridgeRpcAck&&window.__agyplusBridgeRpcAck(${JSON.stringify(reqObj.id)})`,
+              awaitPromise: false
+            }, 3000)
+            .catch(() => {});
+
+          forwardCdpRpcToLoopback(bridgePort, reqObj)
+            .then((res) => ({ id: reqObj.id, ...res }))
+            .catch((err) => ({ id: reqObj.id, transportError: err?.message || 'Bridge RPC failed' }))
+            .then((outPkt) =>
+              session.send(
+                'Runtime.evaluate',
+                {
+                  expression: `window.__agyplusBridgeRpcDeliver&&window.__agyplusBridgeRpcDeliver(${JSON.stringify(outPkt)})`,
+                  awaitPromise: false
+                },
+                5000
+              )
+            )
+            .catch(() => {});
+        },
+        onClose: () => {
+          const cur = targetRpcChannels.get(targetKey);
+          if (cur && cur.session === session) {
+            targetRpcChannels.delete(targetKey);
+          }
+        }
+      });
+      await session.send('Runtime.enable', {}, 2000);
+      await session.send('Runtime.addBinding', { name: '__agyplusBridgeRpc' }, 2000);
+      const activeTok = getActiveBridgeToken();
+      const syncTokenExpr = `(() => {
+        try {
+          const tok = ${JSON.stringify(activeTok || '')};
+          if (tok) {
+            window.__AGYPLUS_BRIDGE_TOKEN__ = tok;
+            if (window.__AGYPLUS_CTX__) window.__AGYPLUS_CTX__.bridgeToken = tok;
+          }
+          const c = window.__AGYPLUS_CTX__;
+          if (
+            c?.vaultState?.bridgeError ||
+            (typeof document !== 'undefined' && document.querySelector('[data-agyplus-role="vault-bridge-retry"]'))
+          ) {
+            c?.fetchVaultAccounts?.(true);
+          }
+        } catch {}
+      })()`;
+      session
+        .send('Runtime.evaluate', { expression: syncTokenExpr, awaitPromise: false }, 2000)
+        .catch(() => {});
+      const record = { wsEndpoint, bridgePort, session };
+      targetRpcChannels.set(targetKey, record);
+      return record;
+    } catch (err) {
+      if (session) {
+        try {
+          session.close();
+        } catch {}
+      }
+      throw err;
+    }
+  })().finally(() => {
+    if (targetRpcPending.get(targetKey) === job) {
+      targetRpcPending.delete(targetKey);
+    }
+  });
+
+  targetRpcPending.set(targetKey, job);
+  return job;
+}
+
+/**
+ * Evaluate whether a renderer snapshot represents a dead/blank/chrome-error window
+ * strictly from structural signals (never scanning user chat text or titles).
+ */
+function evaluateWatchdogPageState(snap) {
+  if (!snap || typeof snap !== 'object') {
+    return { isErrorOrBlank: false, reason: '' };
+  }
+  const url = String(snap.url || '');
+  const readyState = String(snap.readyState || '');
+  const hasRoot = Boolean(snap.hasRoot);
+  const rootChildren = Number(snap.rootChildren || 0);
+  const bodyChildren = Number(snap.bodyChildren || 0);
+  const hasUiShell = Boolean(snap.hasUiShell);
+
+  if (url.startsWith('chrome-error://')) {
+    return { isErrorOrBlank: true, reason: 'chrome-error' };
+  }
+  if (readyState === 'complete') {
+    if (hasRoot && rootChildren === 0 && !hasUiShell) {
+      return { isErrorOrBlank: true, reason: 'empty-root' };
+    }
+    if (!hasRoot && bodyChildren === 0 && !url.includes('/c/')) {
+      return { isErrorOrBlank: true, reason: 'empty-body' };
+    }
+  }
+  return { isErrorOrBlank: false, reason: '' };
+}
+
 async function syncRendererTargets(forceUpdate = false) {
   if (syncInFlight && !forceUpdate) return syncInFlight;
   const run = syncRendererTargetsImpl(forceUpdate);
@@ -464,6 +703,10 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
       lastConnectedPort = null;
       if (activeTargets.size > 0) activeTargets.clear();
       if (lastHealAttempt.size > 0) lastHealAttempt.clear();
+      if (deadProbeCounts.size > 0) deadProbeCounts.clear();
+      if (healBackoff.size > 0) healBackoff.clear();
+      if (lastFailedBootRev.size > 0) lastFailedBootRev.clear();
+      closeAllTargetRpcBindings();
     }
     return { connected: false, activePort: null, injectedCount: 0, revision };
   }
@@ -471,11 +714,28 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
 
   const { activePort, pages } = discovery;
   lastConnectedPort = activePort;
+  if (activeServerPort > 0) {
+    const liveKeys = new Set(pages.map((p) => `${activePort}:${p.id}`));
+    for (const [k, ch] of targetRpcChannels.entries()) {
+      if (!liveKeys.has(k)) {
+        try {
+          ch.session?.close?.();
+        } catch {}
+        targetRpcChannels.delete(k);
+      }
+    }
+  }
 
   let injectedCount = 0;
   for (const page of pages) {
+    if (page.isVerifiedWorkbench === false) {
+      continue;
+    }
     const targetKey = `${activePort}:${page.id}`;
     const prevRecord = activeTargets.get(targetKey);
+    if (forceUpdate) {
+      lastFailedBootRev.delete(targetKey);
+    }
     try {
       const pageProbe = await executeCdpBatch(
         page.webSocketDebuggerUrl,
@@ -485,24 +745,28 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
             params: {
               expression: `(() => {
                 const url = location.href || '';
-                const title = document.title || '';
-                const bodyText = (document.body && document.body.innerText) || '';
-                const isErrorOrBlank = (
-                  url.startsWith('chrome-error://') ||
-                  title.includes('Error') ||
-                  title.includes('ERR_') ||
-                  bodyText.includes('ERR_TIMED_OUT') ||
-                  bodyText.includes('ERR_CONNECTION_REFUSED') ||
-                  (document.body && document.body.children.length === 0 && !url.includes('/c/'))
+                const readyState = document.readyState || '';
+                const root = document.getElementById('root');
+                const hasRoot = Boolean(root);
+                const rootChildren = root ? root.children.length : 0;
+                const bodyChildren = document.body ? document.body.children.length : 0;
+                const hasUiShell = Boolean(
+                  document.querySelector('[data-panel-group-id], [role="main"], .monaco-workbench, textarea')
                 );
+                const revMatches = window.__AGYPLUS_REVISION__ === ${JSON.stringify(revision)};
+                const tokenMatches = !${JSON.stringify(activeBridgeToken)} || window.__AGYPLUS_BRIDGE_TOKEN__ === ${JSON.stringify(activeBridgeToken)};
+                const bootOk = window.__AGYPLUS_BOOT_OK__ === true;
+                const hasThemePatch = Boolean(document.getElementById('agyplus-theme-patch'));
                 return {
                   url,
-                  isErrorOrBlank,
-                  hasAgyPlus: Boolean(
-                    window.__AGYPLUS_REVISION__ === ${JSON.stringify(revision)} &&
-                    (!${JSON.stringify(activeBridgeToken)} || window.__AGYPLUS_BRIDGE_TOKEN__ === ${JSON.stringify(activeBridgeToken)}) &&
-                    document.getElementById("agyplus-theme-patch")
-                  )
+                  readyState,
+                  hasRoot,
+                  rootChildren,
+                  bodyChildren,
+                  hasUiShell,
+                  revMatches,
+                  bootOk,
+                  hasAgyPlus: Boolean(revMatches && tokenMatches && bootOk && hasThemePatch)
                 };
               })()`,
               returnByValue: true
@@ -513,24 +777,41 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
       );
 
       const probeVal = pageProbe[1]?.result?.result?.value;
-      if (probeVal && probeVal.isErrorOrBlank) {
+      const wdState = evaluateWatchdogPageState(probeVal);
+      if (wdState.isErrorOrBlank) {
+        const nextDead = (deadProbeCounts.get(targetKey) || 0) + 1;
+        deadProbeCounts.set(targetKey, nextDead);
+        const backoff = healBackoff.get(targetKey) || { attempts: 0, nextAllowedAt: 0 };
         const now = Date.now();
-        const lastAttempt = lastHealAttempt.get(targetKey) || 0;
-        if (now - lastAttempt > 3500) {
+        if (nextDead >= 2 && backoff.attempts < 3 && now >= backoff.nextAllowedAt) {
+          const delays = [12000, 30000, 60000];
+          const delayMs = delays[Math.min(backoff.attempts, delays.length - 1)];
+          healBackoff.set(targetKey, { attempts: backoff.attempts + 1, nextAllowedAt: now + delayMs });
           lastHealAttempt.set(targetKey, now);
-          console.log(`[agy-plus Watchdog] Detected blank/error window on ${targetKey} (${probeVal.url}), triggering self-healing reload...`);
-          await executeCdpBatch(page.webSocketDebuggerUrl, [
-            { method: 'Page.reload', params: { ignoreCache: true } }
-          ], 1500).catch(() => {});
+          console.log(
+            `[agy-plus Watchdog] Detected blank/error window on ${targetKey} (${wdState.reason}, ${probeVal.url}), triggering self-healing reload (attempt ${backoff.attempts + 1}/3)...`
+          );
+          await executeCdpBatch(
+            page.webSocketDebuggerUrl,
+            [{ method: 'Page.reload', params: { ignoreCache: false } }],
+            1500
+          ).catch(() => {});
           continue;
         }
+        if (wdState.reason === 'chrome-error') {
+          continue;
+        }
+      } else if (probeVal) {
+        deadProbeCounts.delete(targetKey);
+        healBackoff.delete(targetKey);
       }
 
-      if (page.isVerifiedWorkbench === false) {
-        continue;
+      if (activeServerPort > 0) {
+        await ensureTargetRpcBinding(targetKey, page.webSocketDebuggerUrl, activeServerPort).catch(() => {});
       }
 
       if (!forceUpdate && probeVal && probeVal.hasAgyPlus) {
+        lastFailedBootRev.delete(targetKey);
         if (!prevRecord || prevRecord.revision !== revision) {
           activeTargets.set(targetKey, {
             revision,
@@ -539,6 +820,14 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
         }
         injectedCount++;
         continue;
+      }
+      if (!forceUpdate && probeVal && probeVal.revMatches && !probeVal.bootOk) {
+        const failRec = lastFailedBootRev.get(targetKey);
+        const now = Date.now();
+        if (failRec && failRec.revision === revision && now - failRec.at < 10000) {
+          continue;
+        }
+        lastFailedBootRev.set(targetKey, { revision, at: now });
       }
       if (!forceUpdate && !probeVal && prevRecord && prevRecord.revision === revision) {
         injectedCount++;
@@ -570,7 +859,7 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
         }
       );
 
-      const responses = await executeCdpBatch(page.webSocketDebuggerUrl, commands);
+      const responses = await executeCdpBatch(page.webSocketDebuggerUrl, commands, 10000);
       const addCmdIdx = prevRecord && prevRecord.scriptId ? 3 : 2;
       const scriptId = responses[addCmdIdx]?.result?.identifier || null;
 
@@ -1461,8 +1750,36 @@ function startBridgeServer() {
       return;
     }
 
+    if (pathname === '/api/open-url' && req.method === 'POST') {
+      if (!isStrictDesktopHostRequest(req)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Endpoint restricted to local desktop host' }));
+        return;
+      }
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => {
+        if (body.length < 8192) body += chunk;
+      });
+      req.on('end', () => {
+        try {
+          const input = JSON.parse(body || '{}');
+          openLocalBrowserUrl(input.url);
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: true }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+        }
+      });
+      return;
+    }
+
     if (pathname === '/api/accounts' && req.method === 'GET') {
-      listVaultAccounts({ syncCurrent: true })
+      const u = new URL(rawUrl, 'http://127.0.0.1');
+      const syncCurrent = u.searchParams.get('sync') !== '0';
+      const activeDesktopEmail = u.searchParams.get('activeEmail') || '';
+      listVaultAccounts({ syncCurrent, activeDesktopEmail })
         .then((data) => {
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
           res.end(JSON.stringify({ ok: true, ...data }));
@@ -1478,9 +1795,10 @@ function startBridgeServer() {
       try {
         const u = new URL(rawUrl, 'http://127.0.0.1');
         const sessionId = u.searchParams.get('sessionId') || '';
+        const activeDesktopEmail = u.searchParams.get('activeEmail') || '';
         const st = getOAuthSessionStatus(sessionId);
         if (st.status === 'completed') {
-          listVaultAccounts({ syncCurrent: false })
+          listVaultAccounts({ syncCurrent: false, activeDesktopEmail })
             .then((data) => {
               res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
               res.end(JSON.stringify({ ok: true, ...st, ...data }));
@@ -1543,15 +1861,42 @@ function startBridgeServer() {
             res.end(JSON.stringify({ ok: true, ...session }));
             return;
           }
+          if (pathname === '/api/accounts/oauth/cancel') {
+            const out = cancelOAuthLoginSession(input.sessionId || '');
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify(out));
+            return;
+          }
+          if (pathname === '/api/accounts/open-url') {
+            openLocalBrowserUrl(input.url);
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: true }));
+            return;
+          }
+          if (pathname === '/api/accounts/sync-live') {
+            const data = await syncLiveDesktopQuota({
+              activeEmail: input.activeEmail || '',
+              liveQuota: input.liveQuota || null
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: true, ...data }));
+            return;
+          }
           if (pathname === '/api/accounts/import') {
             const imported = await completeManualOAuthOrImport(input.payload, input.sessionId || '');
-            const data = await listVaultAccounts({ syncCurrent: false });
+            const data = await listVaultAccounts({
+              syncCurrent: false,
+              activeDesktopEmail: input.activeEmail || ''
+            });
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify({ ok: true, ...imported, ...data }));
             return;
           }
           if (pathname === '/api/accounts/refresh-quota') {
-            const data = await refreshAccountsQuota({ accountId: input.accountId || '' });
+            const data = await refreshAccountsQuota({
+              accountId: input.accountId || '',
+              activeDesktopEmail: input.activeEmail || ''
+            });
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify({ ok: true, ...data }));
             return;
@@ -1561,20 +1906,26 @@ function startBridgeServer() {
               target: input.target || 'both',
               outgoingQuota: input.outgoingQuota || null,
               closeCliProcesses: Boolean(input.closeCliProcesses),
-              cliPids: Array.isArray(input.cliPids) ? input.cliPids : null
+              requireCleanCli: Boolean(input.requireCleanCli),
+              cliPids: Array.isArray(input.cliPids) ? input.cliPids : null,
+              activeDesktopEmail: input.activeEmail || ''
             });
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify({ ok: true, ...switched }));
             return;
           }
           if (pathname === '/api/accounts/update') {
-            const data = await updateAccountMetadata(input.accountId, input.patch || {});
+            const data = await updateAccountMetadata(input.accountId, input.patch || {}, {
+              activeDesktopEmail: input.activeEmail || ''
+            });
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify({ ok: true, ...data }));
             return;
           }
           if (pathname === '/api/accounts/delete') {
-            const data = await deleteVaultAccount(input.accountId);
+            const data = await deleteVaultAccount(input.accountId, {
+              activeDesktopEmail: input.activeEmail || ''
+            });
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify({ ok: true, ...data }));
             return;
@@ -2191,7 +2542,13 @@ function startBridgeServer() {
     console.error('[agy-plus] Bridge server error:', err);
   });
 
+  server.on('close', () => {
+    activeServerPort = 0;
+    closeAllTargetRpcBindings();
+  });
+
   server.listen(port, '127.0.0.1', () => {
+    activeServerPort = port;
     daemonBridgeToken = writeBridgeToken(candidateToken);
     appendBridgeLog('INFO', `Local bridge v${BRIDGE_PROTOCOL_VERSION} listening on 127.0.0.1:${port}`);
     console.log(`[agy-plus] Local bridge v${BRIDGE_PROTOCOL_VERSION} listening on http://127.0.0.1:${port}`);
@@ -2261,10 +2618,12 @@ module.exports = {
   composeRuntimeScript,
   isAllowedLoopbackOrigin,
   isStrictDesktopHostRequest,
+  forwardCdpRpcToLoopback,
   openLocalBrowserUrl,
   resolveOrCreatePersistentBridgeToken,
   resolveOptimizerEndpointUrl,
   buildCustomOptimizerRequestSpec,
   extractCustomOptimizerResponseText,
-  requestCustomPromptOptimization
+  requestCustomPromptOptimization,
+  evaluateWatchdogPageState
 };

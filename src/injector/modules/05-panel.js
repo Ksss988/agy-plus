@@ -139,29 +139,9 @@ function extractReduxUserAndAuth(st) {
       u = st.userStatus.userStatus;
     }
   }
-  if (!u) {
-    const userSelector =
-      typeof window.Yq === 'function'
-        ? window.Yq
-        : typeof window.mu === 'function'
-        ? window.mu
-        : null;
-    if (userSelector) {
-      try {
-        u = userSelector(st);
-      } catch {}
-    }
-  }
-
   let aState = '';
   if (st.authState && typeof st.authState === 'object') {
     aState = st.authState.current?.state || st.authState.state || '';
-  }
-  if (!aState && typeof window.Il === 'function') {
-    try {
-      const legacyAuth = window.Il(st);
-      aState = legacyAuth?.state || '';
-    } catch {}
   }
   if (!aState && u && (u.email || u.name)) {
     aState = 'signedIn';
@@ -174,6 +154,7 @@ function getUserAccountInfo() {
     typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : {};
   let user = null;
   let authState = 'signedOut';
+  let storeHydrated = false;
   if (store && typeof store.getState === 'function') {
     if (!ctx._storeSubscribed && typeof store.subscribe === 'function') {
       ctx._storeSubscribed = true;
@@ -200,6 +181,16 @@ function getUserAccountInfo() {
             }
           } else if (nextEmail && !lastReduxEmail) {
             lastReduxEmail = nextEmail;
+          } else if (
+            !nextEmail &&
+            lastReduxEmail &&
+            parsed.authState !== 'signedIn' &&
+            parsed.authState !== 'uninitialized'
+          ) {
+            lastReduxEmail = '';
+            if (typeof ctx.handleHostAccountChanged === 'function') {
+              ctx.handleHostAccountChanged('');
+            }
           }
           if (sig !== lastSig) {
             lastSig = sig;
@@ -231,9 +222,12 @@ function getUserAccountInfo() {
       const parsed = extractReduxUserAndAuth(store.getState());
       user = parsed.user;
       authState = parsed.authState;
+      storeHydrated = true;
     } catch {}
   }
 
+  const hostExplicitlySignedOut =
+    storeHydrated && authState !== 'signedIn' && authState !== 'uninitialized' && !user?.email;
   const vaultAccs = window.__AGYPLUS_VAULT_STATE__?.accounts;
   if (Array.isArray(vaultAccs) && vaultAccs.length > 0) {
     const userEmail = String(user?.email || '').trim().toLowerCase();
@@ -244,7 +238,7 @@ function getUserAccountInfo() {
       if (!user.profilePictureUrl && sameEmailAcc?.picture) {
         user = { ...user, profilePictureUrl: sameEmailAcc.picture };
       }
-    } else {
+    } else if (!hostExplicitlySignedOut) {
       const activeAcc = vaultAccs.find((a) => a.activeInDesktop);
       if (activeAcc && (activeAcc.email || activeAcc.name)) {
         user = {
@@ -317,6 +311,7 @@ ctx.openLegacyAccountPopover = function openLegacyAccountPopover(anchorEl) {
 
   const legacyWidth = Math.min(368, Math.max(296, (window.innerWidth || 1024) - 24));
   const card = document.createElement('div');
+  card.setAttribute('data-browser-occluder', 'true');
   card.className =
     'fixed bg-background text-foreground rounded-xl border border-border shadow-2xl overflow-hidden flex flex-col select-none agyplus-animate-modal-scale-in';
   card.style.width = `${legacyWidth}px`;
@@ -1340,11 +1335,17 @@ function renderAppearanceTab(container) {
   );
 
   const layoutSec = createSection(t('对话版式与代码块', 'Layout & Code Blocks'));
+  // Overlap vs 2.32.1 native "Conversation Width" (presets + Markdown Artifact Width via --max-conversation-width):
+  // Keep both switches independent. AGY+ provides continuous 680-1600px override and cleanly yields to native presets when off.
   layoutSec.card.appendChild(
     createRow(
       t('自定义对话宽度', 'Custom Conversation Width'),
       createSwitch(ctx.state.customChatWidthEnabled, (next) =>
         ctx.updateSetting({ customChatWidthEnabled: next })
+      ),
+      t(
+        '680–1600px 连续像素调节；开启时覆盖官方固定档位，关闭后恢复官方档位',
+        '680–1600px continuous px override; falls back to native preset when off'
       )
     )
   );
@@ -1616,6 +1617,8 @@ function renderComposerTab(container) {
       )
     )
   );
+  // Overlap vs 2.32.1 native "Queued Messages" (Queue/Send Immediately server policy):
+  // Keep both independent. AGY+ Alt+Q stages multiple local Lexical drafts without sending RPC or interrupting the turn.
   assistSec.card.appendChild(
     createRow(
       t('运行中待发指令队列', 'Follow-up Draft Queue'),
@@ -1624,8 +1627,8 @@ function renderComposerTab(container) {
         (next) => ctx.updateSetting({ draftQueueEnabled: next })
       ),
       t(
-        '运行中暂存新指令 (Alt+Q)，空闲后自动连发',
-        'Queue prompts while busy (Alt+Q) and auto-send'
+        '本地暂存多条草稿 (Alt+Q) 且不打断当前推理，可与官方服务端队列策略并存',
+        'Local multi-draft staging (Alt+Q) without interrupting active turn; coexists with native queue mode'
       )
     )
   );
@@ -2113,6 +2116,9 @@ function renderMonitorTab(container) {
   const { outer, sections } = createPageShell(t('状态监测', 'Status Monitor'));
 
   const switchSec = createSection(t('状态栏与对话监测组件', 'Status Bar & Turn Indicators'));
+  // Overlap vs 2.32.1 native "Context and Quota Indicator" (right-side click-to-view single pill):
+  // Keep both independent. AGY+ mounts on leftGroup with always-on 5h/Weekly dual-pool countdowns, AI Credits,
+  // 3-segment context breakdown, /compact quick-fill, and the full Live Session Telemetry Monitor modal.
   switchSec.card.appendChild(
     createRow(
       t('模型配额余量胶囊', 'Live Model Quota Pill'),
@@ -2121,8 +2127,8 @@ function renderMonitorTab(container) {
         (next) => ctx.updateSetting({ quotaMonitorEnabled: next })
       ),
       t(
-        '模型旁显示剩余配额，点击查看双池重置倒计时',
-        'Show model quota pill with 5h/weekly countdowns'
+        '左侧常驻双池 5h/周限额倒计时、耗尽预测与低额切号；可与官方右侧指示器自由双开',
+        'Left-side always-on 5h/weekly countdowns, forecast & quick switch; coexists with native indicator'
       )
     )
   );
@@ -2134,8 +2140,8 @@ function renderMonitorTab(container) {
         (next) => ctx.updateSetting({ telemetryPillEnabled: next })
       ),
       t(
-        '底栏显示上下文占用圆环，点击查看遥测与压缩',
-        'Show context ring; click for telemetry & /compact'
+        '左侧显示上下文圆环、三色构成条与 /compact 快捷填入；可与官方右侧指示器自由双开',
+        'Left-side context ring, 3-part breakdown & /compact fill; coexists with native indicator'
       )
     )
   );
@@ -2181,6 +2187,9 @@ function renderAgentTab(container) {
   const isGatewayClient = Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__);
 
   const guardSec = createSection(t('无人值守与安全护栏', 'Autopilot & Guardrails'));
+  // Overlap vs 2.32.1 native "Terminal Command Auto Execution" (next-message server policy, terminal only):
+  // Keep both independent. AGY+ evaluates live in-flight approvals across file/tool/terminal cards immediately
+  // with AST compound-command splitting and destructive command blocking.
   guardSec.card.appendChild(
     createRow(
       t('安全权限自动放行', 'Safe Permission Auto-Approve'),
@@ -2191,8 +2200,8 @@ function renderAgentTab(container) {
             (next) => ctx.updateSetting({ autoAcceptSafe: next })
           ),
       t(
-        '自动放行常规操作，高危命令始终拦截提醒',
-        'Auto-approve safe actions; block destructive commands'
+        '对当前回合即时生效、覆盖文件/工具/终端审批并拦截复合高危命令（官方仅对新消息终端生效）',
+        'Applies immediately to active turns across file/tool/terminal cards with compound guardrail'
       )
     )
   );
@@ -4307,6 +4316,7 @@ ctx.openModal = function openModal() {
   const dialog = document.createElement('div');
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-label', 'AGY+ Settings');
+  dialog.setAttribute('data-browser-occluder', 'true');
   dialog.className =
     'agy-dialog bg-background text-foreground overflow-hidden flex flex-col fixed outline-none rounded-2xl border border-border agyplus-animate-modal-scale-in opacity-100 pointer-events-auto';
   dialog.style.boxShadow =

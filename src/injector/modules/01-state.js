@@ -18,9 +18,15 @@ const DEFAULT_LABS = {
 };
 
 const bootstrap = window.__AGYPLUS_BOOTSTRAP__ || {};
+window.__AGYPLUS_BOOT_OK__ = false;
 
 if (document.documentElement) {
   document.documentElement.setAttribute('translate', 'no');
+}
+
+if (window.__AGYPLUS_WCV_HOLE_TIMER__) {
+  clearInterval(window.__AGYPLUS_WCV_HOLE_TIMER__);
+  delete window.__AGYPLUS_WCV_HOLE_TIMER__;
 }
 
 if (window.__AGYPLUS_OBSERVER__) {
@@ -358,6 +364,146 @@ ctx.state = hydrateState();
 ctx.state.nativePreviewMode = Boolean(window.__AGYPLUS_NATIVE_PREVIEW__);
 window.__AGYPLUS_REVISION__ = ctx.state.revision || '0.1.0';
 
+const rpcPendingMap = window.__AGYPLUS_BRIDGE_RPC_PENDING__ || new Map();
+window.__AGYPLUS_BRIDGE_RPC_PENDING__ = rpcPendingMap;
+let rpcSeq = Number(window.__AGYPLUS_BRIDGE_RPC_SEQ__) || 0;
+
+window.__agyplusBridgeRpcAck = function agyplusBridgeRpcAck(id) {
+  const item = rpcPendingMap.get(id);
+  if (item) item.onAck();
+};
+
+window.__agyplusBridgeRpcDeliver = function agyplusBridgeRpcDeliver(pkt) {
+  const item = pkt && rpcPendingMap.get(pkt.id);
+  if (item) item.onDeliver(pkt);
+};
+
+function callBridgeViaCdpRpc(route, method, headers, body, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      const err = new Error('The operation was aborted.');
+      err.name = 'AbortError';
+      reject(err);
+      return;
+    }
+    const id = `r_${++rpcSeq}_${Date.now().toString(36)}`;
+    window.__AGYPLUS_BRIDGE_RPC_SEQ__ = rpcSeq;
+    let settled = false;
+    let acked = false;
+    let ackTimer = null;
+
+    const cleanup = () => {
+      if (ackTimer) {
+        clearTimeout(ackTimer);
+        ackTimer = null;
+      }
+      rpcPendingMap.delete(id);
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const err = new Error('The operation was aborted.');
+      err.name = 'AbortError';
+      reject(err);
+    };
+
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    ackTimer = setTimeout(() => {
+      if (settled || acked) return;
+      settled = true;
+      cleanup();
+      resolve({ fallback: true });
+    }, 1200);
+
+    rpcPendingMap.set(id, {
+      onAck() {
+        acked = true;
+        if (ackTimer) {
+          clearTimeout(ackTimer);
+          ackTimer = null;
+        }
+      },
+      onDeliver(pkt) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (pkt && pkt.transportError) {
+          reject(new Error(pkt.transportError));
+          return;
+        }
+        try {
+          const b64 = (pkt && pkt.bodyBase64) || '';
+          const rawBin = b64 ? atob(b64) : '';
+          const bytes = new Uint8Array(rawBin.length);
+          for (let i = 0; i < rawBin.length; i += 1) bytes[i] = rawBin.charCodeAt(i);
+          const status = Number(pkt && pkt.status) || 200;
+          const isNullBody = status === 204 || status === 205 || status === 304;
+          resolve({
+            fallback: false,
+            response: new Response(isNullBody ? null : bytes, {
+              status,
+              statusText: (pkt && pkt.statusText) || '',
+              headers: (pkt && pkt.headers) || {}
+            })
+          });
+        } catch (err) {
+          reject(err);
+        }
+      }
+    });
+
+    try {
+      window.__agyplusBridgeRpc(
+        JSON.stringify({
+          id,
+          route,
+          method: method || 'GET',
+          headers,
+          body: body != null ? String(body) : null
+        })
+      );
+    } catch {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolve({ fallback: true });
+      }
+    }
+  });
+}
+
+async function bridgeFetchAttempt(port, route, options, token) {
+  const headers = { ...(options.headers || {}) };
+  if (token) {
+    headers['X-AGYPlus-Token'] = token;
+  }
+  const canUseCdpRpc =
+    ctx.hostMode !== 'web' &&
+    !window.__AGYPLUS_GATEWAY_ACTIVE__ &&
+    typeof window.__agyplusBridgeRpc === 'function' &&
+    (options.body == null || typeof options.body === 'string');
+
+  if (canUseCdpRpc) {
+    const rpcRes = await callBridgeViaCdpRpc(route, options.method, headers, options.body, options.signal);
+    if (rpcRes && !rpcRes.fallback && rpcRes.response) {
+      return rpcRes.response;
+    }
+  }
+
+  return fetch(`http://127.0.0.1:${port}${route}`, {
+    ...options,
+    headers
+  });
+}
+
 function getLiveBridgeToken() {
   const winTok = String(window.__AGYPLUS_BRIDGE_TOKEN__ || '').trim();
   if (winTok) {
@@ -370,22 +516,11 @@ function getLiveBridgeToken() {
 ctx.bridgeFetch = async function bridgeFetch(route, options = {}) {
   const port = Number(ctx.state && ctx.state.bridgePort) || 47835;
   const tok1 = getLiveBridgeToken();
-  const headers = { ...(options.headers || {}) };
-  if (tok1) {
-    headers['X-AGYPlus-Token'] = tok1;
-  }
-  const url = `http://127.0.0.1:${port}${route}`;
-  const resp = await fetch(url, {
-    ...options,
-    headers
-  });
+  const resp = await bridgeFetchAttempt(port, route, options, tok1);
   if (resp.status === 403) {
     const tok2 = getLiveBridgeToken();
     if (tok2 && tok2 !== tok1) {
-      return fetch(url, {
-        ...options,
-        headers: { ...(options.headers || {}), 'X-AGYPlus-Token': tok2 }
-      });
+      return bridgeFetchAttempt(port, route, options, tok2);
     }
   }
   return resp;
@@ -769,6 +904,7 @@ ctx.compileTypographyStyles = function compileTypographyStyles() {
       `html[data-agyplus-colorful] [data-testid="new-conversation-button"] svg { color: #38bdf8 !important; }`,
       `html[data-agyplus-colorful] [data-testid="automations-button"] svg { color: #a78bfa !important; }`,
       `html[data-agyplus-colorful] [data-testid="plugins-button"] svg,`,
+      `html[data-agyplus-colorful] [role="navigation"].bg-sidebar a[href="/customizations"] svg,`,
       `html[data-agyplus-colorful] [role="navigation"].bg-sidebar button svg path[d^="M480-405.39"] { color: #f472b6 !important; fill: #f472b6 !important; }`,
       `html[data-agyplus-colorful] [data-testid="concierge-button"] svg { color: #34d399 !important; }`,
       `html[data-agyplus-colorful] [data-testid="settings-button"] svg { color: #60a5fa !important; }`,
@@ -1255,7 +1391,7 @@ ctx.resolveHostHooks = function resolveHostHooks(forceRescan = false) {
   const cache =
     !forceRescan && window.__AGYPLUS_HOST_HOOKS__ && typeof window.__AGYPLUS_HOST_HOOKS__ === 'object'
       ? window.__AGYPLUS_HOST_HOOKS__
-      : { RYa: null, Qcb: null, Pcb: null, IDc: null, gEc: null, scannedAt: 0 };
+      : { RYa: null, Qcb: null, Pcb: null, IDc: null, scannedAt: 0 };
 
   const fnSrc = (fn) => {
     try {
@@ -1268,7 +1404,10 @@ ctx.resolveHostHooks = function resolveHostHooks(forceRescan = false) {
   // Fast-path checks on canonical minified identifiers first
   if (!cache.RYa && typeof window.RYa === 'function') {
     const s = fnSrc(window.__AGYPLUS_ORIG_CTX_MENU_BUILDER__ || window.RYa);
-    if (window.RYa.__agyplusWrapped || s.includes('-sub')) {
+    if (
+      window.RYa.__agyplusWrapped ||
+      (s.includes('-sub') && (s.includes('.submenu=') || s.includes('accelerator:')) && !s.includes('custom-context-menu'))
+    ) {
       cache.RYa = { name: 'RYa', fn: window.__AGYPLUS_ORIG_CTX_MENU_BUILDER__ || window.RYa };
     }
   }
@@ -1280,7 +1419,13 @@ ctx.resolveHostHooks = function resolveHostHooks(forceRescan = false) {
   }
   if (!cache.Pcb && typeof window.Pcb === 'function') {
     const s = fnSrc(window.Pcb);
-    if (s.length < 1600 && (s.includes('lastModifiedTime') || s.includes('seconds'))) {
+    if (
+      s.length < 1600 &&
+      s.includes('markedAsUnread') &&
+      !s.includes('serverUnread') &&
+      (s.includes('lastModifiedTime') || s.includes('lastUserInputTime')) &&
+      (s.includes('seconds') || s.includes('nanos'))
+    ) {
       cache.Pcb = { name: 'Pcb', fn: window.Pcb };
     }
   }
@@ -1290,18 +1435,8 @@ ctx.resolveHostHooks = function resolveHostHooks(forceRescan = false) {
       cache.IDc = { name: 'IDc', fn: window.__AGYPLUS_ORIG_CONVO_MENU_FN__ || window.IDc };
     }
   }
-  if (!cache.gEc && typeof window.gEc === 'function') {
-    const s = fnSrc(window.gEc);
-    if (
-      window.gEc.__agyplusWrapped ||
-      s.includes('conversation-row-sidebar') ||
-      s.includes('data-cascade-id')
-    ) {
-      cache.gEc = { name: 'gEc', fn: window.gEc };
-    }
-  }
 
-  const allResolved = cache.RYa && cache.Qcb && cache.Pcb && cache.IDc && cache.gEc;
+  const allResolved = cache.RYa && cache.Qcb && cache.Pcb && cache.IDc;
   const now = Date.now();
   if (!allResolved && (forceRescan || now - (cache.scannedAt || 0) > 4000)) {
     cache.scannedAt = now;
@@ -1323,7 +1458,8 @@ ctx.resolveHostHooks = function resolveHostHooks(forceRescan = false) {
           v.length >= 2 &&
           s.length < 2400 &&
           s.includes('-sub') &&
-          (s.includes('submenu') || s.includes('.items'))
+          (s.includes('.submenu=') || s.includes('accelerator:')) &&
+          !s.includes('custom-context-menu')
         ) {
           cache.RYa = { name: k, fn: v };
         } else if (
@@ -1339,6 +1475,7 @@ ctx.resolveHostHooks = function resolveHostHooks(forceRescan = false) {
           !cache.Pcb &&
           v.length === 2 &&
           s.length < 1500 &&
+          s.includes('markedAsUnread') &&
           !s.includes('serverUnread') &&
           (s.includes('lastModifiedTime') || s.includes('lastUserInputTime')) &&
           (s.includes('seconds') || s.includes('nanos'))
@@ -1350,16 +1487,9 @@ ctx.resolveHostHooks = function resolveHostHooks(forceRescan = false) {
           (s.includes('conversation-pin-menu-item') || s.includes('conversation-delete-menu-item'))
         ) {
           cache.IDc = { name: k, fn: v };
-        } else if (
-          !cache.gEc &&
-          v.length <= 2 &&
-          s.includes('conversation-row-sidebar') &&
-          s.includes('data-cascade-id')
-        ) {
-          cache.gEc = { name: k, fn: v };
         }
 
-        if (cache.RYa && cache.Qcb && cache.Pcb && cache.IDc && cache.gEc) break;
+        if (cache.RYa && cache.Qcb && cache.Pcb && cache.IDc) break;
       }
     } catch {}
   }
@@ -1532,6 +1662,108 @@ ctx.installConvoProjectPinMenuHook = function installConvoProjectPinMenuHook() {
   } catch {}
 };
 
+const WCV_HOLE_ANCESTOR_ATTRS = [
+  'data-has-browser-hole',
+  'data-has-drawer-browser-hole',
+  'data-has-three-layer-browser-hole'
+];
+
+ctx.getActiveCascadeId = function getActiveCascadeId(st) {
+  try {
+    const cs = st && st.conversation && st.conversation.convoState;
+    if (cs && typeof cs === 'object') {
+      if (cs.type === 'subagent') {
+        const subId = cs.parentConversationId || cs.childConversationId || cs.cascadeId;
+        if (subId) return String(subId);
+      }
+      if (cs.cascadeId) return String(cs.cascadeId);
+    }
+  } catch {}
+  try {
+    const pathStr = (typeof location !== 'undefined' && location.pathname) || '';
+    const m = pathStr.match(/\/c\/([a-f0-9-]{16,})/i);
+    if (m && m[1]) return m[1];
+  } catch {}
+  return '';
+};
+
+// Reconcile orphaned WCV browser-hole attributes so labs (split/aux panes) never leave transparent panes over #050507 backdrop
+ctx.reconcileWcvBrowserHoles = function reconcileWcvBrowserHoles(graceMs = 600) {
+  try {
+    if (typeof document === 'undefined') return 0;
+    const now = Date.now();
+    const validAncestors = new Set();
+    const holeEls = document.querySelectorAll('[data-browser-hole]:not([data-browser-hole="false"])');
+    for (let i = 0; i < holeEls.length; i += 1) {
+      const h = holeEls[i];
+      if (!h || !h.isConnected) continue;
+      let isVisible = true;
+      try {
+        if (typeof h.getBoundingClientRect === 'function') {
+          const rect = h.getBoundingClientRect();
+          if (rect.width <= 1 || rect.height <= 1) isVisible = false;
+        }
+        if (isVisible && typeof getComputedStyle === 'function') {
+          const cs = getComputedStyle(h);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) isVisible = false;
+        }
+      } catch {}
+      if (!isVisible) continue;
+      let cur = h;
+      while (cur && cur.nodeType === 1) {
+        validAncestors.add(cur);
+        if (cur === document.body) break;
+        cur = cur.parentElement;
+      }
+    }
+
+    const candidates = new Set();
+    const marked = document.querySelectorAll(
+      '[data-has-browser-hole], [data-has-drawer-browser-hole], [data-has-three-layer-browser-hole]'
+    );
+    for (let i = 0; i < marked.length; i += 1) candidates.add(marked[i]);
+    if (document.body) {
+      for (const attr of WCV_HOLE_ANCESTOR_ATTRS) {
+        if (document.body.hasAttribute && document.body.hasAttribute(attr)) {
+          candidates.add(document.body);
+          break;
+        }
+      }
+    }
+
+    let cleaned = 0;
+    const waitMs = Math.max(0, Number(graceMs) || 0);
+    for (const el of candidates) {
+      if (!el || !el.removeAttribute) continue;
+      if (validAncestors.has(el)) {
+        if (el.__agyplusOrphanHoleSince) delete el.__agyplusOrphanHoleSince;
+        continue;
+      }
+      if (waitMs > 0) {
+        if (!el.__agyplusOrphanHoleSince) {
+          el.__agyplusOrphanHoleSince = now;
+          continue;
+        }
+        if (now - el.__agyplusOrphanHoleSince < waitMs) {
+          continue;
+        }
+      }
+      let removedAny = false;
+      for (const attr of WCV_HOLE_ANCESTOR_ATTRS) {
+        if (!el.hasAttribute || el.hasAttribute(attr)) {
+          el.removeAttribute(attr);
+          removedAny = true;
+        }
+      }
+      if (el.__agyplusOrphanHoleSince) delete el.__agyplusOrphanHoleSince;
+      if (removedAny) cleaned += 1;
+    }
+    return cleaned;
+  } catch {
+    return 0;
+  }
+};
+
 ctx.collectUnreadConversations = function collectUnreadConversations(groups) {
   const unreadSet = new Set();
   const unreadItems = [];
@@ -1545,12 +1777,7 @@ ctx.collectUnreadConversations = function collectUnreadConversations(groups) {
   } catch {}
   const summaries = (st && st.trajectorySummaries && st.trajectorySummaries.summaries) || {};
   const localTimes = (st && st.conversation && st.conversation.localLastViewedTimes) || {};
-  const activeCid =
-    typeof window.yn === 'function' && st
-      ? window.yn(st)
-      : st && st.conversation && st.conversation.convoState
-      ? st.conversation.convoState.cascadeId
-      : null;
+  const activeCid = ctx.getActiveCascadeId(st) || null;
   const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
 
   const hostHooks = ctx.resolveHostHooks();
@@ -1630,12 +1857,7 @@ ctx.ensureUnreadStoreSubscription = function ensureUnreadStoreSubscription() {
       if (!st || !st.trajectorySummaries || !st.trajectorySummaries.summaries) return '';
       const summaries = st.trajectorySummaries.summaries;
       const localTimes = (st.conversation && st.conversation.localLastViewedTimes) || {};
-      const activeCid =
-        typeof window.yn === 'function'
-          ? window.yn(st)
-          : st.conversation && st.conversation.convoState
-          ? st.conversation.convoState.cascadeId
-          : null;
+      const activeCid = ctx.getActiveCascadeId(st) || null;
       const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
       const hooks = ctx.resolveHostHooks();
       const qcbFn = (hooks.Qcb && hooks.Qcb.fn) || window.Qcb;

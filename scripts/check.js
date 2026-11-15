@@ -280,7 +280,7 @@ function checkSecurityPrimitives() {
   );
 }
 
-function checkAccountVaultPrimitives() {
+async function checkAccountVaultPrimitives() {
   const {
     GO_KEYRING_PREFIX,
     buildHostTokenEnvelope,
@@ -290,8 +290,11 @@ function checkAccountVaultPrimitives() {
     encryptTokenBundle,
     decryptTokenBundle,
     normalizeCloudQuotaSummary,
+    applyQuotaWindowRollover,
     computeSmartRecommendation,
-    toPublicAccountView
+    toPublicAccountView,
+    startOAuthLoginSession,
+    cancelOAuthLoginSession
   } = require('../src/core/account-vault');
 
   // 1. AES-256-GCM token encryption round-trip & tamper rejection
@@ -347,6 +350,76 @@ function checkAccountVaultPrimitives() {
   });
   assert.strictEqual(norm.geminiWeekPct, 0, 'Omitted proto3 remainingFraction must normalize to 0%');
   assert.strictEqual(norm.geminiEffectivePct, 0, 'Weekly exhaustion guard must zero effective availability');
+
+  // 3b. Quota normalization precision, unused-100% reset suppression, modelsJson classification, and rollover
+  const unused100Norm = normalizeCloudQuotaSummary({
+    groups: [
+      {
+        displayName: 'Gemini',
+        buckets: [
+          {
+            bucketId: 'gemini-5h',
+            window: '5h',
+            remainingFraction: 1,
+            description: '',
+            resetTime: new Date(Date.now() + 3600 * 1000).toISOString()
+          },
+          {
+            bucketId: 'gemini-weekly',
+            window: 'weekly',
+            remainingFraction: 0.0446,
+            description: 'Weekly limit',
+            resetTime: new Date(Date.now() + 2 * 24 * 3600 * 1000).toISOString()
+          }
+        ]
+      }
+    ]
+  });
+  assert.strictEqual(unused100Norm.gemini5hResetMs, 0, 'Unused 100% bucket with empty description must clear resetMs to 0');
+  assert.strictEqual(unused100Norm.geminiWeekPct, 4.46, 'normalizeCloudQuotaSummary must preserve 2-decimal percentage (4.46)');
+  assert.strictEqual(Math.round(unused100Norm.geminiWeekPct), 4, 'Math.round(4.46) rounds to 4');
+
+  const missing5hNorm = normalizeCloudQuotaSummary({
+    groups: [
+      {
+        displayName: 'Gemini',
+        buckets: [
+          {
+            bucketId: 'gemini-weekly',
+            window: 'weekly',
+            remainingFraction: 0.75,
+            description: 'Weekly limit',
+            resetTime: new Date(Date.now() + 48 * 3600 * 1000).toISOString()
+          }
+        ]
+      }
+    ]
+  });
+  assert.strictEqual(missing5hNorm.gemini5hPct, null, 'Missing 5h bucket must keep gemini5hPct === null');
+
+  const modelsFallbackNorm = normalizeCloudQuotaSummary(null, {
+    models: {
+      geminiPro: {
+        displayName: 'Gemini Pro',
+        quotaInfo: {
+          remainingFraction: 0.5,
+          resetTime: new Date(Date.now() + 2 * 24 * 3600 * 1000).toISOString()
+        }
+      }
+    }
+  });
+  assert.strictEqual(modelsFallbackNorm.geminiWeekPct, 50, 'modelsJson resetTimestamp > 5h 10m in future must classify into geminiWeekPct');
+  assert.strictEqual(modelsFallbackNorm.gemini5hPct, null, 'modelsJson weekly reset must keep gemini5hPct === null');
+
+  const expiredRolled = applyQuotaWindowRollover({
+    status: 'ok',
+    geminiWeekPct: 0,
+    geminiWeekResetMs: Date.now() - 5000,
+    geminiEffectivePct: 0
+  });
+  assert.strictEqual(expiredRolled.geminiWeekPct, 100, 'applyQuotaWindowRollover must roll expired geminiWeekPct to 100');
+  assert.strictEqual(expiredRolled.geminiWeekResetMs, 0, 'applyQuotaWindowRollover must reset geminiWeekResetMs to 0');
+  assert.strictEqual(expiredRolled.expiredWindowRolledOver, true, 'applyQuotaWindowRollover must flag expiredWindowRolledOver');
 
   // 4. Smart recommendation & public projection token redaction
   const soonReset = Date.now() + 4 * 3600 * 1000;
@@ -562,6 +635,115 @@ function checkAccountVaultPrimitives() {
       accUiSrc.includes('lastIntendedDesktopEmail'),
     'Background agy CLI conflict guard & passive revert recovery must be wired end-to-end'
   );
+
+  // Undefined bucket field (mockAccounts shape) stays undefined after rollover
+  const mockRolled = applyQuotaWindowRollover(mockAccounts[0].quota);
+  assert.strictEqual(mockRolled.geminiWeekPct, undefined, 'applyQuotaWindowRollover must leave undefined bucket pct undefined');
+
+  // toPublicAccountView: liveDesktopEmail overrides split-brain desktopFp, and desktopSignedOut forces false
+  const pubLiveOverrideA = toPublicAccountView(mockAccounts[0], {
+    desktopFp: 'fp-a',
+    liveDesktopEmail: 'b@example.com',
+    desktopSignedOut: false
+  });
+  const pubLiveOverrideB = toPublicAccountView(mockAccounts[1], {
+    desktopFp: 'fp-a',
+    liveDesktopEmail: 'b@example.com',
+    desktopSignedOut: false
+  });
+  assert.strictEqual(pubLiveOverrideA.activeInDesktop, false, 'liveDesktopEmail must clear split-brain activeInDesktop on stale fingerprint');
+  assert.strictEqual(pubLiveOverrideB.activeInDesktop, true, 'liveDesktopEmail must mark actual live desktop account activeInDesktop');
+
+  const pubSignedOut = toPublicAccountView(mockAccounts[0], {
+    desktopFp: 'fp-a',
+    liveDesktopEmail: 'a@example.com',
+    desktopSignedOut: true
+  });
+  assert.strictEqual(pubSignedOut.activeInDesktop, false, 'desktopSignedOut: true must force activeInDesktop === false');
+
+  // OAuth PKCE S256 + /auth/callback session start & immediate cancel cleanup
+  const oauthSession = await startOAuthLoginSession();
+  try {
+    assert.ok(oauthSession && oauthSession.sessionId, 'startOAuthLoginSession must return sessionId');
+    assert.ok(oauthSession.authUrl.includes('code_challenge_method=S256'), 'OAuth URL must include PKCE S256');
+    assert.ok(oauthSession.authUrl.includes('code_challenge='), 'OAuth URL must include code_challenge');
+    assert.ok(oauthSession.authUrl.includes('%2Fauth%2Fcallback'), 'OAuth URL must use /auth/callback redirect_uri');
+  } finally {
+    cancelOAuthLoginSession(oauthSession && oauthSession.sessionId);
+  }
+
+  // Regression source checks for inline OAuth paste UI, client rollover, sign-in button & v32 CDP RPC routes
+  assert.ok(
+    accUiSrc.includes('oauth-inline-paste-input') &&
+      accUiSrc.includes('applyClientQuotaRollover') &&
+      accUiSrc.includes('getHostLiveEmailHint') &&
+      accUiSrc.includes('popover-native-signin-btn') &&
+      accUiSrc.includes('vault-bridge-retry'),
+    '10-account-manager.js must wire inline OAuth paste input, client quota rollover, live host email hint, native sign-in button, and bridge retry'
+  );
+  assert.ok(
+    stateSrc.includes('__agyplusBridgeRpc') &&
+      bridgeSrc.includes('ensureTargetRpcBinding') &&
+      bridgeSrc.includes('/api/open-url') &&
+      bridgeSrc.includes('/api/accounts/sync-live'),
+    '01-state.js and bridge-server.js must wire __agyplusBridgeRpc CDP channel and v32 routes'
+  );
+
+  // Persistent CDP WebSocket session round-trip (send + server event + close)
+  const { openPersistentCdpSession } = require('../src/core/cdp-client');
+  assert.strictEqual(typeof openPersistentCdpSession, 'function');
+  const netMod = require('net');
+  const httpMod = require('http');
+  const cryptoMod = require('crypto');
+  const packSrvFrame = (obj) => {
+    const pay = Buffer.from(JSON.stringify(obj), 'utf8');
+    const hdr = Buffer.from([0x81, pay.length]);
+    return Buffer.concat([hdr, pay]);
+  };
+  let srvSock = null;
+  const wsSrv = httpMod.createServer();
+  wsSrv.on('upgrade', (req, sock) => {
+    srvSock = sock;
+    const acc = cryptoMod
+      .createHash('sha1')
+      .update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+      .digest('base64');
+    sock.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acc}\r\n\r\n`
+    );
+    let rx = Buffer.alloc(0);
+    sock.on('data', (chunk) => {
+      rx = Buffer.concat([rx, chunk]);
+      while (rx.length >= 6) {
+        const len = rx[1] & 0x7f;
+        if (rx.length < 6 + len) return;
+        const mask = rx.subarray(2, 6);
+        const body = Buffer.alloc(len);
+        for (let i = 0; i < len; i += 1) body[i] = rx[6 + i] ^ mask[i & 3];
+        rx = rx.subarray(6 + len);
+        const msg = JSON.parse(body.toString('utf8'));
+        sock.write(packSrvFrame({ method: 'Runtime.bindingCalled', params: { name: 'evt', payload: 'hi' } }));
+        sock.write(packSrvFrame({ id: msg.id, result: { echoed: msg.method } }));
+      }
+    });
+  });
+  await new Promise((r) => wsSrv.listen(0, '127.0.0.1', r));
+  try {
+    const events = [];
+    const port = wsSrv.address().port;
+    const cdpSess = await openPersistentCdpSession(`ws://127.0.0.1:${port}/devtools/page/test`, {
+      onEvent: (ev) => events.push(ev)
+    });
+    const res = await cdpSess.send('Test.ping', {});
+    assert.strictEqual(res.echoed, 'Test.ping');
+    assert.strictEqual(events.length, 1);
+    assert.strictEqual(events[0].method, 'Runtime.bindingCalled');
+    cdpSess.close();
+    assert.strictEqual(cdpSess.isClosed(), true);
+  } finally {
+    if (srvSock) srvSock.destroy();
+    await new Promise((r) => wsSrv.close(r));
+  }
 }
 
 async function checkWorkbenchIsolationAndGatewayPortFallback() {
@@ -1686,6 +1868,29 @@ async function checkTelemetryLedgerCliAndSecuritySuite() {
 
   // 2. P1-2 & P2-2: Chromium --proxy-bypass-list + Workspace-aware Unicode-safe CLI Launcher
   const launcher = require('../src/core/process-launcher');
+  assert.ok(
+    !launcher.LOOPBACK_PROXY_BYPASS_LIST.includes('<-loopback>') &&
+      launcher.LOOPBACK_PROXY_BYPASS_LIST.includes(';') &&
+      launcher.LOOPBACK_PROXY_BYPASS_LIST.includes('localhost') &&
+      launcher.LOOPBACK_PROXY_BYPASS_LIST.includes('127.0.0.1') &&
+      launcher.LOOPBACK_PROXY_BYPASS_LIST.includes('[::1]') &&
+      launcher.LOOPBACK_PROXY_BYPASS_LIST.includes('<local>'),
+    'LOOPBACK_PROXY_BYPASS_LIST must use semicolon rules with [::1]/<local> and omit <-loopback>'
+  );
+  assert.strictEqual(
+    launcher.parseWindowsProxyRegistryOutput(
+      '    ProxyEnable    REG_DWORD    0x0\n    ProxyServer    REG_SZ    127.0.0.1:21081\n'
+    ),
+    '',
+    'parseWindowsProxyRegistryOutput must return empty when ProxyEnable is 0x0'
+  );
+  assert.strictEqual(
+    launcher.parseWindowsProxyRegistryOutput(
+      '    ProxyEnable    REG_DWORD    0x1\n    ProxyServer    REG_SZ    127.0.0.1:21081\n'
+    ),
+    'http://127.0.0.1:21081',
+    'parseWindowsProxyRegistryOutput must parse active Windows proxy server URL'
+  );
   const proxiedFlags = launcher.buildLaunchFlags({ cdpPort: 9222, proxyUrl: 'http://127.0.0.1:7897' });
   assert.ok(
     proxiedFlags.includes('--proxy-server=http://127.0.0.1:7897') &&
@@ -3529,7 +3734,7 @@ async function checkP0P1ReleaseReadinessSuite() {
     const mockHealthSrv = http.createServer((req, res) => {
       if (req.url === '/api/health') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, protocolVersion: 30, pid: process.pid }));
+        res.end(JSON.stringify({ ok: true, protocolVersion: 32, pid: process.pid }));
         return;
       }
       res.writeHead(404);
@@ -3688,7 +3893,7 @@ assert.ok(usOut.file.startsWith(cfgStore.CONFIG_DIR), 'buildUserscript must fall
 assert.ok(extOut.dir.startsWith(cfgStore.CONFIG_DIR), 'buildExtension must fall back to CONFIG_DIR/dist when AGYPLUS_USER_CONFIG=1');
 assert.ok(fs.existsSync(extOut.zipFile), 'buildExtension fallback zipFile must exist');
 
-// 3d. bridge-server v30, redactBridgeLogText, rolling bridge.log -> bridge.log.1, and /api/host/*
+// 3d. bridge-server v32, redactBridgeLogText, rolling bridge.log -> bridge.log.1, and /api/host/*
 cfgStore.updateConfig({
   bridgePort: ISO_BRIDGE_PORT,
   cdpPort: ISO_CDP_PORT,
@@ -3696,7 +3901,7 @@ cfgStore.updateConfig({
   lanGatewayToken: 'gw-token-keep-abcdef'
 });
 const bridgeMod = require(path.join(ROOT, 'src', 'bridge', 'bridge-server'));
-assert.strictEqual(bridgeMod.BRIDGE_PROTOCOL_VERSION, 30, 'BRIDGE_PROTOCOL_VERSION must equal 30');
+assert.strictEqual(bridgeMod.BRIDGE_PROTOCOL_VERSION, 32, 'BRIDGE_PROTOCOL_VERSION must equal 32');
 const runtimePayloadSample = bridgeMod.composeRuntimeScript(cfgStore.readConfig(), 'rev1', 9229);
 assert.ok(runtimePayloadSample.includes('"installMode":"portable"'), 'composeRuntimeScript must embed installMode in bootstrap');
 
@@ -3780,8 +3985,8 @@ const httpReq = (method, route, headers = {}, bodyObj = null) =>
     const diagRes = await httpReq('GET', '/api/host/diagnostics', authHeaders);
     assert.strictEqual(diagRes.status, 200);
     assert.strictEqual(diagRes.json.ok, true);
-    assert.strictEqual(diagRes.json.protocolVersion, 30);
-    assert.strictEqual(diagRes.json.bridge.protocolVersion, 30);
+    assert.strictEqual(diagRes.json.protocolVersion, 32);
+    assert.strictEqual(diagRes.json.bridge.protocolVersion, 32);
     assert.ok(diagRes.json.storage && diagRes.json.binary && diagRes.json.cdp && diagRes.json.autoStart);
     assert.strictEqual(diagRes.json.bridgeLog.exists, true);
     assert.ok(!JSON.stringify(diagRes.json).includes('sk-user-key-1234567890'), 'diagnostics must mask API key');
@@ -3815,6 +4020,22 @@ const httpReq = (method, route, headers = {}, bodyObj = null) =>
       'gw-token-keep-abcdef',
       '/api/host/config-reset must preserve lanGatewayToken'
     );
+
+    // Direct HTTP with wrong X-AGYPlus-Token must stay strict 403, while CDP RPC loopback stamps daemon token
+    const badAccRes = await httpReq('GET', '/api/accounts?sync=0', { 'X-AGYPlus-Token': 'stale_wrong_token' });
+    assert.strictEqual(badAccRes.status, 403, 'Direct HTTP GET /api/accounts with wrong token must return 403');
+    const rpcRes = await bridgeMod.forwardCdpRpcToLoopback(ISO_BRIDGE_PORT, {
+      id: 'rpc-stale-tok-1',
+      method: 'GET',
+      route: '/api/accounts?sync=0',
+      headers: {
+        'x-agyplus-token': 'stale_wrong_token',
+        'X-AGYPlus-Token': 'stale_wrong_token'
+      }
+    });
+    assert.strictEqual(rpcRes.status, 200, 'forwardCdpRpcToLoopback must stamp active daemon token and return 200');
+    const rpcBody = JSON.parse(Buffer.from(rpcRes.bodyBase64 || '', 'base64').toString('utf8'));
+    assert.strictEqual(rpcBody.ok, true, 'forwardCdpRpcToLoopback /api/accounts response must have ok: true');
   } finally {
     srv.close();
   }
@@ -4155,11 +4376,742 @@ const httpReq = (method, route, headers = {}, bodyObj = null) =>
   );
 }
 
+function createSelfSignedCertForCheck() {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const derLen = (n) =>
+    n < 0x80 ? Buffer.from([n]) : n < 0x100 ? Buffer.from([0x81, n]) : Buffer.from([0x82, n >> 8, n & 0xff]);
+  const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+  const seq = (...items) => tlv(0x30, Buffer.concat(items));
+  const derInt = (buf) => tlv(0x02, buf[0] & 0x80 ? Buffer.concat([Buffer.from([0]), buf]) : buf);
+  const alg = seq(tlv(0x06, Buffer.from([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b])), Buffer.from([0x05, 0x00]));
+  const name = seq(tlv(0x31, seq(tlv(0x06, Buffer.from([0x55, 0x04, 0x03])), tlv(0x0c, Buffer.from('127.0.0.1', 'utf8')))));
+  const valid = seq(tlv(0x17, Buffer.from('240101000000Z', 'ascii')), tlv(0x17, Buffer.from('350101000000Z', 'ascii')));
+  const spki = publicKey.export({ type: 'spki', format: 'der' });
+  const tbs = seq(tlv(0xa0, derInt(Buffer.from([2]))), derInt(crypto.randomBytes(8)), alg, name, valid, name, spki);
+  const sig = crypto.sign('sha256', tbs, privateKey);
+  const der = seq(tbs, alg, tlv(0x03, Buffer.concat([Buffer.from([0]), sig])));
+  const b64 = der.toString('base64').match(/.{1,64}/g).join('\n');
+  return { key: privateKey.export({ type: 'pkcs8', format: 'pem' }), cert: `-----BEGIN CERTIFICATE-----\n${b64}\n-----END CERTIFICATE-----\n` };
+}
+
+async function checkWinCredHelperAndKeepAlivePool() {
+  const http = require('http');
+  const https = require('https');
+  const net = require('net');
+  const credStore = require('../src/core/credential-store');
+  const { CONFIG_DIR } = require('../src/core/config-store');
+  const { requestHttpsViaHttpConnectProxy, clearProxyKeepAlivePool, getProxyPoolStats } = require('../src/core/account-vault');
+
+  // 1. ensureWinCredHelperExe() compiles/locates cached .exe in os.tmpdir() with zero files in ROOT/CONFIG_DIR
+  assert.strictEqual(typeof credStore.ensureWinCredHelperExe, 'function');
+  const rootBefore = new Set(fs.readdirSync(ROOT));
+  const cfgBefore = fs.existsSync(CONFIG_DIR) ? new Set(fs.readdirSync(CONFIG_DIR)) : new Set();
+  const exe1 = credStore.ensureWinCredHelperExe();
+  const exe2 = credStore.ensureWinCredHelperExe();
+  if (process.platform === 'win32') {
+    const expectedDir = path.join(os.tmpdir(), 'agyplus-wincred-cache');
+    assert.ok(exe1 && exe1.endsWith('.exe') && exe1.startsWith(expectedDir), `Expected cached .exe in ${expectedDir}, got ${exe1}`);
+    assert.strictEqual(exe1, exe2, 'Repeated ensureWinCredHelperExe() calls must return identical cached path');
+    assert.ok(fs.existsSync(exe1) && fs.statSync(exe1).size > 0, 'Cached wincred .exe must exist and be non-empty');
+    const leftoverTmp = fs.readdirSync(expectedDir).filter((n) => n.includes('.tmp.'));
+    assert.strictEqual(leftoverTmp.length, 0, 'ensureWinCredHelperExe() must clean temporary compile files');
+  } else {
+    assert.strictEqual(exe1, '');
+    assert.strictEqual(exe2, '');
+  }
+  for (const name of fs.readdirSync(ROOT)) {
+    assert.ok(rootBefore.has(name) || !/wincred|\.tmp\./i.test(name), `Unexpected cred helper file in ROOT: ${name}`);
+  }
+  if (fs.existsSync(CONFIG_DIR)) {
+    for (const name of fs.readdirSync(CONFIG_DIR)) {
+      assert.ok(cfgBefore.has(name) || !/wincred|\.tmp\./i.test(name), `Unexpected cred helper file in CONFIG_DIR: ${name}`);
+    }
+  }
+
+  // 2. requestHttpsViaHttpConnectProxy Keep-Alive pool reuse (1 CONNECT + 1 TLS across 2 requests) & clearProxyKeepAlivePool()
+  clearProxyKeepAlivePool();
+  const { key, cert } = createSelfSignedCertForCheck();
+  let tlsConnCount = 0;
+  let reqSeq = 0;
+  const openSockets = new Set();
+  const tlsSrv = https.createServer({ key, cert }, (req, res) => {
+    req.resume();
+    req.on('end', () => {
+      reqSeq += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'keep-alive' });
+      res.end(JSON.stringify({ ok: true, seq: reqSeq }));
+    });
+  });
+  tlsSrv.on('connection', (s) => {
+    tlsConnCount += 1;
+    openSockets.add(s);
+    s.on('close', () => openSockets.delete(s));
+  });
+  let connectCount = 0;
+  const proxySrv = http.createServer();
+  proxySrv.on('connect', (req, clientSock, head) => {
+    connectCount += 1;
+    const [h, p] = String(req.url || '').split(':');
+    const up = net.connect(Number(p), h, () => {
+      clientSock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head && head.length) up.write(head);
+      up.pipe(clientSock);
+      clientSock.pipe(up);
+    });
+    openSockets.add(clientSock);
+    openSockets.add(up);
+    clientSock.on('close', () => openSockets.delete(clientSock));
+    up.on('close', () => openSockets.delete(up));
+    up.on('error', () => clientSock.destroy());
+    clientSock.on('error', () => up.destroy());
+  });
+  await new Promise((r) => tlsSrv.listen(0, '127.0.0.1', r));
+  await new Promise((r) => proxySrv.listen(0, '127.0.0.1', r));
+  try {
+    const tlsPort = tlsSrv.address().port;
+    const proxyPort = proxySrv.address().port;
+    const targetUrl = `https://localhost:${tlsPort}/v1internal:retrieveUserQuotaSummary`;
+    const proxyUrl = `http://127.0.0.1:${proxyPort}`;
+    const r1 = await requestHttpsViaHttpConnectProxy(targetUrl, proxyUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"project":"p1"}',
+      rejectUnauthorized: false,
+      timeoutMs: 4000
+    });
+    const r2 = await requestHttpsViaHttpConnectProxy(targetUrl, proxyUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"project":"p2"}',
+      rejectUnauthorized: false,
+      timeoutMs: 4000
+    });
+    assert.strictEqual(r1.statusCode, 200);
+    assert.strictEqual(r2.statusCode, 200);
+    assert.strictEqual(connectCount, 1, `Expected 1 CONNECT tunnel across 2 sequential requests, got ${connectCount}`);
+    assert.strictEqual(tlsConnCount, 1, `Expected 1 TLS connection across 2 sequential requests, got ${tlsConnCount}`);
+    assert.strictEqual(getProxyPoolStats().totalIdle, 1, 'Pool must hold 1 idle TLS tunnel socket after responses');
+    clearProxyKeepAlivePool();
+    assert.strictEqual(getProxyPoolStats().totalIdle, 0, 'clearProxyKeepAlivePool() must clear idle sockets');
+    assert.strictEqual(getProxyPoolStats().keyCount, 0, 'clearProxyKeepAlivePool() must clear pool keys');
+  } finally {
+    clearProxyKeepAlivePool();
+    for (const s of openSockets) s.destroy();
+    await new Promise((r) => proxySrv.close(r));
+    await new Promise((r) => tlsSrv.close(r));
+  }
+}
+
+async function checkMockCdpFastHotSwitch() {
+  const http = require('http');
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agyplus-mockcdp-switch-'));
+  const credPath = path.join(ROOT, 'src', 'core', 'credential-store.js');
+  const credSrc = fs.readFileSync(credPath, 'utf8');
+  let memB64 = '';
+  let memMac = '';
+  const mockCp = {
+    execFileSync: (bin, args = [], opts = {}) => {
+      const m = opts && opts.env ? opts.env.AGYPLUS_CRED_MODE : '';
+      if (m === 'write') { memB64 = String(opts.env.AGYPLUS_CRED_B64 || ''); return 'OK\n'; }
+      if (m === 'read') return memB64 ? `${memB64}\n` : '';
+      if (String(bin).includes('security')) {
+        if (args[0] === 'add-generic-password') memMac = String(args[args.indexOf('-w') + 1] || '');
+        if (args[0] === 'find-generic-password') return memMac;
+      }
+      return '';
+    }
+  };
+  const mod = { exports: {} };
+  const realCdp = require('../src/core/cdp-client');
+  const mockCdpClient = {
+    discoverInspectablePages: async (port) => ({
+      connected: true,
+      activePort: cdpSrv.address().port,
+      pages: [
+        {
+          id: 'wb1',
+          type: 'page',
+          title: 'Antigravity',
+          url: `https://127.0.0.1:${cdpSrv.address().port}/c/1`,
+          webSocketDebuggerUrl: `ws://127.0.0.1:${cdpSrv.address().port}/devtools/page/wb1`,
+          isVerifiedWorkbench: true
+        }
+      ]
+    }),
+    executeCdpBatch: realCdp.executeCdpBatch
+  };
+  const fakeReq = (id) =>
+    id === 'child_process' ? mockCp : id === './cdp-client' ? mockCdpClient : require(id);
+  vm.runInThisContext(`(function(require,module,exports,__dirname,__filename,process){${credSrc}})`, { filename: 'cred-mock.js' })(
+    fakeReq, mod, mod.exports, path.dirname(credPath), credPath,
+    { ...process, env: { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome, APPDATA: tmpHome } }
+  );
+  const mockCred = mod.exports;
+
+  let lsEmail = 'old@example.com';
+  let authLogoutCalls = 0;
+  let quotaStarted = false;
+  const rendererWin = {};
+  const rendererCtx = {
+    getHostServices: () => ({
+      store: { getState: () => ({ userStatus: { email: lsEmail } }), dispatch: () => {} },
+      authService: {
+        _lsClient: {
+          hasAuthToken: async () => ({ hasAuthToken: true }),
+          getAuthStatus: async () => ({}),
+          getUserStatus: async () => ({ userStatus: { email: lsEmail, name: lsEmail, userTier: { description: 'Pro' } } }),
+          authLogout: async () => { authLogoutCalls += 1; lsEmail = 'target@example.com'; return {}; }
+        },
+        checkCurrentAuthStatus: async () => {},
+        refreshUserStatus: async () => {}
+      },
+      storageService: { store: () => {} }
+    }),
+    syncHostOnboardingConsent: () => {},
+    syncAccountTriggerPill: () => {},
+    notifyAccountViewsUpdated: () => {},
+    invalidateAllQuotaCaches: async () => { quotaStarted = true; }
+  };
+  rendererWin.__AGYPLUS_CTX__ = rendererCtx;
+  const rendererSb = vm.createContext({ window: rendererWin, Date, Promise, setTimeout, clearTimeout, JSON, String, Number, Boolean, Math });
+  const wsSockets = new Set();
+  const packFrame = (obj) => {
+    const pay = Buffer.from(JSON.stringify(obj), 'utf8');
+    const hdr = pay.length < 126 ? Buffer.from([0x81, pay.length]) : Buffer.from([0x81, 126, pay.length >> 8, pay.length & 0xff]);
+    return Buffer.concat([hdr, pay]);
+  };
+  const cdpSrv = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify([{ id: 'wb1', type: 'page', title: 'Antigravity', url: 'https://127.0.0.1:59001/c/1', webSocketDebuggerUrl: `ws://127.0.0.1:${cdpSrv.address().port}/devtools/page/wb1` }]));
+  });
+  cdpSrv.on('upgrade', (req, sock) => {
+    wsSockets.add(sock);
+    sock.on('close', () => wsSockets.delete(sock));
+    const acc = crypto.createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acc}\r\n\r\n`);
+    let rx = Buffer.alloc(0);
+    sock.on('data', async (chunk) => {
+      rx = Buffer.concat([rx, chunk]);
+      while (rx.length >= 2) {
+        let len = rx[1] & 0x7f;
+        let off = 2;
+        if (len === 126) { if (rx.length < 4) return; len = rx.readUInt16BE(2); off = 4; }
+        else if (len === 127) { if (rx.length < 10) return; len = Number(rx.readBigUInt64BE(2)); off = 10; }
+        if (rx.length < off + 4 + len) return;
+        const mask = rx.subarray(off, off + 4);
+        const body = Buffer.alloc(len);
+        for (let i = 0; i < len; i += 1) body[i] = rx[off + 4 + i] ^ mask[i & 3];
+        rx = rx.subarray(off + 4 + len);
+        const opcode = rx.length >= 0 ? 0x1 : 0x1;
+        void opcode;
+        let msg;
+        try { msg = JSON.parse(body.toString('utf8')); } catch { continue; }
+        if (msg.method === 'Runtime.evaluate') {
+          const val = await vm.runInContext(msg.params.expression, rendererSb);
+          sock.write(packFrame({ id: msg.id, result: { result: { type: typeof val, value: val } } }));
+        } else {
+          sock.write(packFrame({ id: msg.id, result: {} }));
+        }
+      }
+    });
+  });
+  await new Promise((r) => cdpSrv.listen(0, '127.0.0.1', r));
+  try {
+    mockCred.writeDesktopSystemCredential({ email: 'old@example.com', refreshToken: '1//old', accessToken: 'ya29.old' });
+    const t0 = Date.now();
+    const res = await mockCred.performHotAccountSwitch(
+      { email: 'target@example.com', refreshToken: '1//new', accessToken: 'ya29.new' },
+      { syncCli: false, cdpPort: cdpSrv.address().port, allowProcessRestart: false }
+    );
+    const ms = Date.now() - t0;
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(res.mode, 'in-place');
+    assert.strictEqual(authLogoutCalls, 1, 'Phase 1b must call authLogout once after fast Phase 1a miss');
+    assert.ok(ms < 1500, `Mock-CDP Phase 1a->1b switch must converge < 1500ms, took ${ms}ms`);
+    assert.strictEqual(quotaStarted, true, 'skipQuotaHydration must still trigger async quota hydration');
+    assert.strictEqual(mockCred.readDesktopSystemCredential({ force: true }).email, 'target@example.com');
+    return { ok: true, ms, authLogoutCalls };
+  } finally {
+    for (const s of wsSockets) s.destroy();
+    await new Promise((r) => cdpSrv.close(r));
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+}
+
+async function checkRequireCleanCliSwitchGuard() {
+  // 1. Backend switchActiveAccount({ requireCleanCli: true }) early return without touching credentials
+  const vaultPath = path.join(ROOT, 'src', 'core', 'account-vault.js');
+  const vaultSrc = fs.readFileSync(vaultPath, 'utf8');
+  const tmpVaultDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agyplus-cli-guard-'));
+  try {
+    const mockCredMod = {
+      hashTokenFingerprint: () => 'fp',
+      parseHostTokenEnvelope: () => null,
+      readDesktopSystemCredential: () => null,
+      readCliCredential: () => null,
+      snapshotDesktopConsent: () => null,
+      listRunningAgyCliProcesses: () => [
+        { pid: 9001, command: 'agy chat', hostName: 'WindowsTerminal', cwd: tmpVaultDir, uptimeMs: 5000 }
+      ],
+      terminateAgyCliProcesses: () => ({ closedCount: 0 }),
+      performHotAccountSwitch: async () => {
+        throw new Error('performHotAccountSwitch must NOT run when requireCleanCli finds active CLI');
+      },
+      writeCliCredential: () => {
+        throw new Error('writeCliCredential must NOT run when requireCleanCli finds active CLI');
+      }
+    };
+    const vaultMod = { exports: {} };
+    const fakeReq = (id) => {
+      if (id === './config-store') {
+        return { CONFIG_DIR: tmpVaultDir, ensureStorageDir: () => {}, readConfig: () => ({ cdpPort: 9229 }) };
+      }
+      if (id === './process-launcher') {
+        return { resolveActiveProxyUrl: () => '', resolveAntigravityBinary: () => '' };
+      }
+      if (id === './credential-store') return mockCredMod;
+      return require(id);
+    };
+    vm.runInThisContext(`(function(require,module,exports,__dirname,__filename){${vaultSrc}})`, {
+      filename: 'account-vault-cli-guard.js'
+    })(fakeReq, vaultMod, vaultMod.exports, path.dirname(vaultPath), vaultPath);
+
+    const earlyRes = await vaultMod.exports.switchActiveAccount('acc-2', {
+      target: 'both',
+      requireCleanCli: true
+    });
+    assert.strictEqual(earlyRes.ok, true);
+    assert.strictEqual(earlyRes.requiresCliConfirmation, true);
+    assert.strictEqual(earlyRes.processes.length, 1);
+    assert.strictEqual(earlyRes.processes[0].pid, 9001);
+  } finally {
+    fs.rmSync(tmpVaultDir, { recursive: true, force: true });
+  }
+
+  // 2. UI triggerSeamlessAccountSwitch skips pre-flight /cli-processes when idle & opens modal on requiresCliConfirmation
+  const accSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '10-account-manager.js'), 'utf8');
+  const apiCalls = [];
+  const appendedModals = [];
+  const makeEl = (tag) => {
+    const el = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      attrs: new Map(),
+      children: [],
+      style: {},
+      className: '',
+      textContent: '',
+      innerHTML: '',
+      setAttribute: (k, v) => el.attrs.set(String(k), String(v)),
+      getAttribute: (k) => (el.attrs.has(String(k)) ? el.attrs.get(String(k)) : null),
+      appendChild: (c) => { if (c) el.children.push(c); return c; },
+      addEventListener: () => {},
+      remove: () => {}
+    };
+    return el;
+  };
+  const collectRoles = (node, role, out = []) => {
+    if (!node) return out;
+    if (typeof node.getAttribute === 'function' && node.getAttribute('data-agyplus-role') === role) out.push(node);
+    for (const c of node.children || []) collectRoles(c, role, out);
+    return out;
+  };
+  const accCtx = {
+    hostMode: 'desktop',
+    state: { language: 'en-US', nativePreviewMode: false, bridgePort: 47835 },
+    collectSidebarMonitorData: () => ({ runningList: [], bgTaskList: [], pendingList: [] }),
+    getUserAccountInfo: () => ({ user: { email: 'a@example.com' } }),
+    bridgeFetch: async (url, opts) => {
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      apiCalls.push({ url, body });
+      if (url === '/api/accounts/switch') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            requiresCliConfirmation: true,
+            processes: [{ pid: 9001, command: 'agy chat', hostName: 'PowerShell', uptimeMs: 5000 }]
+          })
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+  };
+  const accWin = { addEventListener: () => {}, removeEventListener: () => {} };
+  const accSb = vm.createContext({
+    ctx: accCtx,
+    window: accWin,
+    document: {
+      body: { appendChild: (el) => { appendedModals.push(el); return el; } },
+      createElement: makeEl,
+      querySelector: () => null,
+      querySelectorAll: () => []
+    },
+    navigator: {},
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    Date, Math, JSON, Number, BigInt, String, Boolean, Array, Object, Map, Set, WeakMap, RegExp, Promise,
+    URLSearchParams, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isFinite, isNaN,
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {}
+  });
+  vm.runInContext(accSrc, accSb, { filename: '10-account-manager-cli-guard.js' });
+  assert.strictEqual(accCtx.vaultState, accWin.__AGYPLUS_VAULT_STATE__, '10-account-manager.js must expose ctx.vaultState');
+  await accCtx.triggerSeamlessAccountSwitch('acc-2', 'both');
+  assert.strictEqual(
+    apiCalls.some((c) => c.url.includes('/api/accounts/cli-processes')),
+    false,
+    'Idle triggerSeamlessAccountSwitch must NOT call /api/accounts/cli-processes upfront'
+  );
+  const swCall = apiCalls.find((c) => c.url === '/api/accounts/switch');
+  assert.ok(swCall && swCall.body && swCall.body.requireCleanCli === true, 'Switch call must pass requireCleanCli: true');
+  assert.strictEqual(accCtx.vaultState.switchingId, '');
+  assert.strictEqual(accCtx.vaultState.switchingStartedAt, 0);
+  assert.strictEqual(accCtx.vaultState.banner, null);
+  assert.strictEqual(appendedModals.length, 1, 'requiresCliConfirmation must open switch guard modal');
+  assert.strictEqual(collectRoles(appendedModals[0], 'cli-conflict-item').length, 1);
+  assert.strictEqual(collectRoles(appendedModals[0], 'close-cli-and-switch-btn').length, 1);
+}
+
+async function checkHost2321CompatAndBlackScreenGuards() {
+  const net = require('net');
+  const crypto = require('crypto');
+  const bridgeMod = require(path.join(ROOT, 'src', 'bridge', 'bridge-server.js'));
+  const cdpMod = require(path.join(ROOT, 'src', 'core', 'cdp-client.js'));
+
+  // 1. Watchdog structural evaluator must never scan chat prose/titles for error substrings
+  assert.strictEqual(typeof bridgeMod.evaluateWatchdogPageState, 'function', 'evaluateWatchdogPageState must be exported');
+  const healthySnap = bridgeMod.evaluateWatchdogPageState({
+    url: 'vscode-file://vscode-app/c:/Program Files/Antigravity/resources/app/out/vs/code/electron-browser/workbench/workbench.html',
+    readyState: 'complete',
+    hasRoot: true,
+    rootChildren: 1,
+    bodyChildren: 3,
+    hasUiShell: true
+  });
+  assert.deepStrictEqual(healthySnap, { isErrorOrBlank: false, reason: '' }, 'Healthy workbench must never trigger watchdog reload');
+
+  const chromeErrSnap = bridgeMod.evaluateWatchdogPageState({
+    url: 'chrome-error://chromewebdata/',
+    readyState: 'complete',
+    hasRoot: false,
+    rootChildren: 0,
+    bodyChildren: 1,
+    hasUiShell: false
+  });
+  assert.strictEqual(chromeErrSnap.isErrorOrBlank, true, 'chrome-error:// must be detected by watchdog');
+  assert.strictEqual(chromeErrSnap.reason, 'chrome-error');
+
+  const deadRootSnap = bridgeMod.evaluateWatchdogPageState({
+    url: 'vscode-file://vscode-app/index.html',
+    readyState: 'complete',
+    hasRoot: true,
+    rootChildren: 0,
+    bodyChildren: 1,
+    hasUiShell: false
+  });
+  assert.strictEqual(deadRootSnap.isErrorOrBlank, true, 'Completed document with empty #root must be detected');
+  assert.strictEqual(deadRootSnap.reason, 'empty-root');
+
+  const loadingSnap = bridgeMod.evaluateWatchdogPageState({
+    url: 'vscode-file://vscode-app/index.html',
+    readyState: 'loading',
+    hasRoot: true,
+    rootChildren: 0,
+    bodyChildren: 1,
+    hasUiShell: false
+  });
+  assert.strictEqual(loadingSnap.isErrorOrBlank, false, 'Still-loading document must not be prematurely flagged blank');
+
+  const bridgeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge', 'bridge-server.js'), 'utf8');
+  assert.ok(
+    !bridgeSrc.includes("title.includes('Error')") &&
+      !bridgeSrc.includes('bodyText.includes(') &&
+      bridgeSrc.includes('window.__AGYPLUS_BOOT_OK__ === true') &&
+      bridgeSrc.includes('lastFailedBootRev') &&
+      bridgeSrc.includes('deadProbeCounts') &&
+      bridgeSrc.includes('healBackoff'),
+    'bridge-server.js watchdog must use structural signals + deadProbeCounts/healBackoff + bootOk readiness gate'
+  );
+
+  // 2. executeCdpBatch RFC 6455 fragmented frames + server Ping -> client Pong
+  let receivedPong = false;
+  let pendingP2 = null;
+  const server = net.createServer((sock) => {
+    let stage = 0;
+    let buf = Buffer.alloc(0);
+    sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (stage === 0) {
+        const idx = buf.indexOf('\r\n\r\n');
+        if (idx === -1) return;
+        const headers = buf.slice(0, idx).toString('utf8');
+        const keyMatch = headers.match(/Sec-WebSocket-Key:\s*([^\r\n]+)/i);
+        const accept = crypto
+          .createHash('sha1')
+          .update(String(keyMatch ? keyMatch[1].trim() : '') + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+          .digest('base64');
+        sock.write(
+          `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+        );
+        buf = buf.slice(idx + 4);
+        stage = 1;
+      }
+      while (buf.length >= 2) {
+        const opcode = buf[0] & 0x0f;
+        const masked = (buf[1] & 0x80) !== 0;
+        let len = buf[1] & 0x7f;
+        let cursor = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2);
+          cursor = 4;
+        }
+        const maskLen = masked ? 4 : 0;
+        if (buf.length < cursor + maskLen + len) return;
+        const payload = Buffer.from(buf.subarray(cursor + maskLen, cursor + maskLen + len));
+        if (masked) {
+          const mk = buf.subarray(cursor, cursor + 4);
+          for (let i = 0; i < payload.length; i++) payload[i] ^= mk[i & 3];
+        }
+        buf = buf.subarray(cursor + maskLen + len);
+        if (opcode === 0x0a) {
+          receivedPong = payload.toString('utf8') === 'hb';
+          if (pendingP2) {
+            const p2Buf = pendingP2;
+            pendingP2 = null;
+            const h = Buffer.alloc(2);
+            h[0] = 0x80 | 0x00;
+            h[1] = p2Buf.length;
+            sock.write(Buffer.concat([h, p2Buf]));
+          }
+          continue;
+        }
+        if (opcode === 0x01) {
+          const reqObj = JSON.parse(payload.toString('utf8'));
+          const respJson = JSON.stringify({ id: reqObj.id, result: { ok: true, frag: 2 } });
+          const splitAt = Math.floor(respJson.length / 2);
+          const p1 = Buffer.from(respJson.slice(0, splitAt), 'utf8');
+          pendingP2 = Buffer.from(respJson.slice(splitAt), 'utf8');
+          const pingPayload = Buffer.from('hb', 'utf8');
+          const sendRawFrame = (fin, op, data) => {
+            const h = Buffer.alloc(2);
+            h[0] = (fin ? 0x80 : 0x00) | op;
+            h[1] = data.length;
+            return Buffer.concat([h, data]);
+          };
+          sock.write(sendRawFrame(false, 0x01, p1));
+          sock.write(sendRawFrame(true, 0x09, pingPayload));
+        }
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = server.address().port;
+    const cdpRes = await cdpMod.executeCdpBatch(
+      `ws://127.0.0.1:${port}/devtools/page/test`,
+      [{ method: 'Runtime.evaluate', params: { expression: '1+1' } }],
+      2500
+    );
+    assert.strictEqual(cdpRes[1].result.frag, 2, 'executeCdpBatch must reassemble fragmented WebSocket frames across interleaved pings');
+    assert.strictEqual(receivedPong, true, 'executeCdpBatch must answer server Ping frames with Pong');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  // 3. 2.32.1 07-quota-monitor must never clobber Redux selector functions VY / WY
+  const quotaSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '07-quota-monitor.js'), 'utf8');
+  let refresher2321Calls = 0;
+  const vyFn = function mockVySelector(s) {
+    return s.x + 1;
+  };
+  const wyFn = function mockWySelector(s) {
+    return s.y + 2;
+  };
+  const mockWin2321 = {
+    VY: vyFn,
+    WY: wyFn,
+    QZ: { stale: true },
+    c6b: 999999,
+    i$b: function mockI$b(a, b) {
+      if (!b && Date.now() - mockWin2321.c6b < 5E3) return mockWin2321.QZ;
+      refresher2321Calls += 1;
+      return a.retrieveUserQuotaSummary();
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+  const quotaCtx2321 = {
+    state: { language: 'zh-CN', quotaMonitorEnabled: false },
+    getHostServices: () => ({
+      agentService: { retrieveUserQuotaSummary: async () => ({ groups: [] }) },
+      store: { getState: () => ({}) }
+    })
+  };
+  vm.runInContext(
+    quotaSrc,
+    vm.createContext({
+      window: mockWin2321,
+      document: {
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: () => ({ setAttribute: () => {}, style: {}, appendChild: () => {} })
+      },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      ctx: quotaCtx2321,
+      Set,
+      Map,
+      WeakMap,
+      Date,
+      Math,
+      JSON,
+      Number,
+      BigInt,
+      String,
+      Boolean,
+      Array,
+      Object,
+      RegExp,
+      Function,
+      Promise,
+      parseInt,
+      parseFloat,
+      isFinite,
+      isNaN,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval
+    }),
+    { filename: '07-quota-monitor-2321.js' }
+  );
+  await quotaCtx2321.refreshOfficialModelSelectorQuota(true);
+  assert.strictEqual(mockWin2321.VY, vyFn, '2.32.1 live Redux selector VY function must never be overwritten');
+  assert.strictEqual(mockWin2321.WY, wyFn, '2.32.1 live Redux selector WY function must never be overwritten');
+  assert.strictEqual(refresher2321Calls, 1, '2.32.1 i$b quota refresher must be matched and invoked');
+  assert.strictEqual(mockWin2321.c6b, 0, '2.32.1 numeric quota timestamp cache must be reset to 0');
+
+  // 4. Injector 2.32.1 safety & UI coexistence checks
+  const stateSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '01-state.js'), 'utf8');
+  const obsSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '02-observer.js'), 'utf8');
+  const panelSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '05-panel.js'), 'utf8');
+  const optSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '06-prompt-optimizer.js'), 'utf8');
+  const effSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '08-efficiency-suite.js'), 'utf8');
+  const telSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '09-telemetry-and-autopilot.js'), 'utf8');
+  const accSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '10-account-manager.js'), 'utf8');
+  const dictSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '03b-i18n-dict.js'), 'utf8');
+
+  assert.ok(!stateSrc.includes('window.yn(') && !effSrc.includes('window.yn('), 'Must not invoke volatile minified window.yn directly');
+  assert.ok(!effSrc.includes('window.d_b('), 'Must not invoke volatile minified window.d_b directly');
+  assert.ok(stateSrc.includes('getActiveCascadeId') && stateSrc.includes('reconcileWcvBrowserHoles'), '01-state must define safe cascade resolver and WCV hole reconciliation');
+  assert.ok(obsSrc.includes('window.__AGYPLUS_BOOT_OK__ = true') && obsSrc.includes('safeCall('), '02-observer must isolate boot phases with safeCall and publish __AGYPLUS_BOOT_OK__');
+  assert.ok(optSrc.includes('!c.disabled') && optSrc.includes('data-browser-occluder'), '06-prompt-optimizer must skip disabled configs and tag toast occluder');
+  assert.ok(!telSrc.includes('[data-testid*="context-usage"]'), '09-telemetry-and-autopilot must allow AGY+ pill to coexist with native context indicator');
+  assert.ok(
+    accSrc.includes('new Proxy(bridge') && accSrc.includes('isThreeLayerStack') && accSrc.includes('render-process-gone'),
+    '10-account-manager must use Proxy for WCV bridge (preserving isThreeLayerStack) and recover crashed guest webviews'
+  );
+  assert.ok(!panelSrc.includes("card.setAttribute('data-browser-occluder', 'true');\n  card.className = 'agy-card"), 'Settings cards must not be marked as browser occluders');
+  assert.ok(
+    dictSrc.includes('"Swarm"') && dictSrc.includes('"Orchestrator (Carbon)"') && dictSrc.includes('"Auto"'),
+    '03b-i18n-dict must include 2.32.1 Swarm/Orchestrator/Auto terms'
+  );
+
+  // Exercise 01-state ctx.getActiveCascadeId & ctx.reconcileWcvBrowserHoles directly
+  const holeElAttrs = { 'data-has-three-layer-browser-hole': 'true' };
+  const mockHoleEl = {
+    hasAttribute: (k) => Object.prototype.hasOwnProperty.call(holeElAttrs, k),
+    getAttribute: (k) => (Object.prototype.hasOwnProperty.call(holeElAttrs, k) ? holeElAttrs[k] : null),
+    setAttribute: (k, v) => {
+      holeElAttrs[k] = String(v);
+    },
+    removeAttribute: (k) => {
+      delete holeElAttrs[k];
+    }
+  };
+  const stateCtx = {};
+  const stateFakeWin = {
+    __AGYPLUS_BOOT_ID__: 'test_2321',
+    location: { href: 'about:blank' },
+    yn: () => {
+      throw new Error('Must not call window.yn');
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    matchMedia: () => ({ matches: false, addEventListener: () => {} })
+  };
+  vm.runInContext(
+    stateSrc,
+    vm.createContext({
+      ctx: stateCtx,
+      window: stateFakeWin,
+      document: {
+        documentElement: { classList: { add: () => {}, remove: () => {} }, setAttribute: () => {}, getAttribute: () => null },
+        head: null,
+        body: null,
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: (sel) => {
+          if (sel.includes('[data-browser-hole]')) return [];
+          if (sel.includes('data-has-three-layer-browser-hole') && holeElAttrs['data-has-three-layer-browser-hole']) {
+            return [mockHoleEl];
+          }
+          return [];
+        },
+        createElement: () => ({ style: {}, setAttribute: () => {}, appendChild: () => {} })
+      },
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      navigator: { language: 'zh-CN', userAgent: 'Mozilla/5.0 Windows' },
+      location: stateFakeWin.location,
+      CSS: { escape: (s) => String(s) },
+      Set,
+      Map,
+      WeakMap,
+      Date,
+      Math,
+      JSON,
+      Number,
+      String,
+      Boolean,
+      Array,
+      Object,
+      RegExp,
+      Promise,
+      Error,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      requestAnimationFrame: (fn) => setTimeout(fn, 0)
+    }),
+    { filename: '01-state-2321.js' }
+  );
+  assert.strictEqual(
+    stateCtx.getActiveCascadeId({ conversation: { convoState: { cascadeId: 'cas-2321-ok' } } }),
+    'cas-2321-ok',
+    'getActiveCascadeId must resolve cascadeId from convoState without calling window.yn'
+  );
+  assert.strictEqual(
+    stateCtx.getActiveCascadeId({ conversation: { convoState: { type: 'subagent', parentConversationId: 'cas-parent-2321' } } }),
+    'cas-parent-2321',
+    'getActiveCascadeId must resolve subagent parentConversationId without calling window.yn'
+  );
+  assert.strictEqual(
+    stateCtx.reconcileWcvBrowserHoles(0),
+    1,
+    'reconcileWcvBrowserHoles must report 1 cleaned element'
+  );
+  assert.strictEqual(
+    holeElAttrs['data-has-three-layer-browser-hole'],
+    undefined,
+    'reconcileWcvBrowserHoles must strip orphaned browser-hole attributes when no active hole exists'
+  );
+}
+
 async function main() {
   const fileCount = checkSyntax();
   checkConfigSchemaParity();
   checkSecurityPrimitives();
-  checkAccountVaultPrimitives();
+  await checkAccountVaultPrimitives();
   checkPreLaunchDefaultsAndUpdaterSuite();
   await checkWorkbenchIsolationAndGatewayPortFallback();
   checkUpdaterAndVaultEnhancements();
@@ -4168,13 +5120,24 @@ async function main() {
   await checkCustomOptimizerApiProtocols();
   await checkTelemetryLedgerCliAndSecuritySuite();
   await checkP0P1ReleaseReadinessSuite();
+  await checkWinCredHelperAndKeepAlivePool();
+  await checkMockCdpFastHotSwitch();
+  await checkRequireCleanCliSwitchGuard();
+  await checkHost2321CompatAndBlackScreenGuards();
   const packedCount = checkPackagingHygiene();
   console.log(
     `[check] Verified ${fileCount} source files, config parity, security & account vault primitives, updater/i18n/compound guardrails, workbench/gateway isolation, P0+P1 release readiness suite, and ${packedCount} clean npm tarball files.`
   );
 }
 
-main().catch((err) => {
-  console.error('[check] FAILED:', err);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('[check] FAILED:', err);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  main,
+  checkMockCdpFastHotSwitch
+};

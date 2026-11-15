@@ -4654,6 +4654,14 @@ window.__AGYPLUS_I18N_DICT__ = {
   "Queued message sent": "排队消息已发送",
   "Failed to send queued message": "发送排队消息失败",
   "Listening. Ask anything.": "正在聆听，请随时提问。",
+  "Swarm": "智能体集群",
+  "Orchestrator (Carbon)": "编排器 (Carbon)",
+  "Orchestrator (Argon)": "编排器 (Argon)",
+  "Auto": "自动",
+  "Fig": "Fig",
+  "Piper (g4)": "Piper (g4)",
+  "JJ": "JJ",
+  "Cog (GoB)": "Cog (GoB)",
   "Browse, search, and manage Google Drive files and folders. Use when the user shares a drive.google.com URL, asks what is in a folder, wants a file found, downloaded, uploaded, updated in place, moved, copied, or renamed, wants a Google file exported to PDF, Markdown, or CSV, wants comments read or added, wants sharing and permissions checked or changed, or wants Drive activity watched. Don't use for editing the contents of a Doc, Sheet, or Slides deck.": "浏览、搜索和管理 Google 云端硬盘中的文件与文件夹。适用于分享 drive.google.com 链接、查看目录内容、查找/下载/上传/就地更新/移动/复制/重命名文件、将 Google 文档导出为 PDF/Markdown/CSV、读取或添加评论、检查或更改共享权限及监听云端硬盘动态；不用于直接编辑文档、表格或幻灯片正文。"
 };
 

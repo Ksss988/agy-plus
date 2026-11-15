@@ -5,55 +5,70 @@ ctx.isInsideExt = function isInsideExt(node) {
   return Boolean(el.closest('[data-agyplus-ext]'));
 };
 
+function safeCall(label, fn) {
+  try {
+    return fn();
+  } catch (err) {
+    try {
+      console.warn('[AGY+]', label, err);
+    } catch {}
+    return undefined;
+  }
+}
+
 ctx.boot = function boot() {
   if (!ctx.state.nativePreviewMode && typeof ctx.ensureSharedBrowserPartitionHook === 'function') {
-    ctx.ensureSharedBrowserPartitionHook();
+    safeCall('ensureSharedBrowserPartitionHook', () => ctx.ensureSharedBrowserPartitionHook());
   }
 
   if (ctx.state.nativePreviewMode && typeof ctx.setNativePreviewMode === 'function') {
-    ctx.setNativePreviewMode(true);
+    safeCall('setNativePreviewMode', () => ctx.setNativePreviewMode(true));
   } else {
-    ctx.applyTypographyStyles();
+    safeCall('applyTypographyStyles', () => ctx.applyTypographyStyles());
 
     if (typeof ctx.applySidebarConvoLimit === 'function') {
-      ctx.applySidebarConvoLimit();
+      safeCall('applySidebarConvoLimit', () => ctx.applySidebarConvoLimit());
     }
 
     if (typeof ctx.applyLabs === 'function') {
-      ctx.applyLabs(ctx.state.labs);
+      safeCall('applyLabs', () => ctx.applyLabs(ctx.state.labs));
     }
 
     if (typeof ctx.applyLanguage === 'function') {
-      ctx.applyLanguage(ctx.state.language);
+      safeCall('applyLanguage', () => ctx.applyLanguage(ctx.state.language));
     }
 
     if (!window.__AGYPLUS_BROWSER_PARTITION_HOOKED__ && typeof ctx.ensureSharedBrowserPartitionHook === 'function') {
-      ctx.ensureSharedBrowserPartitionHook();
+      safeCall('ensureSharedBrowserPartitionHook', () => ctx.ensureSharedBrowserPartitionHook());
     }
 
     if (typeof ctx.ensureEntryButton === 'function') {
-      ctx.ensureEntryButton();
+      safeCall('ensureEntryButton', () => ctx.ensureEntryButton());
     }
 
     if (typeof ctx.ensurePromptOptimizerButtons === 'function') {
-      ctx.ensurePromptOptimizerButtons();
+      safeCall('ensurePromptOptimizerButtons', () => ctx.ensurePromptOptimizerButtons());
     }
   }
 
+  if (typeof ctx.reconcileWcvBrowserHoles === 'function') {
+    safeCall('reconcileWcvBrowserHoles', () => ctx.reconcileWcvBrowserHoles());
+  }
+
   if (typeof ctx.startQuotaMonitorLoop === 'function') {
-    ctx.startQuotaMonitorLoop();
+    safeCall('startQuotaMonitorLoop', () => ctx.startQuotaMonitorLoop());
   }
 
   if (typeof ctx.startEfficiencyLoop === 'function') {
-    ctx.startEfficiencyLoop();
+    safeCall('startEfficiencyLoop', () => ctx.startEfficiencyLoop());
   }
 
   if (typeof ctx.startTelemetryAndAutopilotLoop === 'function') {
-    ctx.startTelemetryAndAutopilotLoop();
+    safeCall('startTelemetryAndAutopilotLoop', () => ctx.startTelemetryAndAutopilotLoop());
   }
 
   if (!ctx.state.nativePreviewMode && ctx.wasModalOpen && typeof ctx.openModal === 'function') {
-    ctx.openModal();
+    safeCall('openModal', () => ctx.openModal());
   }
 
   const domObserver = new MutationObserver((mutations) => {
@@ -63,47 +78,51 @@ ctx.boot = function boot() {
 
     if (ctx.state.nativePreviewMode) {
       if (typeof ctx.ensureNativeRestorePill === 'function') {
-        ctx.ensureNativeRestorePill();
+        safeCall('ensureNativeRestorePill', () => ctx.ensureNativeRestorePill());
       }
       return;
     }
 
     if (!document.getElementById(ctx.STYLE_NODE_ID) || !document.getElementById(ctx.SVG_DEFS_ID)) {
-      ctx.applyTypographyStyles();
+      safeCall('applyTypographyStyles', () => ctx.applyTypographyStyles());
     } else if (typeof ctx.syncOfficialColorfulLogo === 'function') {
-      ctx.syncOfficialColorfulLogo();
+      safeCall('syncOfficialColorfulLogo', () => ctx.syncOfficialColorfulLogo());
     }
 
     if (!window.__AGYPLUS_BROWSER_PARTITION_HOOKED__ && typeof ctx.ensureSharedBrowserPartitionHook === 'function') {
-      ctx.ensureSharedBrowserPartitionHook();
+      safeCall('ensureSharedBrowserPartitionHook', () => ctx.ensureSharedBrowserPartitionHook());
     }
 
     if (typeof ctx.ensureEntryButton === 'function') {
-      ctx.ensureEntryButton();
+      safeCall('ensureEntryButton', () => ctx.ensureEntryButton());
     }
 
     if (typeof ctx.ensurePromptOptimizerButtons === 'function') {
-      ctx.ensurePromptOptimizerButtons();
+      safeCall('ensurePromptOptimizerButtons', () => ctx.ensurePromptOptimizerButtons());
     }
 
     if (typeof ctx.syncAllComposerQuotaPills === 'function') {
-      ctx.syncAllComposerQuotaPills();
+      safeCall('syncAllComposerQuotaPills', () => ctx.syncAllComposerQuotaPills());
     }
 
     if (typeof ctx.syncComposerTelemetryPill === 'function') {
-      ctx.syncComposerTelemetryPill();
+      safeCall('syncComposerTelemetryPill', () => ctx.syncComposerTelemetryPill());
     }
 
     if (typeof ctx.syncPromptSnippetsButtons === 'function') {
-      ctx.syncPromptSnippetsButtons();
+      safeCall('syncPromptSnippetsButtons', () => ctx.syncPromptSnippetsButtons());
     }
 
     if (typeof ctx.syncProjectPinRowIndicators === 'function') {
-      ctx.syncProjectPinRowIndicators();
+      safeCall('syncProjectPinRowIndicators', () => ctx.syncProjectPinRowIndicators());
     }
 
     if (typeof ctx.handleDomMutations === 'function') {
-      ctx.handleDomMutations(mutations);
+      safeCall('handleDomMutations', () => ctx.handleDomMutations(mutations));
+    }
+
+    if (typeof ctx.reconcileWcvBrowserHoles === 'function') {
+      safeCall('reconcileWcvBrowserHoles', () => ctx.reconcileWcvBrowserHoles());
     }
   });
 
@@ -344,10 +363,20 @@ ctx.boot = function boot() {
   document.addEventListener('click', onInlinePinClick, true);
   window.addEventListener('wheel', onWheelScrollLock, { capture: true, passive: true });
   document.addEventListener('scroll', onScrollGuard, true);
+  if (window.__AGYPLUS_WCV_HOLE_TIMER__) {
+    clearInterval(window.__AGYPLUS_WCV_HOLE_TIMER__);
+  }
+  window.__AGYPLUS_WCV_HOLE_TIMER__ = setInterval(() => {
+    if (typeof ctx.reconcileWcvBrowserHoles === 'function') {
+      safeCall('reconcileWcvBrowserHoles', () => ctx.reconcileWcvBrowserHoles());
+    }
+  }, 2000);
+
   window.__AGYPLUS_OBSERVER__ = domObserver;
   window.__AGYPLUS_KEYDOWN__ = onKeyDown;
   window.__AGYPLUS_PASTE__ = onPaste;
   window.__AGYPLUS_INLINE_PIN_CLICK__ = onInlinePinClick;
   window.__AGYPLUS_WHEEL_LOCK__ = onWheelScrollLock;
   window.__AGYPLUS_SCROLL_LOCK__ = onScrollGuard;
+  window.__AGYPLUS_BOOT_OK__ = true;
 };
