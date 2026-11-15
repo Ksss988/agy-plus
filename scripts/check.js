@@ -4452,7 +4452,7 @@ async function checkWinCredHelperAndKeepAlivePool() {
   proxySrv.on('connect', (req, clientSock, head) => {
     connectCount += 1;
     const [h, p] = String(req.url || '').split(':');
-    const up = net.connect(Number(p), h, () => {
+    const up = net.connect(Number(p), h === 'localhost' ? '127.0.0.1' : h, () => {
       clientSock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       if (head && head.length) up.write(head);
       up.pipe(clientSock);
