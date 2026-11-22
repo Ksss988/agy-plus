@@ -355,6 +355,433 @@ function launchAntigravityClient(binaryPath, config) {
   return { binaryPath, flags, activeProxy };
 }
 
+function runTempPowerShellScript(scriptContent, envOverrides = {}, timeoutMs = 8000) {
+  const unique = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const tmpFile = path.join(os.tmpdir(), `agyplus-ps-${unique}.ps1`);
+  try {
+    fs.writeFileSync(tmpFile, `\ufeff${scriptContent}`, 'utf8');
+    return execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', tmpFile],
+      {
+        env: { ...process.env, ...envOverrides },
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: timeoutMs,
+        stdio: ['ignore', 'pipe', 'ignore']
+      }
+    );
+  } finally {
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {}
+  }
+}
+
+function hasRemoteDebuggingPortFlag(commandLine) {
+  return /(?:^|\s)--remote-debugging-port(?:=|\s|$)/i.test(String(commandLine || ''));
+}
+
+function isChildHostProcessCommandLine(commandLine) {
+  const cmd = String(commandLine || '');
+  return /(?:^|\s)--type=/i.test(cmd) || /(?:^|\s)--import=/i.test(cmd);
+}
+
+function extractLeadingExecutableFromCommandLine(commandLine) {
+  const trimmed = String(commandLine || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('"')) {
+    const closeIdx = trimmed.indexOf('"', 1);
+    return closeIdx > 1 ? trimmed.slice(1, closeIdx) : trimmed.slice(1);
+  }
+  if (trimmed.startsWith("'")) {
+    const closeIdx = trimmed.indexOf("'", 1);
+    return closeIdx > 1 ? trimmed.slice(1, closeIdx) : trimmed.slice(1);
+  }
+  const flagIdx = trimmed.search(/\s+--/);
+  if (flagIdx > 0) {
+    return trimmed.slice(0, flagIdx).trim();
+  }
+  return trimmed.split(/\s+/)[0] || '';
+}
+
+function normalizePathForCompare(rawPath, caseInsensitive) {
+  const str = String(rawPath || '').trim();
+  if (!str) return '';
+  let resolved;
+  try {
+    resolved = path.resolve(str);
+  } catch {
+    resolved = str;
+  }
+  return caseInsensitive ? resolved.toLowerCase() : resolved;
+}
+
+function matchesHostBinary(row, binaryPath, targetExeName, platform = process.platform) {
+  if (!row) return false;
+  const pid = Number(row.pid);
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || pid === process.ppid) {
+    return false;
+  }
+  const cmdLine = String(row.commandLine || '').trim();
+  if (!cmdLine) return false;
+
+  const caseInsensitive = platform === 'win32' || platform === 'darwin';
+  const expectedBase = String(
+    targetExeName || (platform === 'win32' ? 'Antigravity.exe' : 'Antigravity')
+  ).toLowerCase();
+
+  const rowExe =
+    String(row.exePath || '').trim() || extractLeadingExecutableFromCommandLine(cmdLine);
+  const rowName = String(row.name || (rowExe ? path.basename(rowExe) : '')).trim();
+
+  if (binaryPath && path.isAbsolute(binaryPath) && rowExe) {
+    const targetNorm = normalizePathForCompare(binaryPath, caseInsensitive);
+    const actualNorm = normalizePathForCompare(rowExe, caseInsensitive);
+    if (actualNorm === targetNorm) return true;
+    try {
+      const targetReal = normalizePathForCompare(fs.realpathSync(binaryPath), caseInsensitive);
+      const actualReal = normalizePathForCompare(fs.realpathSync(rowExe), caseInsensitive);
+      if (actualReal === targetReal) return true;
+    } catch {}
+    return false;
+  }
+
+  return rowName.toLowerCase() === expectedBase;
+}
+
+function parseWmicProcessListOutput(rawText, defaultName) {
+  const rows = [];
+  let current = {};
+  const flush = () => {
+    const pid = Number(current.ProcessId);
+    if (Number.isInteger(pid) && pid > 0) {
+      rows.push({
+        pid,
+        name: defaultName || 'Antigravity.exe',
+        exePath: String(current.ExecutablePath || '').trim(),
+        commandLine: String(current.CommandLine || '').trim()
+      });
+    }
+    current = {};
+  };
+
+  for (const rawLine of String(rawText || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (Object.keys(current).length > 0) flush();
+      continue;
+    }
+    const eqIdx = line.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = line.slice(0, eqIdx).trim();
+    const val = line.slice(eqIdx + 1).trim();
+    if (key === 'ProcessId' || key === 'ExecutablePath' || key === 'CommandLine') {
+      current[key] = val;
+    }
+  }
+  if (Object.keys(current).length > 0) flush();
+  return rows;
+}
+
+function listHostProcessCandidates(binaryPath) {
+  const targetExeName = binaryPath
+    ? path.basename(binaryPath)
+    : process.platform === 'win32'
+      ? 'Antigravity.exe'
+      : 'Antigravity';
+
+  if (process.platform === 'win32') {
+    const psScript = [
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      "$ErrorActionPreference = 'Stop'",
+      '$targetName = [string]$env:AGYPLUS_TARGET_EXE_NAME',
+      "if ([string]::IsNullOrWhiteSpace($targetName)) { $targetName = 'Antigravity.exe' }",
+      "$safeName = $targetName -replace \"'\", \"''\"",
+      '$procs = @(Get-CimInstance Win32_Process -Filter ("Name=\'" + $safeName + "\'") | ForEach-Object {',
+      '  [PSCustomObject]@{',
+      '    pid = [int]$_.ProcessId',
+      '    name = [string]$_.Name',
+      '    exePath = [string]$_.ExecutablePath',
+      '    commandLine = [string]$_.CommandLine',
+      '  }',
+      '})',
+      "if ($procs.Count -eq 0) { Write-Output '[]' } else { Write-Output ($procs | ConvertTo-Json -Compress) }"
+    ].join('\n');
+
+    try {
+      const raw = String(
+        runTempPowerShellScript(psScript, { AGYPLUS_TARGET_EXE_NAME: targetExeName }, 7000) || ''
+      ).trim();
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const rows = Array.isArray(parsed) ? parsed : [parsed];
+        return rows.filter((r) => r && Number.isInteger(Number(r.pid)) && Number(r.pid) > 0);
+      }
+      return [];
+    } catch {
+      // Fallback to WMIC if PowerShell/CIM is unavailable
+      try {
+        const safeName = targetExeName.replace(/'/g, '');
+        const wmicOut = execFileSync(
+          'wmic.exe',
+          [
+            'process',
+            'where',
+            `name='${safeName}'`,
+            'get',
+            'ProcessId,ExecutablePath,CommandLine',
+            '/format:list'
+          ],
+          {
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout: 5000,
+            stdio: ['ignore', 'pipe', 'ignore']
+          }
+        );
+        return parseWmicProcessListOutput(wmicOut, targetExeName);
+      } catch {
+        return [];
+      }
+    }
+  }
+
+  // POSIX (macOS / Linux)
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const psArgs = uid !== null ? ['-u', String(uid), '-o', 'pid=,args='] : ['-ax', '-o', 'pid=,args='];
+  try {
+    const psOut = execFileSync('ps', psArgs, {
+      encoding: 'utf8',
+      timeout: 4000,
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    const rows = [];
+    for (const line of String(psOut || '').split(/\r?\n/)) {
+      const m = line.match(/^\s*(\d+)\s+(.*)$/);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      const commandLine = m[2].trim();
+      if (!pid || !commandLine) continue;
+
+      let exePath = '';
+      if (process.platform === 'linux') {
+        try {
+          exePath = fs.readlinkSync(`/proc/${pid}/exe`);
+        } catch {}
+      }
+      if (!exePath) {
+        if (binaryPath && commandLine.toLowerCase().startsWith(binaryPath.toLowerCase())) {
+          exePath = commandLine.slice(0, binaryPath.length);
+        } else {
+          exePath = extractLeadingExecutableFromCommandLine(commandLine);
+        }
+      }
+      const name = exePath ? path.basename(exePath) : '';
+      rows.push({ pid, name, exePath, commandLine });
+    }
+    return rows;
+  } catch {
+    return [];
+  }
+}
+
+function detectRunningHostWithoutCdp(binaryPath = '', cdpPort = 9229) {
+  try {
+    const effectiveBinary = String(binaryPath || '').trim() || resolveAntigravityBinary('');
+    const targetExeName = effectiveBinary
+      ? path.basename(effectiveBinary)
+      : process.platform === 'win32'
+        ? 'Antigravity.exe'
+        : 'Antigravity';
+    const candidates = listHostProcessCandidates(effectiveBinary);
+    const pids = [];
+    const commandLines = [];
+    const seen = new Set();
+
+    for (const row of candidates) {
+      if (!matchesHostBinary(row, effectiveBinary, targetExeName)) continue;
+      if (isChildHostProcessCommandLine(row.commandLine)) continue;
+      if (hasRemoteDebuggingPortFlag(row.commandLine)) continue;
+      const pid = Number(row.pid);
+      if (seen.has(pid)) continue;
+      seen.add(pid);
+      pids.push(pid);
+      commandLines.push(String(row.commandLine || '').trim());
+    }
+
+    return {
+      runningWithoutCdp: pids.length > 0,
+      pids,
+      commandLines
+    };
+  } catch {
+    return {
+      runningWithoutCdp: false,
+      pids: [],
+      commandLines: []
+    };
+  }
+}
+
+function requestGracefulHostExit(pids) {
+  const validPids = (Array.isArray(pids) ? pids : [])
+    .map((p) => Number(p))
+    .filter((p) => Number.isInteger(p) && p > 0 && p !== process.pid && p !== process.ppid);
+  if (validPids.length === 0) return;
+
+  if (process.platform === 'win32') {
+    const psScript = [
+      '$raw = [string]$env:AGYPLUS_TARGET_PIDS',
+      'foreach ($item in ($raw -split ",")) {',
+      '  $id = 0',
+      '  if (-not [int]::TryParse($item.Trim(), [ref]$id) -or $id -le 0) { continue }',
+      '  try {',
+      '    $p = Get-Process -Id $id -ErrorAction SilentlyContinue',
+      '    if ($p) {',
+      '      $closed = $p.CloseMainWindow()',
+      '      if (-not $closed) {',
+      '        & taskkill.exe /PID $id 2>$null | Out-Null',
+      '      }',
+      '    }',
+      '  } catch {}',
+      '}'
+    ].join('\n');
+    try {
+      runTempPowerShellScript(psScript, { AGYPLUS_TARGET_PIDS: validPids.join(',') }, 5000);
+      return;
+    } catch {
+      for (const pid of validPids) {
+        try {
+          execFileSync('taskkill.exe', ['/PID', String(pid)], {
+            windowsHide: true,
+            timeout: 3000,
+            stdio: 'ignore'
+          });
+        } catch {}
+      }
+      return;
+    }
+  }
+
+  for (const pid of validPids) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch {}
+  }
+}
+
+function forceKillHostProcesses(pids) {
+  const validPids = (Array.isArray(pids) ? pids : [])
+    .map((p) => Number(p))
+    .filter((p) => Number.isInteger(p) && p > 0 && p !== process.pid && p !== process.ppid);
+  if (validPids.length === 0) return;
+
+  if (process.platform === 'win32') {
+    for (const pid of validPids) {
+      try {
+        execFileSync('taskkill.exe', ['/T', '/F', '/PID', String(pid)], {
+          windowsHide: true,
+          timeout: 4000,
+          stdio: 'ignore'
+        });
+      } catch {}
+    }
+    return;
+  }
+
+  for (const pid of validPids) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {}
+  }
+}
+
+async function relaunchHostWithCdp(binaryPath, config = {}, options = {}) {
+  const effectiveConfig = { cdpPort: 9229, ...(config || {}) };
+  const effectiveBinary =
+    String(binaryPath || '').trim() || resolveAntigravityBinary(effectiveConfig.executablePath);
+  if (!effectiveBinary) {
+    return {
+      ok: false,
+      relaunched: false,
+      terminatedPids: [],
+      error: 'Antigravity executable not found'
+    };
+  }
+
+  const timeoutMs = Math.max(1000, Number(options.timeoutMs) || 10000);
+  const pollIntervalMs = Math.max(50, Number(options.pollIntervalMs) || 250);
+  const gracefulTimeoutMs = Math.max(
+    500,
+    Math.min(timeoutMs - 500, Number(options.gracefulTimeoutMs) || 5000)
+  );
+
+  const detectFn =
+    typeof options._detect === 'function' ? options._detect : detectRunningHostWithoutCdp;
+  const launchFn =
+    typeof options._launch === 'function' ? options._launch : launchAntigravityClient;
+  const sleepFn =
+    typeof options._sleep === 'function'
+      ? options._sleep
+      : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const gracefulStopFn =
+    typeof options._gracefulStop === 'function'
+      ? options._gracefulStop
+      : requestGracefulHostExit;
+  const forceStopFn =
+    typeof options._forceStop === 'function' ? options._forceStop : forceKillHostProcesses;
+
+  const initial = await Promise.resolve(detectFn(effectiveBinary, effectiveConfig.cdpPort));
+  const terminatedPids = [];
+
+  if (initial && initial.runningWithoutCdp && Array.isArray(initial.pids) && initial.pids.length > 0) {
+    terminatedPids.push(...initial.pids);
+    await Promise.resolve(gracefulStopFn(initial.pids));
+
+    const startTime = Date.now();
+    const gracefulDeadline = startTime + gracefulTimeoutMs;
+    const hardDeadline = startTime + timeoutMs;
+    let forced = false;
+    let current = initial;
+
+    while (Date.now() < hardDeadline) {
+      await sleepFn(pollIntervalMs);
+      current = await Promise.resolve(detectFn(effectiveBinary, effectiveConfig.cdpPort));
+      if (!current || !current.runningWithoutCdp || !current.pids || current.pids.length === 0) {
+        break;
+      }
+      if (!forced && Date.now() >= gracefulDeadline) {
+        forced = true;
+        await Promise.resolve(forceStopFn(current.pids));
+      }
+    }
+
+    if (current && current.runningWithoutCdp && current.pids && current.pids.length > 0) {
+      return {
+        ok: false,
+        relaunched: false,
+        terminatedPids,
+        remainingPids: current.pids,
+        error: `Timed out waiting for running Antigravity host process (${current.pids.join(', ')}) to exit`
+      };
+    }
+
+    // Brief settle delay so Electron releases its single-instance lock cleanly
+    await sleepFn(Math.min(400, pollIntervalMs * 2));
+  }
+
+  const launched = launchFn(effectiveBinary, effectiveConfig);
+  return {
+    ok: true,
+    relaunched: terminatedPids.length > 0,
+    terminatedPids,
+    binaryPath: launched.binaryPath,
+    flags: launched.flags,
+    activeProxy: launched.activeProxy
+  };
+}
+
 const UNSAFE_SHARED_DIRS = new Set([
   '/',
   '/bin',
@@ -1357,6 +1784,8 @@ module.exports = {
   resolveActiveProxyUrl,
   buildLaunchFlags,
   launchAntigravityClient,
+  detectRunningHostWithoutCdp,
+  relaunchHostWithCdp,
   resolveSafeInstallDir,
   inspectHostProcessConflict,
   cleanupOrphanHostProcesses,

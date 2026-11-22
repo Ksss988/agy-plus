@@ -1,11 +1,59 @@
 const OPTIMIZER_BAR_ATTR = 'prompt-optimizer-bar';
 const OPTIMIZER_TOAST_ATTR = 'prompt-optimizer-toast';
+const OPT_COMPOSER_RIGHT_SLOT_ATTR = 'composer-right-slot';
 
-const SPARKLE_WAND_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" stroke="url(#agyplus-g4-stroke)"/><path d="M20 3v4M22 5h-4" stroke="#4285F4"/></svg>`;
+function isOptimizerColorful() {
+  return Boolean(ctx.state && !ctx.state.nativePreviewMode && (ctx.state.colorMode || 'off') !== 'off');
+}
 
-const SPINNER_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="url(#agyplus-g4-stroke)" stroke-width="2.2" stroke-linecap="round" class="animate-spin"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`;
+function getSparkleWandSvg(colorful) {
+  if (colorful) {
+    return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" stroke="url(#agyplus-g4-stroke)"/><path d="M20 3v4M22 5h-4" stroke="var(--agyplus-accent, #4285F4)"/></svg>`;
+  }
+  return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4M22 5h-4"/></svg>`;
+}
+
+function getSpinnerSvg(colorful) {
+  const strokeAttr = colorful ? 'url(#agyplus-g4-stroke)' : 'currentColor';
+  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${strokeAttr}" stroke-width="2.2" stroke-linecap="round" class="animate-spin"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`;
+}
 
 const RESTORE_UNDO_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>`;
+const TOAST_ALERT_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`;
+const TOAST_INFO_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
+const TOAST_CLOSE_SVG = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+
+function applyOptTooltip(el, text) {
+  if (!el) return;
+  const next = String(text || '');
+  if (el.getAttribute('data-agyplus-tip-text') === next) return;
+  el.setAttribute('data-agyplus-tip-text', next);
+  if (next) el.setAttribute('aria-label', next);
+  if (ctx.panelUi && typeof ctx.panelUi.attachTooltip === 'function') {
+    ctx.panelUi.attachTooltip(el, next);
+    if (el.hasAttribute('title')) el.removeAttribute('title');
+  } else if (el.title !== next) {
+    el.title = next;
+  }
+}
+
+function ensureOptComposerRightSlot(rightGroup) {
+  if (!rightGroup) return null;
+  let slot = rightGroup.querySelector(`[data-agyplus-ext="${OPT_COMPOSER_RIGHT_SLOT_ATTR}"]`);
+  if (!slot) {
+    slot = document.createElement('div');
+    slot.setAttribute('data-agyplus-ext', OPT_COMPOSER_RIGHT_SLOT_ATTR);
+    slot.setAttribute('translate', 'no');
+    slot.className = 'inline-flex items-center gap-1 shrink-0';
+    const sendCluster = rightGroup.lastElementChild;
+    if (sendCluster) {
+      rightGroup.insertBefore(slot, sendCluster);
+    } else {
+      rightGroup.appendChild(slot);
+    }
+  }
+  return slot;
+}
 
 const NATIVE_OPTIMIZER_PROMPT_HEADER = [
   'You are an expert Prompt Refinement Engine integrated into an AI software engineering IDE.',
@@ -526,36 +574,218 @@ function writeTextToLexicalComposer(ed, newText) {
   writeStructuredComposerContent(ed, { text: newText });
 }
 
-function showComposerToast(cardEl, message, isError = true) {
+function formatOptimizerError(err) {
+  const rawMsg = String((err && err.message) || err || '').trim();
+  const status = Number(err && err.status) || 0;
+  const isCustom = ctx.state && ctx.state.promptOptimizerProvider === 'custom';
+
+  if (err && err.agyplusConfigNeeded) {
+    return { message: rawMsg, showConfigAction: true };
+  }
+  if (
+    status === 401 ||
+    status === 403 ||
+    /\b(401|403)\b|unauthorized|invalid[\s_-]*api[\s_-]*key|incorrect api key|authentication|forbidden/i.test(
+      rawMsg
+    )
+  ) {
+    return {
+      message: optT(
+        '接口鉴权失败（API 密钥无效或无权限），请检查配置',
+        'Authentication failed (invalid API key or forbidden). Please check settings.'
+      ),
+      showConfigAction: true
+    };
+  }
+  if (status === 404 || /\b404\b|not found/i.test(rawMsg)) {
+    return {
+      message: optT(
+        '接口地址或模型名称无效（404），请检查配置',
+        'Endpoint URL or model not found (404). Please check settings.'
+      ),
+      showConfigAction: isCustom
+    };
+  }
+  if (status === 429 || /\b429\b|rate[\s_-]*limit|too many requests|quota/i.test(rawMsg)) {
+    return {
+      message: optT(
+        '请求过于频繁或额度不足（429），请稍后重试',
+        'Rate limit or quota exceeded (429). Please retry later.'
+      ),
+      showConfigAction: false
+    };
+  }
+  if (
+    (status >= 500 && status < 600) ||
+    /\b50[0-4]\b|internal server error|bad gateway|service unavailable/i.test(rawMsg)
+  ) {
+    return {
+      message: optT(
+        '模型服务暂时不可用，请稍后重试',
+        'Model service is temporarily unavailable. Please retry later.'
+      ),
+      showConfigAction: false
+    };
+  }
+  if (/timeout|timed out|超时/i.test(rawMsg)) {
+    return {
+      message: optT(
+        '优化请求超时，请检查网络或更换响应更快的模型',
+        'Optimization timed out. Check your network or try a faster model.'
+      ),
+      showConfigAction: isCustom
+    };
+  }
+  if (/failed to fetch|networkerror|econnrefused|enotfound|fetch failed/i.test(rawMsg)) {
+    return {
+      message: optT(
+        '无法连接到优化接口，请检查网络或接口地址',
+        'Unable to reach the optimization endpoint. Check network or API URL.'
+      ),
+      showConfigAction: isCustom
+    };
+  }
+  const concise = rawMsg.length > 140 ? `${rawMsg.slice(0, 140)}…` : rawMsg;
+  return {
+    message: concise
+      ? `${optT('提示词优化失败', 'Prompt optimization failed')}: ${concise}`
+      : optT('提示词优化失败，请稍后重试', 'Prompt optimization failed. Please try again.'),
+    showConfigAction: false
+  };
+}
+
+function showComposerToast(cardEl, message, isError = true, options = {}) {
   document.querySelectorAll(`[data-agyplus-ext="${OPTIMIZER_TOAST_ATTR}"]`).forEach((n) => n.remove());
   if (!cardEl) return;
+
+  const showConfigAction = Boolean(options && options.showConfigAction);
+  const interactive = showConfigAction;
+  const dangerFg = 'var(--agyplus-danger, color-mix(in srgb, #dc2626 80%, var(--foreground, #fafafa)))';
+  const dangerBg = 'color-mix(in srgb, var(--agyplus-danger, #dc2626) 13%, var(--background, #18181b))';
+  const dangerBorder = 'color-mix(in srgb, var(--agyplus-danger, #dc2626) 36%, var(--border, rgba(148,163,184,0.28)))';
+  const accentFg = 'var(--agyplus-accent, color-mix(in srgb, #2563eb 78%, var(--foreground, #fafafa)))';
+  const accentBg = 'color-mix(in srgb, var(--agyplus-accent, #2563eb) 14%, transparent)';
+  const accentBorder = 'color-mix(in srgb, var(--agyplus-accent, #2563eb) 36%, var(--border, rgba(148,163,184,0.28)))';
 
   const toast = document.createElement('div');
   toast.setAttribute('data-agyplus-ext', OPTIMIZER_TOAST_ATTR);
   toast.setAttribute('data-browser-occluder', 'true');
+  toast.setAttribute('role', isError ? 'alert' : 'status');
   toast.setAttribute('translate', 'no');
   toast.style.cssText = [
-    'position:absolute',
-    'right:8px',
-    'bottom:calc(100% + 8px)',
-    'z-index:60',
-    'max-width:340px',
-    'padding:6px 10px',
-    'border-radius:8px',
+    'position:fixed',
+    'z-index:2147483645',
+    'max-width:min(390px, calc(100vw - 24px))',
+    'padding:7px 10px',
+    'border-radius:10px',
     'font-size:12px',
-    'line-height:1.4',
-    'pointer-events:none',
-    'box-shadow:0 8px 20px -4px rgba(0,0,0,0.45)',
+    'line-height:1.45',
+    `pointer-events:${interactive ? 'auto' : 'none'}`,
+    'display:inline-flex',
+    'align-items:center',
+    'gap:8px',
+    'box-shadow:var(--agyplus-shadow-pop, 0 12px 28px -6px rgba(0,0,0,0.36))',
+    '-webkit-app-region:no-drag',
     isError
-      ? 'background:rgba(127,29,29,0.94);color:#fecaca;border:1px solid rgba(248,113,113,0.4);'
-      : 'background:var(--secondary,#27272a);color:var(--foreground,#fafafa);border:1px solid var(--border,#3f3f46);'
+      ? `background:${dangerBg};color:${dangerFg};border:1px solid ${dangerBorder}`
+      : 'background:var(--background, #18181b);color:var(--foreground, #fafafa);border:1px solid var(--border, rgba(148,163,184,0.28))'
   ].join(';');
-  toast.textContent = message;
-  cardEl.appendChild(toast);
 
-  setTimeout(() => {
-    toast.remove();
-  }, 3200);
+  const iconWrap = document.createElement('span');
+  iconWrap.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;';
+  iconWrap.innerHTML = isError ? TOAST_ALERT_SVG : TOAST_INFO_SVG;
+  toast.appendChild(iconWrap);
+
+  const msgSpan = document.createElement('span');
+  msgSpan.style.cssText = 'flex:1;min-width:0;word-break:break-word;';
+  msgSpan.textContent = message;
+  toast.appendChild(msgSpan);
+
+  if (showConfigAction) {
+    const cfgBtn = document.createElement('button');
+    cfgBtn.type = 'button';
+    cfgBtn.setAttribute('data-agyplus-role', 'optimizer-toast-config-btn');
+    const isColor = isOptimizerColorful();
+    cfgBtn.style.cssText = [
+      'flex-shrink:0',
+      'height:24px',
+      'padding:0 8px',
+      'border-radius:6px',
+      'font-size:11.5px',
+      'font-weight:600',
+      'cursor:pointer',
+      'white-space:nowrap',
+      'outline:none',
+      'transition:opacity 120ms ease, background 120ms ease',
+      isColor
+        ? `background:${accentBg};color:${accentFg};border:1px solid ${accentBorder}`
+        : 'background:var(--secondary, rgba(148,163,184,0.16));color:var(--foreground, #fafafa);border:1px solid var(--border, rgba(148,163,184,0.3))'
+    ].join(';');
+    cfgBtn.textContent = optT('去配置', 'Configure');
+    cfgBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toast.remove();
+      if (typeof ctx.openSettingsTab === 'function') {
+        ctx.openSettingsTab('workspace');
+      } else if (typeof ctx.openModal === 'function') {
+        window.__AGYPLUS_ACTIVE_TAB__ = 'workspace';
+        ctx.openModal();
+      }
+    });
+    toast.appendChild(cfgBtn);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', optT('关闭提示', 'Dismiss'));
+    closeBtn.style.cssText =
+      'flex-shrink:0;width:20px;height:20px;border:none;border-radius:5px;background:transparent;color:currentColor;opacity:0.7;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;outline:none;';
+    closeBtn.innerHTML = TOAST_CLOSE_SVG;
+    closeBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toast.remove();
+    });
+    toast.appendChild(closeBtn);
+  }
+
+  document.body.appendChild(toast);
+
+  // Position fixed above the composer card with strict viewport clamping
+  const cardRect = cardEl.getBoundingClientRect();
+  const toastRect = toast.getBoundingClientRect();
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 800;
+  const clampedLeft = Math.max(
+    12,
+    Math.min(Math.round(cardRect.right - toastRect.width - 8), vw - Math.round(toastRect.width) - 12)
+  );
+  let clampedTop = Math.round(cardRect.top - toastRect.height - 8);
+  if (clampedTop < 12) {
+    clampedTop = Math.max(12, Math.min(Math.round(cardRect.bottom + 8), vh - Math.round(toastRect.height) - 12));
+  }
+  toast.style.left = `${clampedLeft}px`;
+  toast.style.top = `${clampedTop}px`;
+
+  const duration = interactive ? 6000 : 3200;
+  let dismissTimer = setTimeout(() => {
+    if (toast.isConnected) toast.remove();
+  }, duration);
+  if (interactive) {
+    toast.addEventListener('mouseenter', () => {
+      if (dismissTimer) {
+        clearTimeout(dismissTimer);
+        dismissTimer = null;
+      }
+    });
+    toast.addEventListener('mouseleave', () => {
+      if (!dismissTimer && toast.isConnected) {
+        dismissTimer = setTimeout(() => {
+          if (toast.isConnected) toast.remove();
+        }, 2400);
+      }
+    });
+  }
 }
 
 async function optimizeViaNativeChannel(draftText, contextHint, signal) {
@@ -968,9 +1198,14 @@ async function optimizeViaCustomChannel(draftText, contextHint, signal) {
   const model = isGatewayClient ? '' : String(ctx.state.promptOptimizerModel || '').trim();
 
   if (!isGatewayClient && !baseUrl) {
-    throw new Error(
-      optT('请先在 AGY+ 输入增强中配置接口地址', 'Please configure API Base URL in AGY+ Composer settings')
+    const cfgErr = new Error(
+      optT(
+        '请先在 AGY+「对话与效率」中配置接口地址',
+        'Please configure API Base URL in AGY+ Conversations & Efficiency settings'
+      )
     );
+    cfgErr.agyplusConfigNeeded = true;
+    throw cfgErr;
   }
 
   let bridgeRes = null;
@@ -1003,7 +1238,9 @@ async function optimizeViaCustomChannel(draftText, contextHint, signal) {
       data = await bridgeRes.json();
     } catch {}
     if (!bridgeRes.ok || !data || !data.ok) {
-      throw new Error(data?.error || `HTTP ${bridgeRes.status}`);
+      const err = new Error(data?.error || `HTTP ${bridgeRes.status}`);
+      err.status = Number(data?.status) || bridgeRes.status;
+      throw err;
     }
     return data.optimized;
   }
@@ -1027,7 +1264,9 @@ async function optimizeViaCustomChannel(draftText, contextHint, signal) {
     rawJson = JSON.parse(rawBodyText);
   } catch {}
   if (!directRes.ok) {
-    throw new Error(rawJson?.error?.message || rawJson?.message || `HTTP ${directRes.status}`);
+    const err = new Error(rawJson?.error?.message || rawJson?.message || `HTTP ${directRes.status}`);
+    err.status = directRes.status;
+    throw err;
   }
   const cleaned = cleanOptimizedText(extractRendererOptimizerText(spec.apiType, rawBodyText));
   if (!cleaned) {
@@ -1065,24 +1304,25 @@ function syncBarVisualState(bar, ed) {
     restoreBtn.style.display = nextRestoreDisplay;
   }
   const nextRestoreTitle = optT('还原原始文本', 'Restore original prompt');
-  if (restoreBtn.title !== nextRestoreTitle) {
-    restoreBtn.title = nextRestoreTitle;
-  }
+  applyOptTooltip(restoreBtn, nextRestoreTitle);
 
+  const colorful = isOptimizerColorful();
   if (isRunning) {
     if (optBtn.disabled !== false) optBtn.disabled = false;
     if (optBtn.style.opacity !== '1') optBtn.style.opacity = '1';
     if (optBtn.style.cursor !== 'pointer') optBtn.style.cursor = 'pointer';
-    if (optBtn.getAttribute('data-agyplus-icon-state') !== 'spinner') {
-      optBtn.setAttribute('data-agyplus-icon-state', 'spinner');
-      optBtn.innerHTML = SPINNER_SVG;
+    const nextIconKey = `spinner:${colorful ? 'color' : 'mono'}`;
+    if (optBtn.getAttribute('data-agyplus-icon-state') !== nextIconKey) {
+      optBtn.setAttribute('data-agyplus-icon-state', nextIconKey);
+      optBtn.innerHTML = getSpinnerSvg(colorful);
     }
     const runTitle = optT('优化中… 点击取消', 'Optimizing… Click to cancel');
-    if (optBtn.title !== runTitle) optBtn.title = runTitle;
+    applyOptTooltip(optBtn, runTitle);
   } else {
-    if (optBtn.getAttribute('data-agyplus-icon-state') !== 'wand') {
-      optBtn.setAttribute('data-agyplus-icon-state', 'wand');
-      optBtn.innerHTML = SPARKLE_WAND_SVG;
+    const nextIconKey = `wand:${colorful ? 'color' : 'mono'}`;
+    if (optBtn.getAttribute('data-agyplus-icon-state') !== nextIconKey) {
+      optBtn.setAttribute('data-agyplus-icon-state', nextIconKey);
+      optBtn.innerHTML = getSparkleWandSvg(colorful);
     }
     const nextDisabled = !hasDraft;
     if (optBtn.disabled !== nextDisabled) optBtn.disabled = nextDisabled;
@@ -1098,7 +1338,7 @@ function syncBarVisualState(bar, ed) {
     const idleTitle = hasDraft
       ? optT(`优化提示词 (${hk})`, `Optimize Prompt (${hk})`)
       : optT(`输入内容后优化 (${hk})`, `Type draft to optimize (${hk})`);
-    if (optBtn.title !== idleTitle) optBtn.title = idleTitle;
+    applyOptTooltip(optBtn, idleTitle);
   }
 }
 
@@ -1121,9 +1361,12 @@ ctx.runPromptOptimizationForCard = async function runPromptOptimizationForCard(c
   const structured = extractStructuredComposerDraft(ed, cardEl);
   const draftText = structured.promptDraftText;
   if (!draftText) {
+    const hasSlashCmd = structured.commandChips.length > 0 || Boolean(structured.rawLeadingSlash);
     showComposerToast(
       cardEl,
-      optT('请先在指令后输入需要优化的提示词草稿', 'Please enter prompt draft text to optimize'),
+      hasSlashCmd
+        ? optT('请在指令后输入补充说明', 'Please enter instructions after the slash command')
+        : optT('请先输入提示词内容', 'Please enter a prompt to optimize'),
       false
     );
     ed.focus();
@@ -1171,11 +1414,10 @@ ctx.runPromptOptimizationForCard = async function runPromptOptimizationForCard(c
     }
   } catch (err) {
     if (err && err.name === 'AbortError') return;
-    showComposerToast(
-      cardEl,
-      `${optT('提示词优化失败', 'Prompt optimization failed')}: ${err?.message || String(err)}`,
-      true
-    );
+    const formatted = formatOptimizerError(err);
+    showComposerToast(cardEl, formatted.message, true, {
+      showConfigAction: formatted.showConfigAction
+    });
   } finally {
     if (window.__AGYPLUS_OPT_ABORT__ === abortCtrl) {
       delete window.__AGYPLUS_OPT_ABORT__;
@@ -1194,8 +1436,23 @@ function mountBarOnComposerCard(cardEl) {
   const rightGroup = footer.lastElementChild;
   if (!rightGroup) return;
 
+  const slot = ensureOptComposerRightSlot(rightGroup);
+  if (!slot) return;
+
   let bar = footer.querySelector(`[data-agyplus-ext="${OPTIMIZER_BAR_ATTR}"]`);
-  if (bar) return;
+  if (bar) {
+    if (bar.parentElement !== slot) {
+      const snippetsBtn = slot.querySelector('[data-agyplus-ext="prompt-snippets-btn"]');
+      if (snippetsBtn) {
+        slot.insertBefore(bar, snippetsBtn);
+      } else {
+        slot.appendChild(bar);
+      }
+    }
+    syncBarVisualState(bar, ed);
+    return;
+  }
+
   {
     bar = document.createElement('div');
     bar.setAttribute('data-agyplus-ext', OPTIMIZER_BAR_ATTR);
@@ -1231,7 +1488,9 @@ function mountBarOnComposerCard(cardEl) {
     optBtn.setAttribute('data-agyplus-role', 'prompt-optimize-btn');
     optBtn.className =
       'flex items-center justify-center rounded-full w-7 h-7 p-1.5 text-secondary-foreground hover:text-foreground hover:bg-secondary transition-all border-none bg-transparent outline-none select-none';
-    optBtn.innerHTML = SPARKLE_WAND_SVG;
+    const initColorful = isOptimizerColorful();
+    optBtn.setAttribute('data-agyplus-icon-state', `wand:${initColorful ? 'color' : 'mono'}`);
+    optBtn.innerHTML = getSparkleWandSvg(initColorful);
     optBtn.addEventListener('mousedown', (e) => e.preventDefault());
     optBtn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -1242,11 +1501,11 @@ function mountBarOnComposerCard(cardEl) {
     bar.appendChild(restoreBtn);
     bar.appendChild(optBtn);
 
-    const sendCluster = rightGroup.lastElementChild;
-    if (sendCluster) {
-      rightGroup.insertBefore(bar, sendCluster);
+    const snippetsBtn = slot.querySelector('[data-agyplus-ext="prompt-snippets-btn"]');
+    if (snippetsBtn) {
+      slot.insertBefore(bar, snippetsBtn);
     } else {
-      rightGroup.appendChild(bar);
+      slot.appendChild(bar);
     }
 
     const prevCleanup = editorCleanupFns.get(ed);
@@ -1259,17 +1518,41 @@ function mountBarOnComposerCard(cardEl) {
     if (!Array.isArray(window.__AGYPLUS_OPT_CLEANUPS__)) {
       window.__AGYPLUS_OPT_CLEANUPS__ = [];
     }
+
+    let syncDebounceTimer = null;
+    const scheduleSync = () => {
+      if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+      syncDebounceTimer = setTimeout(() => {
+        syncDebounceTimer = null;
+        if (bar.isConnected && ed.isConnected) {
+          syncBarVisualState(bar, ed);
+        }
+      }, 100);
+    };
+
     const lex = ed.__lexicalEditor;
     if (lex && typeof lex.registerUpdateListener === 'function') {
-      const unregister = lex.registerUpdateListener(() => {
-        syncBarVisualState(bar, ed);
-      });
-      editorCleanupFns.set(ed, unregister);
-      window.__AGYPLUS_OPT_CLEANUPS__.push(unregister);
+      const unregisterLex = lex.registerUpdateListener(scheduleSync);
+      const cleanup = () => {
+        if (syncDebounceTimer) {
+          clearTimeout(syncDebounceTimer);
+          syncDebounceTimer = null;
+        }
+        try {
+          unregisterLex();
+        } catch {}
+      };
+      editorCleanupFns.set(ed, cleanup);
+      window.__AGYPLUS_OPT_CLEANUPS__.push(cleanup);
     } else {
-      const onInput = () => syncBarVisualState(bar, ed);
-      ed.addEventListener('input', onInput);
-      const cleanup = () => ed.removeEventListener('input', onInput);
+      ed.addEventListener('input', scheduleSync);
+      const cleanup = () => {
+        if (syncDebounceTimer) {
+          clearTimeout(syncDebounceTimer);
+          syncDebounceTimer = null;
+        }
+        ed.removeEventListener('input', scheduleSync);
+      };
       editorCleanupFns.set(ed, cleanup);
       window.__AGYPLUS_OPT_CLEANUPS__.push(cleanup);
     }

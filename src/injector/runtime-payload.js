@@ -59,9 +59,80 @@ function buildRuntimePayload(bootstrap = {}) {
   ].join('\n');
 }
 
+function readNamedModules(fileNames) {
+  return fileNames
+    .map((name) => {
+      const file = path.join(MODULES_DIR, name);
+      if (!fs.existsSync(file)) return '';
+      const code = fs.readFileSync(file, 'utf8');
+      return `// [${name}]\n${code}`;
+    })
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function buildSidecarI18nPayload(bootstrap = {}) {
+  const lang = bootstrap && bootstrap.language === 'en-US' ? 'en-US' : 'zh-CN';
+  const revision = String((bootstrap && bootstrap.revision) || '');
+  const body = readNamedModules(['03b-i18n-dict.js', '04-i18n.js']);
+  return [
+    '(function mountAgyPlusSidecarI18n() {',
+    `  const targetLang = ${JSON.stringify(lang)};`,
+    `  const revision = ${JSON.stringify(revision)};`,
+    '  try {',
+    '    if (window.__AGYPLUS_SIDECAR_OBSERVER__) {',
+    '      window.__AGYPLUS_SIDECAR_OBSERVER__.disconnect();',
+    '      delete window.__AGYPLUS_SIDECAR_OBSERVER__;',
+    '    }',
+    '  } catch {}',
+    '  const ctx = {',
+    '    state: { language: targetLang, nativePreviewMode: false },',
+    '    isSidecarI18n: true,',
+    '    isInsideExt: () => false,',
+    '    persistState: (patch) => {',
+    '      if (patch && typeof patch === "object") Object.assign(ctx.state, patch);',
+    '    }',
+    '  };',
+    '  window.__AGYPLUS_SIDECAR_I18N__ = true;',
+    body,
+    '  const applyNow = () => {',
+    '    try {',
+    '      if (typeof ctx.applyLanguage === "function") ctx.applyLanguage(ctx.state.language);',
+    '    } catch {}',
+    '  };',
+    '  const startObserver = () => {',
+    '    if (!document.body || typeof MutationObserver !== "function") return;',
+    '    applyNow();',
+    '    const obs = new MutationObserver((mutations) => {',
+    '      try {',
+    '        if (typeof ctx.handleDomMutations === "function") ctx.handleDomMutations(mutations);',
+    '      } catch {}',
+    '    });',
+    '    obs.observe(document.body, {',
+    '      childList: true,',
+    '      subtree: true,',
+    '      characterData: true,',
+    '      attributes: true,',
+    '      attributeFilter: ["title", "placeholder", "aria-label"]',
+    '    });',
+    '    window.__AGYPLUS_SIDECAR_OBSERVER__ = obs;',
+    '  };',
+    '  if (document.body) {',
+    '    startObserver();',
+    '  } else {',
+    '    document.addEventListener("DOMContentLoaded", startObserver, { once: true });',
+    '  }',
+    '  window.__AGYPLUS_SIDECAR_I18N__ = true;',
+    '  window.__AGYPLUS_REVISION__ = revision;',
+    '  window.__AGYPLUS_LANG__ = targetLang;',
+    '})();'
+  ].join('\n');
+}
+
 module.exports = {
   MODULES_DIR,
   listModuleFiles,
   readModuleBundle,
-  buildRuntimePayload
+  buildRuntimePayload,
+  buildSidecarI18nPayload
 };

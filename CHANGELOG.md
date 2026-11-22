@@ -4,6 +4,27 @@ All notable changes to `agy-plus` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-11-23
+
+### Added
+- **Antigravity `2.33.0` / `2.34.0` Compatibility & Shortcut Patcher**:
+  - Added `detectRunningHostWithoutCdp` and `relaunchHostWithCdp` (`agy-plus start --relaunch`) to detect Antigravity instances running without `--remote-debugging-port` and cleanly relaunch them without getting swallowed by Electron's single-instance lock, along with distinct `agy-plus doctor` diagnostics.
+  - Added zero-dependency Windows `.lnk` shortcut patcher (`src/core/shortcut-patcher.js` / `agy-plus patch-shortcut [--revert|--dry-run|--port=<port>|--list]`) to safely add or restore `--remote-debugging-port` on Desktop, Start Menu, and Taskbar shortcuts.
+- **Standalone Swarm Panel (`sidecar://swarm/`) Localization & New Model Translations**:
+  - Added `isSwarmSidecarUrl` target discovery (`sidecar://swarm/`, `plugin://swarm/`, `/swarm_board`) and a lightweight isolated i18n payload builder (`buildSidecarI18nPayload`) that localizes Swarm sidecar views (Overview, Board, Members, Graph/Hive, Playback/GIF export, Raw, Narrator) without interfering with the main workbench.
+  - Added 117+ Swarm UI entries, sidecar-scoped dynamic regex templates, and complete localization for new model tooltips, `Thinking effort` (`Minimal` / `Extra High` / `XHigh`), and `Orchestrator Settings`.
+- **7-Tab `AGY+` Control Center Redesign & Full-Site UI Upgrade**:
+  - Consolidated the `AGY+` Control Center (`768px`) into 7 clean tabs (`General & Appearance`, `Accounts & Quota`, `Chat & Efficiency`, `Autopilot`, `Web & Mobile`, `Labs`, `System & Maintenance`) with custom lightweight tooltips, consistent linear SVG iconography (zero UI emojis), `colorMode`-synced branding, and scroll-preserving in-place updates.
+  - Upgraded all non-panel UI overlays, popovers, and the standalone cross-device Install Guide page (`install-guide-page.js`) with theme-adaptive light/dark semantic CSS variables, dual-button native sidebar entry row, shared `composer-right-slot` decoupling, inline Quick Prompt Snippet CRUD + undo bar, and unified layered `Escape` dismissal.
+
+### Fixed
+- **Quota RPC Compatibility (`2.34.0`) & `#3501 / SUBSCRIPTION_REQUIRED` Misclassification**:
+  - Decoupled `07-quota-monitor.js` Connect-RPC requests from mandatory `csrfToken` presence and promoted React fiber `agentService` as the primary quota channel.
+  - Fixed `account-vault.js` classifying `#3501 / SUBSCRIPTION_REQUIRED` (and generic `google.rpc.Help` documentation links) as `tos_disabled`, added automatic self-healing for legacy misclassified records, preserved `VALIDATION_REQUIRED` handling, and allowed explicit single-account manual quota refreshes to re-probe remote status.
+- **Editor Isolation, Sidecar Polling Resilience & Layout Fixes**:
+  - Removed `!important` font/wrap overrides from `.monaco-editor` and `.xterm*` so typography settings apply strictly to conversation Markdown code blocks.
+  - Fixed sidecar i18n initialization order (`__AGYPLUS_SIDECAR_I18N__` set before first `applyLanguage`), added a 15-second guard timeout for `syncInFlight` polling in `bridge-server.js`, and enforced single-row horizontal flexbox layout on the sidebar `AGY+` + Account entry row.
+
 ## [0.1.1] - 2026-11-15
 
 ### Added

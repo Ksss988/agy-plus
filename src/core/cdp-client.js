@@ -258,6 +258,16 @@ function readDevToolsActivePort() {
 const targetVerificationCache = new Map();
 const NON_WORKBENCH_TTL_MS = 15000;
 
+function isSwarmSidecarUrl(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return false;
+  return (
+    /^sidecar:\/\/swarm(?:--|[/:_-]|$)/i.test(raw) ||
+    /^plugin:\/\/swarm(?:--|[/:_-]|$)/i.test(raw) ||
+    /[/_-]swarm_board(?:[-/?]|$)/i.test(raw)
+  );
+}
+
 function scoreTargetCandidate(target) {
   const url = String((target && target.url) || '');
   const title = String((target && target.title) || '');
@@ -267,6 +277,7 @@ function scoreTargetCandidate(target) {
     return 0;
   }
   if (/^https:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(url)) return 1;
+  if (isSwarmSidecarUrl(url)) return 2;
   if (hasAntigravityTitle) return 2;
   return 3;
 }
@@ -281,10 +292,14 @@ function filterInspectablePages(targets, options = {}) {
 
   const matched = [];
   targets.forEach((target, idx) => {
-    if (!target || !target.webSocketDebuggerUrl || target.type !== 'page') {
+    if (!target || !target.webSocketDebuggerUrl) {
       return;
     }
     const url = String(target.url || '');
+    const isSwarmSidecar = isSwarmSidecarUrl(url);
+    if (target.type !== 'page' && !(isSwarmSidecar && target.type === 'iframe')) {
+      return;
+    }
     if (
       !url ||
       url.startsWith('devtools://') ||
@@ -294,6 +309,11 @@ function filterInspectablePages(targets, options = {}) {
       url.startsWith('edge://') ||
       url.startsWith('blob:')
     ) {
+      return;
+    }
+
+    if (isSwarmSidecar) {
+      matched.push({ target, score: scoreTargetCandidate(target), idx });
       return;
     }
 
@@ -387,8 +407,11 @@ async function detachStaleNonWorkbenchInjection(wsUrl) {
 
 async function verifyWorkbenchPageTarget(target) {
   const url = String((target && target.url) || '');
+  if (isSwarmSidecarUrl(url)) {
+    return { allowed: true, isVerifiedWorkbench: true, targetKind: 'swarm-sidecar' };
+  }
   if (url.startsWith('vscode-file://') || url.startsWith('app://')) {
-    return { allowed: true, isVerifiedWorkbench: true };
+    return { allowed: true, isVerifiedWorkbench: true, targetKind: 'workbench' };
   }
 
   const cacheKey = String(target.id || target.webSocketDebuggerUrl || '');
@@ -492,7 +515,8 @@ async function discoverInspectablePages(preferredPort = 9229, options = {}) {
           if (check.allowed) {
             verifiedPages.push({
               ...candidate,
-              isVerifiedWorkbench: check.isVerifiedWorkbench
+              isVerifiedWorkbench: check.isVerifiedWorkbench,
+              targetKind: check.targetKind || 'workbench'
             });
           }
         }
@@ -716,6 +740,7 @@ module.exports = {
   openPersistentCdpSession,
   getDevToolsActivePortFiles,
   readDevToolsActivePort,
+  isSwarmSidecarUrl,
   filterInspectablePages,
   discoverInspectablePages,
   listInspectablePages

@@ -1036,49 +1036,109 @@ function sanitizeHttpsAppealUrl(rawUrl) {
   }
 }
 
-function extractValidationAppealUrl(errJson) {
+function isLikelyAppealOrValidationUrl(rawUrl) {
+  const safeUrl = sanitizeHttpsAppealUrl(rawUrl);
+  if (!safeUrl) return false;
+  try {
+    const parsed = new URL(safeUrl);
+    const host = parsed.hostname.toLowerCase();
+    const pathAndQuery = `${parsed.pathname}${parsed.search}`.toLowerCase();
+    if (
+      (host === 'cloud.google.com' || host === 'developers.google.com') &&
+      (/\/docs\//.test(pathAndQuery) || /request-license/.test(pathAndQuery))
+    ) {
+      return false;
+    }
+    if (
+      host === 'accounts.google.com' ||
+      host === 'myaccount.google.com' ||
+      (host === 'support.google.com' &&
+        /\/(legal|accounts|troubleshooter|contact)\b/.test(pathAndQuery))
+    ) {
+      return true;
+    }
+    return /(?:troubleshooter|appeal|verify|verification|validation|reauth|challenge|unlock|restore)/.test(
+      pathAndQuery
+    );
+  } catch {
+    return false;
+  }
+}
+
+function extractForbiddenUrlInfo(errJson) {
   const errObj = errJson?.error || errJson || {};
   const details = Array.isArray(errObj?.details) ? errObj.details : [];
-  const candidates = [];
+  const explicitAppeal = [];
+  const explicitValidation = [];
+  const genericLinks = [];
 
   for (const d of details) {
     if (d?.metadata) {
-      candidates.push(
-        d.metadata.appeal_url,
-        d.metadata.appealUrl,
-        d.metadata.validation_url,
-        d.metadata.validationUrl,
-        d.metadata.help_url
-      );
+      explicitAppeal.push(d.metadata.appeal_url, d.metadata.appealUrl);
+      explicitValidation.push(d.metadata.validation_url, d.metadata.validationUrl);
+      if (d.metadata.help_url) genericLinks.push(d.metadata.help_url);
     }
     if (Array.isArray(d?.links)) {
       for (const link of d.links) {
-        if (link?.url) candidates.push(link.url);
+        if (link?.url) genericLinks.push(link.url);
       }
     }
-    if (d?.appeal_url) candidates.push(d.appeal_url);
-    if (d?.appealUrl) candidates.push(d.appealUrl);
+    explicitAppeal.push(d?.appeal_url, d?.appealUrl);
+    explicitValidation.push(d?.validation_url, d?.validationUrl);
   }
 
-  if (errObj?.appealUrl) candidates.push(errObj.appealUrl);
-  if (errObj?.appeal_url) candidates.push(errObj.appeal_url);
+  explicitAppeal.push(errObj?.appealUrl, errObj?.appeal_url);
+  explicitValidation.push(errObj?.validationUrl, errObj?.validation_url);
   if (typeof errObj?.message === 'string') {
     const inlineMatch = errObj.message.match(/https:\/\/[^\s"'<>)+]+/i);
-    if (inlineMatch) candidates.push(inlineMatch[0].replace(/[.,;]+$/, ''));
+    if (inlineMatch) genericLinks.push(inlineMatch[0].replace(/[.,;]+$/, ''));
   }
 
-  for (const candidate of candidates) {
+  let appealUrl = '';
+  for (const candidate of explicitAppeal) {
     const safeUrl = sanitizeHttpsAppealUrl(candidate);
-    if (safeUrl) return safeUrl;
+    if (safeUrl) {
+      appealUrl = safeUrl;
+      break;
+    }
   }
-  return '';
+
+  let validationUrl = '';
+  for (const candidate of explicitValidation) {
+    const safeUrl = sanitizeHttpsAppealUrl(candidate);
+    if (safeUrl) {
+      validationUrl = safeUrl;
+      break;
+    }
+  }
+
+  if (!appealUrl && !validationUrl) {
+    for (const candidate of genericLinks) {
+      const safeUrl = sanitizeHttpsAppealUrl(candidate);
+      if (safeUrl && isLikelyAppealOrValidationUrl(safeUrl)) {
+        if (/(?:verify|verification|validation|challenge|reauth)/i.test(safeUrl)) {
+          validationUrl = safeUrl;
+        } else {
+          appealUrl = safeUrl;
+        }
+        break;
+      }
+    }
+  }
+
+  return { appealUrl, validationUrl };
+}
+
+function extractValidationAppealUrl(errJson) {
+  const { appealUrl, validationUrl } = extractForbiddenUrlInfo(errJson);
+  return appealUrl || validationUrl || '';
 }
 
 function classifyUpstreamForbiddenError(errJson, statusCode = 403) {
   const errObj = errJson?.error || errJson || {};
   const rawMessage = String(errObj?.message || 'HTTP 403 Permission Denied').trim();
   const details = Array.isArray(errObj?.details) ? errObj.details : [];
-  const appealUrl = extractValidationAppealUrl(errJson);
+  const urlInfo = extractForbiddenUrlInfo(errJson);
 
   const reasonTokens = [
     errObj?.reason,
@@ -1091,6 +1151,11 @@ function classifyUpstreamForbiddenError(errJson, statusCode = 403) {
     .map((s) => String(s).trim());
 
   const combinedText = `${reasonTokens.join(' ')} ${rawMessage}`;
+  const isSubscriptionOrLicenseError =
+    /\bSUBSCRIPTION_REQUIRED\b|\bLICENSE_REQUIRED\b|\bNO_VALID_LICENSE\b|valid\s+license\s+of\s+this\s+product|#3501/i.test(
+      combinedText
+    );
+
   let matchedCode = '';
   if (/TOS_VIOLATION|TERMS_OF_SERVICE|violat(?:ed|ion).*terms/i.test(combinedText)) {
     matchedCode = 'TOS_VIOLATION';
@@ -1101,7 +1166,33 @@ function classifyUpstreamForbiddenError(errJson, statusCode = 403) {
   }
 
   const isTosDisabled =
-    statusCode === 403 && Boolean(matchedCode || appealUrl);
+    statusCode === 403 && !isSubscriptionOrLicenseError && Boolean(matchedCode || urlInfo.appealUrl);
+  const isValidationBlocked =
+    statusCode === 403 &&
+    !isTosDisabled &&
+    !isSubscriptionOrLicenseError &&
+    (/\bVALIDATION_REQUIRED\b|\bACCOUNT_VERIFICATION_REQUIRED\b/i.test(combinedText) ||
+      Boolean(urlInfo.validationUrl));
+
+  const healthStatus = isTosDisabled
+    ? 'tos_disabled'
+    : isValidationBlocked
+    ? 'validation_blocked'
+    : 'forbidden';
+  const reason =
+    matchedCode ||
+    (isSubscriptionOrLicenseError
+      ? 'SUBSCRIPTION_REQUIRED'
+      : isValidationBlocked
+      ? 'VALIDATION_REQUIRED'
+      : urlInfo.appealUrl
+      ? 'APPEAL_REQUIRED'
+      : 'PERMISSION_DENIED');
+  const appealUrl = isTosDisabled
+    ? urlInfo.appealUrl || urlInfo.validationUrl
+    : isValidationBlocked
+    ? urlInfo.validationUrl || urlInfo.appealUrl
+    : '';
   const statusMessage =
     matchedCode && !rawMessage.toUpperCase().includes(matchedCode)
       ? `${matchedCode}: ${rawMessage}`
@@ -1109,8 +1200,8 @@ function classifyUpstreamForbiddenError(errJson, statusCode = 403) {
 
   return {
     isTosDisabled,
-    healthStatus: isTosDisabled ? 'tos_disabled' : 'forbidden',
-    reason: matchedCode || (appealUrl ? 'APPEAL_REQUIRED' : 'PERMISSION_DENIED'),
+    healthStatus,
+    reason,
     appealUrl,
     statusMessage
   };
@@ -1441,7 +1532,9 @@ async function ensureCloudCodeAccountOnboarded(loadData, accessToken, hostVer) {
 }
 
 function buildRemoteForbiddenOutcome(projectId, tierInfo, cls, fallbackStatus, loadCodeAssistRan) {
-  const qStatus = cls ? (cls.isTosDisabled ? 'tos_disabled' : 'forbidden') : 'error';
+  const qStatus = cls
+    ? cls.healthStatus || (cls.isTosDisabled ? 'tos_disabled' : 'forbidden')
+    : 'error';
   const appealUrl = cls ? cls.appealUrl : '';
   const statusMessage = cls ? cls.statusMessage : `HTTP ${fallbackStatus || 'ERR'}`;
   return {
@@ -1534,9 +1627,11 @@ async function pollSingleAccountRemoteState(
         return buildRemoteForbiddenOutcome(projectId, tierInfo, sumCls, 403, loadCodeAssistRan);
       }
       if (projectId) {
-        summaryRes = await callCloudCodeEndpoint('retrieveUserQuotaSummary', accessToken, {});
-        if (!summaryRes.ok && summaryRes.statusCode === 403) {
-          const retryCls = classifyUpstreamForbiddenError(summaryRes.errorJson, 403);
+        const retrySummaryRes = await callCloudCodeEndpoint('retrieveUserQuotaSummary', accessToken, {});
+        if (retrySummaryRes.ok) {
+          summaryRes = retrySummaryRes;
+        } else if (retrySummaryRes.statusCode === 403) {
+          const retryCls = classifyUpstreamForbiddenError(retrySummaryRes.errorJson, 403);
           if (retryCls.isTosDisabled) {
             return buildRemoteForbiddenOutcome(projectId, tierInfo, retryCls, 403, loadCodeAssistRan);
           }
@@ -1559,9 +1654,11 @@ async function pollSingleAccountRemoteState(
         return buildRemoteForbiddenOutcome(projectId, tierInfo, modCls, 403, loadCodeAssistRan);
       }
       if (projectId) {
-        modRes = await callCloudCodeEndpoint('fetchAvailableModels', accessToken, {});
-        if (!modRes.ok && modRes.statusCode === 403) {
-          const retryModCls = classifyUpstreamForbiddenError(modRes.errorJson, 403);
+        const retryModRes = await callCloudCodeEndpoint('fetchAvailableModels', accessToken, {});
+        if (retryModRes.ok) {
+          modRes = retryModRes;
+        } else if (retryModRes.statusCode === 403) {
+          const retryModCls = classifyUpstreamForbiddenError(retryModRes.errorJson, 403);
           if (retryModCls.isTosDisabled) {
             return buildRemoteForbiddenOutcome(projectId, tierInfo, retryModCls, 403, loadCodeAssistRan);
           }
@@ -1602,8 +1699,42 @@ async function pollSingleAccountRemoteState(
   };
 }
 
+function isLegacyMisclassifiedTosRecord(acc) {
+  if (!acc || typeof acc !== 'object') return false;
+  const rawTos = Boolean(
+    acc.healthStatus === 'tos_disabled' ||
+      acc.quota?.status === 'tos_disabled' ||
+      acc.quota?.healthStatus === 'tos_disabled'
+  );
+  if (!rawTos) return false;
+  const reason = String(acc.quota?.reason || '').trim().toUpperCase();
+  if (
+    reason === 'TOS_VIOLATION' ||
+    reason === 'ORG_RESTRICTION_VIOLATION' ||
+    reason === 'SERVICE_DISABLED'
+  ) {
+    return false;
+  }
+  const msg = String(acc.statusMessage || acc.quota?.statusMessage || '');
+  const url = String(acc.appealUrl || acc.quota?.appealUrl || '');
+  if (
+    /TOS_VIOLATION|TERMS_OF_SERVICE|violat(?:ed|ion).*terms|ORG_RESTRICTION|SERVICE_DISABLED|ACCOUNT_DISABLED|USER_DISABLED|SUSPENDED/i.test(
+      msg
+    )
+  ) {
+    return false;
+  }
+  const isLicenseErr =
+    /\bSUBSCRIPTION_REQUIRED\b|\bLICENSE_REQUIRED\b|\bNO_VALID_LICENSE\b|valid\s+license\s+of\s+this\s+product|#3501/i.test(
+      `${reason} ${msg}`
+    );
+  const isDocOnlyUrl = Boolean(url) && !isLikelyAppealOrValidationUrl(url);
+  return isLicenseErr || (reason === 'APPEAL_REQUIRED' && isDocOnlyUrl);
+}
+
 function isAccountTosDisabled(acc) {
   if (!acc) return false;
+  if (isLegacyMisclassifiedTosRecord(acc)) return false;
   return Boolean(
     acc.healthStatus === 'tos_disabled' ||
       acc.quota?.status === 'tos_disabled' ||
@@ -1696,6 +1827,9 @@ function resolveAccountHealthFields(record) {
   const appealUrl = sanitizeHttpsAppealUrl(record.appealUrl || q?.appealUrl || '');
   const statusMessage = String(record.statusMessage || q?.statusMessage || '').trim();
 
+  if (isLegacyMisclassifiedTosRecord(record)) {
+    return { healthStatus: 'forbidden', appealUrl: '', statusMessage };
+  }
   if (isAccountTosDisabled(record)) {
     return { healthStatus: 'tos_disabled', appealUrl, statusMessage };
   }
@@ -1706,7 +1840,11 @@ function resolveAccountHealthFields(record) {
     return { healthStatus: 'expired', appealUrl, statusMessage };
   }
   if (q?.status === 'forbidden' || q?.status === 'validation_blocked') {
-    return { healthStatus: q.status, appealUrl, statusMessage };
+    return {
+      healthStatus: q.status,
+      appealUrl: q.status === 'validation_blocked' ? appealUrl : '',
+      statusMessage
+    };
   }
   if (q?.status === 'error') {
     return { healthStatus: 'error', appealUrl, statusMessage };
@@ -1898,7 +2036,20 @@ function toPublicAccountView(record, activeState = {}) {
     );
 
   const health = resolveAccountHealthFields(record);
-  const effectiveQuota = record.quota ? applyQuotaWindowRollover(record.quota) : null;
+  let effectiveQuota = record.quota ? applyQuotaWindowRollover(record.quota) : null;
+  if (effectiveQuota && isLegacyMisclassifiedTosRecord(record)) {
+    const isLicenseErr =
+      /\bSUBSCRIPTION_REQUIRED\b|\bLICENSE_REQUIRED\b|\bNO_VALID_LICENSE\b|valid\s+license\s+of\s+this\s+product|#3501/i.test(
+        String(effectiveQuota.statusMessage || record.statusMessage || '')
+      );
+    effectiveQuota = {
+      ...effectiveQuota,
+      status: 'forbidden',
+      healthStatus: 'forbidden',
+      reason: isLicenseErr ? 'SUBSCRIPTION_REQUIRED' : 'PERMISSION_DENIED',
+      appealUrl: ''
+    };
+  }
 
   return {
     id: record.id,
@@ -2397,7 +2548,7 @@ async function refreshAccountsQuotaImpl({
 
   const targetIds = (
     accountId
-      ? initialVault.accounts.filter((a) => a.id === accountId && !isAccountTosDisabled(a))
+      ? initialVault.accounts.filter((a) => a.id === accountId)
       : initialVault.accounts.filter(
           (a) => !a.disabled && !isAccountTosDisabled(a) && !shouldSkipFreshActive(a)
         )
@@ -2407,7 +2558,7 @@ async function refreshAccountsQuotaImpl({
     const preVault = readRawVault();
     const accSnapshot = preVault.accounts.find((a) => a.id === targetId);
     if (!accSnapshot) return;
-    if (isAccountTosDisabled(accSnapshot)) return;
+    if (!accountId && isAccountTosDisabled(accSnapshot)) return;
     if (!accountId && accSnapshot.disabled) return;
 
     const expectedState = {
@@ -2872,7 +3023,9 @@ module.exports = {
   getProxyPoolStats,
   pollSingleAccountRemoteState,
   sanitizeHttpsAppealUrl,
+  isLikelyAppealOrValidationUrl,
   classifyUpstreamForbiddenError,
+  isLegacyMisclassifiedTosRecord,
   isAccountTosDisabled,
   casUpdateVaultAccount,
   encryptTokenBundle,

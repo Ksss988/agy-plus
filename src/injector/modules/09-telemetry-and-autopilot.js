@@ -1,19 +1,219 @@
 const TELEMETRY_PILL_ATTR = 'composer-telemetry-pill';
 const TELEMETRY_POPOVER_ATTR = 'telemetry-popover';
+const COMPOSER_RIGHT_SLOT_ATTR = 'composer-right-slot';
 const SNIPPETS_BTN_ATTR = 'prompt-snippets-btn';
 const SNIPPETS_POPOVER_ATTR = 'snippets-popover';
 const GUARDRAIL_BANNER_ATTR = 'guardrail-banner';
 const AUTORETRY_BANNER_ATTR = 'autoretry-banner';
 const CUSTOM_SNIPPETS_STORAGE_KEY = 'agyplus_custom_snippets_v1';
 const DAILY_USAGE_STORAGE_KEY = 'agyplus_daily_usage_v1';
+const MAX_CUSTOM_SNIPPETS = 50;
 
-const SNIPPETS_BOLT_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" stroke="#f59e0b"/></svg>`;
+// Idempotent hot-reload cleanup for module-local listeners & timers
+if (typeof window !== 'undefined') {
+  if (typeof window.removeEventListener === 'function') {
+    for (const key of [
+      '__AGYPLUS_TPOP_ESC_HANDLER__',
+      '__AGYPLUS_SNIPPETS_ESC_HANDLER__'
+    ]) {
+      if (window[key]) {
+        window.removeEventListener('keydown', window[key], true);
+        delete window[key];
+      }
+    }
+    if (window.__AGYPLUS_TM_RESIZE_HANDLER__) {
+      window.removeEventListener('resize', window.__AGYPLUS_TM_RESIZE_HANDLER__);
+      delete window.__AGYPLUS_TM_RESIZE_HANDLER__;
+    }
+  }
+  if (window.__AGYPLUS_AUTOPILOT_RETRY_INTERVAL__) {
+    clearInterval(window.__AGYPLUS_AUTOPILOT_RETRY_INTERVAL__);
+    delete window.__AGYPLUS_AUTOPILOT_RETRY_INTERVAL__;
+  }
+}
+
+// Theme-adaptive semantic colors (high contrast in both Light and Dark themes)
+const TM_COLOR_ACCENT = 'var(--agyplus-accent, color-mix(in srgb, #0284c7 68%, var(--foreground)))';
+const TM_COLOR_SUCCESS = 'var(--agyplus-success, color-mix(in srgb, #059669 70%, var(--foreground)))';
+const TM_COLOR_WARNING = 'var(--agyplus-warning, color-mix(in srgb, #d97706 72%, var(--foreground)))';
+const TM_COLOR_DANGER = 'var(--agyplus-danger, color-mix(in srgb, #dc2626 72%, var(--foreground)))';
+const TM_COLOR_PURPLE = 'var(--agyplus-purple, color-mix(in srgb, #7c3aed 68%, var(--foreground)))';
+
+const TM_BG_SUBTLE = 'color-mix(in srgb, var(--secondary) 56%, transparent)';
+const TM_BG_CARD = 'color-mix(in srgb, var(--secondary) 44%, transparent)';
+const TM_BG_ACCENT = 'color-mix(in srgb, var(--agyplus-accent, #0284c7) 13%, transparent)';
+const TM_BD_ACCENT = 'color-mix(in srgb, var(--agyplus-accent, #0284c7) 30%, var(--border))';
+const TM_BG_SUCCESS = 'color-mix(in srgb, var(--agyplus-success, #059669) 13%, transparent)';
+const TM_BD_SUCCESS = 'color-mix(in srgb, var(--agyplus-success, #059669) 30%, var(--border))';
+const TM_BG_WARNING = 'color-mix(in srgb, var(--agyplus-warning, #d97706) 13%, transparent)';
+const TM_BD_WARNING = 'color-mix(in srgb, var(--agyplus-warning, #d97706) 32%, var(--border))';
+const TM_BG_DANGER = 'color-mix(in srgb, var(--agyplus-danger, #dc2626) 13%, transparent)';
+const TM_BD_DANGER = 'color-mix(in srgb, var(--agyplus-danger, #dc2626) 34%, var(--border))';
+const TM_BG_PURPLE = 'color-mix(in srgb, var(--agyplus-purple, #7c3aed) 13%, transparent)';
+const TM_BD_PURPLE = 'color-mix(in srgb, var(--agyplus-purple, #7c3aed) 30%, var(--border))';
+const TM_SHADOW_POP =
+  'var(--agyplus-shadow-pop, 0 16px 40px -10px rgba(0,0,0,0.34), 0 0 0 1px var(--border))';
+const TM_SHADOW_MODAL =
+  'var(--agyplus-shadow-modal, 0 24px 64px -12px rgba(0,0,0,0.44), 0 0 0 1px var(--border))';
+
+function isColorModeActive() {
+  return Boolean(ctx.state && ctx.state.colorMode && ctx.state.colorMode !== 'off');
+}
+
+function tmTone(kind, forceSemantic = false) {
+  const colorful = forceSemantic || isColorModeActive();
+  if (!colorful) {
+    return {
+      fg: 'var(--foreground)',
+      mutedFg: 'var(--muted-foreground)',
+      bg: TM_BG_SUBTLE,
+      bd: 'var(--border)'
+    };
+  }
+  switch (kind) {
+    case 'success':
+      return { fg: TM_COLOR_SUCCESS, mutedFg: TM_COLOR_SUCCESS, bg: TM_BG_SUCCESS, bd: TM_BD_SUCCESS };
+    case 'warning':
+      return { fg: TM_COLOR_WARNING, mutedFg: TM_COLOR_WARNING, bg: TM_BG_WARNING, bd: TM_BD_WARNING };
+    case 'danger':
+      return { fg: TM_COLOR_DANGER, mutedFg: TM_COLOR_DANGER, bg: TM_BG_DANGER, bd: TM_BD_DANGER };
+    case 'purple':
+      return { fg: TM_COLOR_PURPLE, mutedFg: TM_COLOR_PURPLE, bg: TM_BG_PURPLE, bd: TM_BD_PURPLE };
+    case 'accent':
+    default:
+      return { fg: TM_COLOR_ACCENT, mutedFg: TM_COLOR_ACCENT, bg: TM_BG_ACCENT, bd: TM_BD_ACCENT };
+  }
+}
+
+function tmSvg(paths, size = 13, strokeColor = 'currentColor', extraStyle = '') {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${strokeColor}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;display:inline-block;${extraStyle}" aria-hidden="true">${paths}</svg>`;
+}
+
+const TM_SVG_BOLT = (size = 13, stroke = 'currentColor') =>
+  tmSvg('<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>', size, stroke);
+const TM_SVG_LAYERS = (size = 13, stroke = 'currentColor') =>
+  tmSvg('<path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/>', size, stroke);
+const TM_SVG_CLOCK = (size = 13, stroke = 'currentColor') =>
+  tmSvg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', size, stroke);
+const TM_SVG_GAUGE = (size = 13, stroke = 'currentColor') =>
+  tmSvg('<path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/>', size, stroke);
+const TM_SVG_CHART = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>', size, stroke);
+const TM_SVG_GRID = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/>', size, stroke);
+const TM_SVG_REFRESH = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>', size, stroke);
+const TM_SVG_EXPAND = (size = 13, stroke = 'currentColor') =>
+  tmSvg('<path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/>', size, stroke);
+const TM_SVG_COMPRESS = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="m14 10 7-7"/><path d="m3 21 7-7"/>', size, stroke);
+const TM_SVG_PAPERCLIP = (size = 11, stroke = 'currentColor') =>
+  tmSvg('<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>', size, stroke);
+const TM_SVG_ALERT = (size = 13, stroke = 'currentColor') =>
+  tmSvg('<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>', size, stroke);
+const TM_SVG_INFO = (size = 13, stroke = 'currentColor') =>
+  tmSvg('<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>', size, stroke);
+const TM_SVG_SHIELD = (size = 13, stroke = 'currentColor') =>
+  tmSvg('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>', size, stroke);
+const TM_SVG_SHIELD_CHECK = (size = 13, stroke = 'currentColor') =>
+  tmSvg('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>', size, stroke);
+const TM_SVG_BOOKMARK = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>', size, stroke);
+const TM_SVG_CHECK = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<polyline points="20 6 9 17 4 12"/>', size, stroke);
+const TM_SVG_CLOSE = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>', size, stroke);
+const TM_SVG_PLUS = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>', size, stroke);
+const TM_SVG_EDIT = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>', size, stroke);
+const TM_SVG_TRASH = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>', size, stroke);
+const TM_SVG_SEARCH = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>', size, stroke);
+const TM_SVG_SLIDERS = (size = 13, stroke = 'currentColor') =>
+  tmSvg('<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>', size, stroke);
+const TM_SVG_FLASK = (size = 13, stroke = 'currentColor') =>
+  tmSvg('<path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/>', size, stroke);
+const TM_SVG_PACKAGE = (size = 13, stroke = 'currentColor') =>
+  tmSvg('<path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>', size, stroke);
+
+function getSnippetsBoltSvg() {
+  const stroke = isColorModeActive() ? TM_COLOR_WARNING : 'currentColor';
+  return TM_SVG_BOLT(15, stroke);
+}
+
+function getBuiltinSnippetIconSvg(iconKey) {
+  switch (iconKey) {
+    case 'debug':
+      return TM_SVG_SEARCH(13);
+    case 'refactor':
+      return TM_SVG_SLIDERS(13);
+    case 'tests':
+      return TM_SVG_FLASK(13);
+    case 'perf':
+      return TM_SVG_BOLT(13);
+    case 'security':
+      return TM_SVG_SHIELD_CHECK(13);
+    case 'precommit':
+      return TM_SVG_PACKAGE(13);
+    default:
+      return TM_SVG_BOLT(13);
+  }
+}
+
+function positionPopoverNearAnchor(card, anchorEl, opts = {}) {
+  if (!card || typeof card.getBoundingClientRect !== 'function') return;
+  const margin = Number(opts.margin) || 12;
+  const align = opts.align || 'left';
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 800;
+
+  const anchorRect =
+    anchorEl && typeof anchorEl.getBoundingClientRect === 'function'
+      ? anchorEl.getBoundingClientRect()
+      : {
+          left: align === 'right' ? vw - 60 : 120,
+          right: align === 'right' ? vw - 36 : 160,
+          top: vh - 80,
+          bottom: vh - 50
+        };
+
+  const measured = card.getBoundingClientRect();
+  const cardW = Math.min(vw - margin * 2, Math.max(measured.width || Number(opts.fallbackW) || 328, 180));
+  const cardH = Math.min(vh - margin * 2, Math.max(measured.height || Number(opts.fallbackH) || 260, 80));
+
+  let left = align === 'right' ? Math.round(anchorRect.right - cardW) : Math.round(anchorRect.left);
+  if (left + cardW > vw - margin) left = Math.round(vw - cardW - margin);
+  if (left < margin) left = margin;
+
+  const spaceAbove = Math.max(0, anchorRect.top - margin - 8);
+  const spaceBelow = Math.max(0, vh - anchorRect.bottom - margin - 8);
+  let top = Math.round(anchorRect.top - cardH - 8);
+  if (top < margin) {
+    if (spaceBelow >= cardH || spaceBelow > spaceAbove) {
+      top = Math.round(anchorRect.bottom + 8);
+    } else {
+      top = margin;
+    }
+  }
+  if (top + cardH > vh - margin) {
+    top = Math.max(margin, Math.round(vh - cardH - margin));
+  }
+
+  card.style.left = `${left}px`;
+  card.style.top = `${top}px`;
+  if (vh - margin * 2 < cardH + 2) {
+    card.style.maxHeight = `${Math.max(180, vh - margin * 2)}px`;
+  }
+}
 
 const BUILTIN_SNIPPETS = [
   {
     id: 'debug',
-    zhTitle: '🔍 深度排障定位',
-    enTitle: '🔍 Root-Cause Debug',
+    icon: 'debug',
+    zhTitle: '深度排障定位',
+    enTitle: 'Root-Cause Debug',
     zhPrompt:
       '请深入排查当前问题的根本原因：先定位触发异常的具体文件、函数与行号，说明问题成因与调用链路，再实施最小侵入式修复并运行验证测试确保无回归。',
     enPrompt:
@@ -21,8 +221,9 @@ const BUILTIN_SNIPPETS = [
   },
   {
     id: 'refactor',
-    zhTitle: '🧹 代码重构与精简',
-    enTitle: '🧹 Clean Refactor',
+    icon: 'refactor',
+    zhTitle: '代码重构与精简',
+    enTitle: 'Clean Refactor',
     zhPrompt:
       '请在不改变外部接口与既有行为的前提下重构当前模块：消除重复逻辑、改善命名与结构清晰度、保持既有注释完整，并在修改后执行语法与测试自检。',
     enPrompt:
@@ -30,8 +231,9 @@ const BUILTIN_SNIPPETS = [
   },
   {
     id: 'tests',
-    zhTitle: '🧪 补齐边界测试',
-    enTitle: '🧪 Edge-Case Tests',
+    icon: 'tests',
+    zhTitle: '补齐边界测试',
+    enTitle: 'Edge-Case Tests',
     zhPrompt:
       '请针对当前核心改动梳理正常路径、边界输入与异常分支，编写可独立运行的自动化验证测试并实际执行，确保所有断言全部通过。',
     enPrompt:
@@ -39,8 +241,9 @@ const BUILTIN_SNIPPETS = [
   },
   {
     id: 'perf',
-    zhTitle: '⚡ 性能与内存剖析',
-    enTitle: '⚡ Performance Audit',
+    icon: 'perf',
+    zhTitle: '性能与内存剖析',
+    enTitle: 'Performance Audit',
     zhPrompt:
       '请全面审查当前流程中的性能瓶颈与内存占用：重点排查高频重渲染、重复遍历计算、未清理的定时器/事件监听或慢查询，并落地可量化的优化方案。',
     enPrompt:
@@ -48,8 +251,9 @@ const BUILTIN_SNIPPETS = [
   },
   {
     id: 'security',
-    zhTitle: '🔒 安全与红线审计',
-    enTitle: '🔒 Security Review',
+    icon: 'security',
+    zhTitle: '安全与红线审计',
+    enTitle: 'Security Review',
     zhPrompt:
       '请对当前代码变更进行安全审计：检查输入校验、命令执行参数转义、权限边界与敏感凭据暴露风险，修复潜在漏洞并给出核查结论。',
     enPrompt:
@@ -57,8 +261,9 @@ const BUILTIN_SNIPPETS = [
   },
   {
     id: 'precommit',
-    zhTitle: '📦 提交前自检收敛',
-    enTitle: '📦 Pre-Commit Check',
+    icon: 'precommit',
+    zhTitle: '提交前自检收敛',
+    enTitle: 'Pre-Commit Check',
     zhPrompt:
       '请执行提交前完整自检：运行项目语法与测试检查脚本，核对 git status 与 git diff 确保无调试残留或无关改动，并简明总结本次变更要点。',
     enPrompt:
@@ -402,9 +607,11 @@ const DEFAULT_CONTEXT_WINDOW_CAP = 256000;
 function getContextPressureColor(ctxTokens, maxTokens = DEFAULT_CONTEXT_WINDOW_CAP) {
   const cap = Number(maxTokens) > 0 ? Number(maxTokens) : DEFAULT_CONTEXT_WINDOW_CAP;
   const ratio = (Number(ctxTokens) || 0) / cap;
-  if (ratio >= 0.8) return '#f87171';
-  if (ratio >= 0.55) return '#fbbf24';
-  return '#38bdf8';
+  if (ratio >= 0.8) return TM_COLOR_DANGER;
+  if (ratio >= 0.55) return TM_COLOR_WARNING;
+  return isColorModeActive()
+    ? TM_COLOR_ACCENT
+    : 'color-mix(in srgb, var(--foreground) 78%, var(--muted-foreground))';
 }
 
 function buildContextRingSvg(
@@ -1691,6 +1898,12 @@ function buildTelemetryOverviewHtml(data) {
     )}</div>`;
   }
 
+  const colorful = isColorModeActive();
+  const accentTone = tmTone('accent');
+  const purpleTone = tmTone('purple');
+  const warningTone = tmTone('warning');
+  const successTone = tmTone('success');
+
   const windowCap = data.maxContextTokens || DEFAULT_CONTEXT_WINDOW_CAP;
   const ctxColor = getContextPressureColor(data.contextTokens, windowCap);
   const rawPct = Math.min(100, Math.round((data.contextTokens / windowCap) * 1000) / 10);
@@ -1698,7 +1911,8 @@ function buildTelemetryOverviewHtml(data) {
   const ringSvg = buildContextRingSvg(data.contextTokens, ctxColor, 16, 2.2, windowCap);
 
   const lt = data.lastTurn;
-  const ltOut = (lt ? lt.outputTokens : data.lastOutputTokens) + (lt?.isRunning ? data.liveStepTokens || 0 : 0);
+  const ltOut =
+    (lt ? lt.outputTokens : data.lastOutputTokens) + (lt?.isRunning ? data.liveStepTokens || 0 : 0);
   const ltThink = lt ? lt.thinkingTokens : data.lastThinkingTokens;
   const ltResp = lt ? lt.responseTokens : data.lastResponseTokens;
   const ltFreshIn = lt ? lt.freshInputTokens : data.inputTokens;
@@ -1710,15 +1924,16 @@ function buildTelemetryOverviewHtml(data) {
   const sessionTotal =
     data.sessionTotalTokens || (data.sessionTotalInputTokens || 0) + (data.sessionOutputTokens || 0);
 
+  const busyDotColor = colorful ? TM_COLOR_SUCCESS : 'var(--foreground)';
   const busyDot = data.isBusy
-    ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10.5px;padding:1px 6px;border-radius:9999px;background:rgba(52,211,153,0.15);color:#34d399;font-weight:600;"><span style="width:6px;height:6px;border-radius:9999px;background:#34d399;"></span>${tmT(
+    ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10.5px;padding:1px 6px;border-radius:9999px;background:${successTone.bg};color:${successTone.fg};border:1px solid ${successTone.bd};font-weight:600;"><span style="width:6px;height:6px;border-radius:9999px;background:${busyDotColor};"></span>${tmT(
         '实时生成中',
         'Streaming'
       )}</span>`
     : '';
 
-  const makeCard = (titleText, badgeHtml, mainHtml, subHtml) =>
-    `<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(148,163,184,0.05);display:flex;flex-direction:column;gap:4px;min-width:0;"><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;"><span style="font-size:11.5px;color:var(--muted-foreground);font-weight:500;">${titleText}</span>${badgeHtml}</div><div style="font-size:15px;font-weight:700;color:var(--foreground);font-variant-numeric:tabular-nums;display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;">${mainHtml}</div><div style="font-size:11px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;line-height:1.4;">${subHtml}</div></div>`;
+  const makeCard = (iconSvg, titleText, badgeHtml, mainHtml, subHtml) =>
+    `<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;flex-direction:column;gap:4px;min-width:0;"><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;"><span style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--muted-foreground);font-weight:500;min-width:0;">${iconSvg}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${titleText}</span></span>${badgeHtml}</div><div style="font-size:15px;font-weight:700;color:var(--foreground);font-variant-numeric:tabular-nums;display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;">${mainHtml}</div><div style="font-size:11px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;line-height:1.4;">${subHtml}</div></div>`;
 
   const uiModelSafe = tmEsc(data.modelName || data.responseModel || 'Active Model');
   const hasDistinctServed =
@@ -1726,8 +1941,8 @@ function buildTelemetryOverviewHtml(data) {
     String(data.responseModel).toLowerCase() !== String(data.modelName || '').toLowerCase();
   const servedBadgeHtml = data.responseModel
     ? `<code data-agyplus-role="tm-response-model" title="${tmEsc(
-        tmT(`底层实际响应模型 ID: ${data.responseModel}`, `Served responseModel ID: ${data.responseModel}`)
-      )}" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(56,189,248,0.12);color:#7dd3fc;border:1px solid rgba(56,189,248,0.24);max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${tmEsc(
+        tmT(`实际响应模型：${data.responseModel}`, `Served model: ${data.responseModel}`)
+      )}" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10px;padding:1px 5px;border-radius:4px;background:${accentTone.bg};color:${accentTone.fg};border:1px solid ${accentTone.bd};max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${tmEsc(
         data.responseModel
       )}</code>`
     : '';
@@ -1749,10 +1964,11 @@ function buildTelemetryOverviewHtml(data) {
       : '';
 
   const speedCard = makeCard(
-    tmT('⚡ 1. 当前 Token 输出速度', '⚡ 1. Token Output Speed'),
+    TM_SVG_BOLT(13),
+    tmT('输出速率', 'Output Speed'),
     busyDot ||
       `<span style="font-size:10.5px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${uiModelSafe}</span>`,
-    `<span style="color:#38bdf8;">${
+    `<span style="color:${accentTone.fg};">${
       data.tokPerSec > 0 ? `${data.tokPerSec} tok/s` : '--'
     }</span><span style="font-size:11.5px;font-weight:500;color:var(--muted-foreground);">${tmT(
       `本轮均值 ${data.lastTurnTokPerSec || '--'} tok/s`,
@@ -1762,12 +1978,13 @@ function buildTelemetryOverviewHtml(data) {
   );
 
   const tokenCard = makeCard(
-    tmT('🪙 2. 来回对话 Token 消耗', '🪙 2. Round-Trip Token Usage'),
-    `<span style="font-size:10.5px;padding:1px 6px;border-radius:9999px;background:rgba(168,85,247,0.14);color:#c084fc;font-weight:600;font-variant-numeric:tabular-nums;">${tmT(
+    TM_SVG_LAYERS(13),
+    tmT('轮次 Token', 'Turn Tokens'),
+    `<span style="font-size:10.5px;padding:1px 6px;border-radius:9999px;background:${purpleTone.bg};color:${purpleTone.fg};border:1px solid ${purpleTone.bd};font-weight:600;font-variant-numeric:tabular-nums;">${tmT(
       `会话总消耗 ${formatCompactTokens(sessionTotal)}`,
       `Session Total ${formatCompactTokens(sessionTotal)}`
     )}</span>`,
-    `<span>${tmT('本轮总消耗', 'Turn Total')} <strong style="color:#a78bfa;">${formatCompactTokens(
+    `<span>${tmT('本轮总消耗', 'Turn Total')} <strong style="color:${purpleTone.fg};">${formatCompactTokens(
       ltTotal
     )}</strong></span><span style="font-size:11.5px;font-weight:500;color:var(--muted-foreground);">(${tmT(
       '输入',
@@ -1780,12 +1997,13 @@ function buildTelemetryOverviewHtml(data) {
   );
 
   const durationCard = makeCard(
-    tmT('⏱ 3. 会话耗时监测', '⏱ 3. Session & Turn Duration'),
-    `<span style="font-size:10.5px;padding:1px 6px;border-radius:9999px;background:rgba(251,191,36,0.14);color:#fbbf24;font-weight:600;font-variant-numeric:tabular-nums;">${tmT(
+    TM_SVG_CLOCK(13),
+    tmT('会话耗时', 'Session Duration'),
+    `<span style="font-size:10.5px;padding:1px 6px;border-radius:9999px;background:${warningTone.bg};color:${warningTone.fg};border:1px solid ${warningTone.bd};font-weight:600;font-variant-numeric:tabular-nums;">${tmT(
       `共 ${data.turnCount} 轮 / ${data.totalSteps} 步`,
       `${data.turnCount} Turns / ${data.totalSteps} Steps`
     )}</span>`,
-    `<span style="color:#fbbf24;">${formatDurationHuman(
+    `<span style="color:${warningTone.fg};">${formatDurationHuman(
       data.sessionActiveDurationSec
     )}</span><span style="font-size:11.5px;font-weight:500;color:var(--muted-foreground);">${tmT(
       `最近一轮 ${formatDurationHuman(data.lastTurnDurationSec)}`,
@@ -1802,17 +2020,20 @@ function buildTelemetryOverviewHtml(data) {
   );
 
   const att = data.attachmentSummary;
+  const attHasWarn = Boolean(att && att.warnings && att.warnings.length > 0);
   const attChipHtml =
     att && att.count > 0
       ? ` · <span title="${tmEsc(
-          att.warnings && att.warnings.length > 0
+          attHasWarn
             ? att.warnings.join(' | ')
             : tmT('本地多模态图像切片/文档预估开销', 'Multimodal attachment token estimate')
-        )}" style="color:${
-          att.warnings && att.warnings.length > 0 ? '#fbbf24' : 'var(--foreground)'
-        };font-weight:500;">📎 ${att.count} (${formatCompactTokens(att.estimatedTokens)}${
-          att.warnings && att.warnings.length > 0 ? ' ⚠' : ''
-        })</span>`
+        )}" style="display:inline-flex;align-items:center;gap:3px;color:${
+          attHasWarn ? TM_COLOR_WARNING : 'var(--foreground)'
+        };font-weight:500;vertical-align:middle;">${TM_SVG_PAPERCLIP(11)}<span>${
+          att.count
+        } (${formatCompactTokens(att.estimatedTokens)})</span>${
+          attHasWarn ? TM_SVG_ALERT(11, TM_COLOR_WARNING) : ''
+        }</span>`
       : '';
 
   const partSum =
@@ -1830,19 +2051,29 @@ function buildTelemetryOverviewHtml(data) {
         `Context Breakdown · System ${sysPct}% / Tools ${toolPct}% / Messages ${msgPct}%`
       )
     );
-    ctxProgressInnerHtml = `<div title="${partTip}" style="width:${barPct}%;height:100%;display:flex;border-radius:9999px;overflow:hidden;"><div style="width:${sysPct}%;height:100%;background:#38bdf8;"></div><div style="width:${toolPct}%;height:100%;background:#f59e0b;"></div><div style="width:${msgPct}%;height:100%;background:#a78bfa;"></div></div>`;
+    const segSysBg = colorful
+      ? TM_COLOR_ACCENT
+      : 'color-mix(in srgb, var(--foreground) 38%, transparent)';
+    const segToolBg = colorful
+      ? TM_COLOR_WARNING
+      : 'color-mix(in srgb, var(--foreground) 62%, transparent)';
+    const segMsgBg = colorful
+      ? TM_COLOR_PURPLE
+      : 'color-mix(in srgb, var(--foreground) 86%, transparent)';
+    ctxProgressInnerHtml = `<div title="${partTip}" style="width:${barPct}%;height:100%;display:flex;border-radius:9999px;overflow:hidden;"><div style="width:${sysPct}%;height:100%;background:${segSysBg};"></div><div style="width:${toolPct}%;height:100%;background:${segToolBg};"></div><div style="width:${msgPct}%;height:100%;background:${segMsgBg};"></div></div>`;
   }
 
   const ctxCard = makeCard(
-    tmT('🍩 上下文窗口与缓存命中', '🍩 Context Window & Cache Hit'),
-    `<span style="font-size:10.5px;padding:1px 6px;border-radius:9999px;background:rgba(56,189,248,0.14);color:#38bdf8;font-weight:600;font-variant-numeric:tabular-nums;">${tmT(
+    TM_SVG_GAUGE(13),
+    tmT('上下文与缓存', 'Context & Cache'),
+    `<span style="font-size:10.5px;padding:1px 6px;border-radius:9999px;background:${accentTone.bg};color:${accentTone.fg};border:1px solid ${accentTone.bd};font-weight:600;font-variant-numeric:tabular-nums;">${tmT(
       `缓存命中 ${data.cacheHitPct}%`,
       `Cache ${data.cacheHitPct}%`
     )}</span>`,
     `<span style="display:inline-flex;align-items:center;gap:5px;color:${ctxColor};">${ringSvg}${data.contextTokens.toLocaleString()}</span><span style="font-size:11.5px;font-weight:500;color:var(--muted-foreground);">/ ${formatCompactTokens(
       windowCap
     )} (${rawPct}%)</span>`,
-    `<div style="width:100%;height:4px;border-radius:9999px;background:rgba(148,163,184,0.18);overflow:hidden;margin:2px 0 3px;">${ctxProgressInnerHtml}</div>` +
+    `<div style="width:100%;height:4px;border-radius:9999px;background:color-mix(in srgb, var(--foreground) 12%, transparent);overflow:hidden;margin:2px 0 3px;">${ctxProgressInnerHtml}</div>` +
       tmT(
         `系统 ${formatCompactTokens(data.systemPromptTokens)} · 工具 ${formatCompactTokens(
           data.toolsTokens
@@ -1876,6 +2107,11 @@ function populateTelemetryTurnsList(listEl, data) {
     return;
   }
 
+  const accentTone = tmTone('accent');
+  const purpleTone = tmTone('purple');
+  const warningTone = tmTone('warning');
+  const successTone = tmTone('success');
+
   for (const item of turns) {
     const row = document.createElement('div');
     row.setAttribute('data-agyplus-turn-step', String(item.stepIndex));
@@ -1883,7 +2119,7 @@ function populateTelemetryTurnsList(listEl, data) {
     row.setAttribute('data-agyplus-turn-start', String(Math.round(Number(item.startSec) || 0)));
     row.setAttribute('data-agyplus-turn-end', String(Math.round(Number(item.endSec) || 0)));
     row.setAttribute('data-agyplus-turn-out', String(item.outputTokens || 0));
-    row.className = 'px-3.5 py-2.5 w-full bg-transparent hover:bg-secondary/45 transition-colors cursor-pointer';
+    row.className = 'px-3.5 py-2.5 w-full hover:bg-secondary/45 transition-colors cursor-pointer';
     row.style.cssText = 'display:flex;flex-direction:column;gap:4px;';
     row.title = tmT('定位到该轮对话', 'Jump to this turn');
 
@@ -1893,9 +2129,9 @@ function populateTelemetryTurnsList(listEl, data) {
 
     const leftTitle = document.createElement('div');
     leftTitle.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;flex:1;';
-    const turnBadge = `<span style="font-size:11px;font-weight:700;padding:1px 6px;border-radius:6px;background:rgba(56,189,248,0.15);color:#38bdf8;font-variant-numeric:tabular-nums;flex-shrink:0;">#${item.turnIndex}</span>`;
+    const turnBadge = `<span style="font-size:11px;font-weight:700;padding:1px 6px;border-radius:6px;background:${accentTone.bg};color:${accentTone.fg};border:1px solid ${accentTone.bd};font-variant-numeric:tabular-nums;flex-shrink:0;">#${item.turnIndex}</span>`;
     const runBadge = item.isRunning
-      ? `<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(52,211,153,0.16);color:#34d399;font-weight:600;flex-shrink:0;">${tmT(
+      ? `<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:${successTone.bg};color:${successTone.fg};border:1px solid ${successTone.bd};font-weight:600;flex-shrink:0;">${tmT(
           '进行中',
           'Running'
         )}</span>`
@@ -1913,17 +2149,19 @@ function populateTelemetryTurnsList(listEl, data) {
       'display:inline-flex;align-items:center;gap:5px;flex-shrink:0;font-variant-numeric:tabular-nums;';
     const totalPill =
       itemTotalTok > 0
-        ? `<span style="font-size:11px;padding:1px 6px;border-radius:6px;background:rgba(168,85,247,0.12);color:#c084fc;font-weight:600;">❖ ${formatCompactTokens(
-            itemTotalTok
-          )}</span>`
+        ? `<span style="display:inline-flex;align-items:center;gap:3px;font-size:11px;padding:1px 6px;border-radius:6px;background:${purpleTone.bg};color:${purpleTone.fg};border:1px solid ${purpleTone.bd};font-weight:600;">${TM_SVG_LAYERS(
+            11
+          )}<span>${formatCompactTokens(itemTotalTok)}</span></span>`
         : '';
     const speedPill =
       item.tokPerSec > 0
-        ? `<span style="font-size:11px;padding:1px 6px;border-radius:6px;background:rgba(56,189,248,0.12);color:#7dd3fc;font-weight:600;">⚡ ${item.tokPerSec} tok/s</span>`
+        ? `<span style="display:inline-flex;align-items:center;gap:3px;font-size:11px;padding:1px 6px;border-radius:6px;background:${accentTone.bg};color:${accentTone.fg};border:1px solid ${accentTone.bd};font-weight:600;">${TM_SVG_BOLT(
+            11
+          )}<span>${item.tokPerSec} tok/s</span></span>`
         : '';
-    const durPill = `<span style="font-size:11px;padding:1px 6px;border-radius:6px;background:rgba(251,191,36,0.12);color:#fcd34d;font-weight:600;">⏱ ${formatDurationHuman(
-      item.turnDurationSec
-    )}</span>`;
+    const durPill = `<span style="display:inline-flex;align-items:center;gap:3px;font-size:11px;padding:1px 6px;border-radius:6px;background:${warningTone.bg};color:${warningTone.fg};border:1px solid ${warningTone.bd};font-weight:600;">${TM_SVG_CLOCK(
+      11
+    )}<span>${formatDurationHuman(item.turnDurationSec)}</span></span>`;
     rightPills.innerHTML = `${totalPill}${speedPill}${durPill}`;
 
     topLine.appendChild(leftTitle);
@@ -1940,7 +2178,7 @@ function populateTelemetryTurnsList(listEl, data) {
     )} ${formatCompactTokens(item.cacheReadTokens)})</span><span>${tmT(
       '输出',
       'Output'
-    )}: <strong style="color:#c084fc;">${formatCompactTokens(itemOutTok)}</strong> (${tmT(
+    )}: <strong style="color:${purpleTone.fg};">${formatCompactTokens(itemOutTok)}</strong> (${tmT(
       '正文',
       'Resp'
     )} ${formatCompactTokens(item.responseTokens)} / ${tmT('思考', 'Think')} ${formatCompactTokens(
@@ -2002,22 +2240,26 @@ function highlightTurnRowInModal(modal, opts) {
   }
   if (!targetRow && opts.highlightOutTok > 0) {
     targetRow = rows.find(
-      (r) => Math.abs((Number(r.getAttribute('data-agyplus-turn-out')) || 0) - Number(opts.highlightOutTok)) <= 5
+      (r) =>
+        Math.abs((Number(r.getAttribute('data-agyplus-turn-out')) || 0) - Number(opts.highlightOutTok)) <= 5
     );
   }
   if (!targetRow) return;
 
+  const accentTone = tmTone('accent');
   rows.forEach((r) => {
     r.removeAttribute('data-agyplus-highlighted');
     r.style.background = '';
     r.style.boxShadow = '';
   });
   targetRow.setAttribute('data-agyplus-highlighted', 'true');
-  targetRow.style.background = 'rgba(56, 189, 248, 0.14)';
-  targetRow.style.boxShadow = 'inset 3px 0 0 #38bdf8';
-  try {
-    targetRow.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  } catch {}
+  targetRow.style.background = accentTone.bg;
+  targetRow.style.boxShadow = `inset 3px 0 0 ${accentTone.fg}`;
+  if (!opts.silentScroll) {
+    try {
+      targetRow.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    } catch {}
+  }
 }
 
 ctx.closeTelemetryMonitorModal = function closeTelemetryMonitorModal() {
@@ -2025,33 +2267,38 @@ ctx.closeTelemetryMonitorModal = function closeTelemetryMonitorModal() {
     window.removeEventListener('keydown', window.__AGYPLUS_TM_ESC_HANDLER__, true);
     delete window.__AGYPLUS_TM_ESC_HANDLER__;
   }
+  if (window.__AGYPLUS_TM_RESIZE_HANDLER__) {
+    window.removeEventListener('resize', window.__AGYPLUS_TM_RESIZE_HANDLER__);
+    delete window.__AGYPLUS_TM_RESIZE_HANDLER__;
+  }
+  if (typeof ctx.closeTelemetryPopover === 'function') {
+    ctx.closeTelemetryPopover();
+  }
   document
-    .querySelectorAll(
-      `[data-agyplus-ext="${TELEMETRY_MODAL_ATTR}"], [data-agyplus-ext="${TELEMETRY_POPOVER_ATTR}"]`
-    )
+    .querySelectorAll(`[data-agyplus-ext="${TELEMETRY_MODAL_ATTR}"]`)
     .forEach((el) => el.remove());
 };
+
 function build14DayUsageTrendHtml() {
   const bData = bridgeLedgerCache.data;
   const localLedger = readDailyUsageLedger();
   const is52w = activeUsageChartTab === '52w';
+  const colorful = isColorModeActive();
+  const accentTone = tmTone('accent');
+  const successTone = tmTone('success');
 
   const tabBtnStyle = (active) =>
-    `padding:2px 8px;border-radius:6px;font-size:11px;font-weight:${
+    `display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:${
       active ? '600' : '500'
-    };border:1px solid ${
-      active ? 'rgba(56,189,248,0.36)' : 'transparent'
-    };background:${
-      active ? 'rgba(56,189,248,0.14)' : 'transparent'
-    };color:${
-      active ? '#38bdf8' : 'var(--muted-foreground)'
-    };cursor:pointer;line-height:1.35;outline:none;`;
+    };border:1px solid ${active ? accentTone.bd : 'transparent'};background:${
+      active ? accentTone.bg : 'transparent'
+    };color:${active ? accentTone.fg : 'var(--muted-foreground)'};cursor:pointer;line-height:1.35;outline:none;`;
 
-  const tabsHtml = `<div style="display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;background:rgba(148,163,184,0.08);border:1px solid var(--border);"><button type="button" data-agyplus-tm-tab="14d" style="${tabBtnStyle(
+  const tabsHtml = `<div style="display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;background:${TM_BG_SUBTLE};border:1px solid var(--border);"><button type="button" data-agyplus-tm-tab="14d" style="${tabBtnStyle(
     !is52w
-  )}">${tmT('📊 近 14 天', '📊 14 Days')}</button><button type="button" data-agyplus-tm-tab="52w" style="${tabBtnStyle(
+  )}">${TM_SVG_CHART(12)}<span>${tmT('近 14 天', '14 Days')}</span></button><button type="button" data-agyplus-tm-tab="52w" style="${tabBtnStyle(
     is52w
-  )}">${tmT('🟩 52 周热力图', '🟩 52w Heatmap')}</button></div>`;
+  )}">${TM_SVG_GRID(12)}<span>${tmT('52 周热力图', '52w Heatmap')}</span></button></div>`;
 
   let crossEndHtml = '';
   if (bData && bData.totals && bData.pricing) {
@@ -2062,7 +2309,7 @@ function build14DayUsageTrendHtml() {
     const fam = bData.pricing.byFamily || {};
     const priceTip = tmEsc(
       tmT(
-        `跨端持久化账本 (清理历史不回退) · 标准官方 API 等效折算 (含 cacheWriteTokens 写入成本)\nGemini $${(
+        `跨端持久化账本（清理历史不回退） · 按官方标准定价等效折算（含缓存写入成本）\nGemini $${(
           Number(fam.gemini?.costUsd) || 0
         ).toFixed(2)} · Claude $${(Number(fam.claude?.costUsd) || 0).toFixed(2)} · GPT $${(
           Number(fam.gpt?.costUsd) || 0
@@ -2070,10 +2317,10 @@ function build14DayUsageTrendHtml() {
           Number(fam.baseline?.costUsd) > 0
             ? ` · 未标模型历史基线 $${Number(fam.baseline.costUsd).toFixed(2)}`
             : ''
-        }\n累计折算 $${(Number(bData.pricing.totalCostUsd) || 0).toFixed(2)} (参考月费 $${
+        }\n累计折算 $${(Number(bData.pricing.totalCostUsd) || 0).toFixed(2)}（参考月费 $${
           bData.pricing.proMonthlyReferenceUsd || 19.99
-        })`,
-        `Persistent cross-end ledger (survives cache cleanup) · Official API value incl. cacheWriteTokens\nGemini $${(
+        }）`,
+        `Persistent cross-device ledger (survives cache cleanup) · Estimated official API value (including cache writes)\nGemini $${(
           Number(fam.gemini?.costUsd) || 0
         ).toFixed(2)} · Claude $${(Number(fam.claude?.costUsd) || 0).toFixed(2)} · GPT $${(
           Number(fam.gpt?.costUsd) || 0
@@ -2082,18 +2329,18 @@ function build14DayUsageTrendHtml() {
     );
     const roiBadge =
       roi >= 1
-        ? ` <span style="padding:0 5px;border-radius:4px;background:rgba(52,211,153,0.16);color:#34d399;font-weight:600;font-size:10px;">${roi.toFixed(
+        ? ` <span style="padding:0 5px;border-radius:4px;background:${successTone.bg};color:${successTone.fg};border:1px solid ${successTone.bd};font-weight:600;font-size:10px;">${roi.toFixed(
             1
           )}x</span>`
         : '';
-    crossEndHtml = `<span title="${priceTip}" style="display:inline-flex;align-items:center;gap:6px;padding:1px 7px;border-radius:6px;background:rgba(148,163,184,0.08);border:1px solid var(--border);font-size:10.5px;color:var(--muted-foreground);cursor:help;"><span>Desktop <strong style="color:var(--foreground);">${formatCompactTokens(
+    crossEndHtml = `<span title="${priceTip}" style="display:inline-flex;align-items:center;gap:6px;padding:1px 7px;border-radius:6px;background:${TM_BG_SUBTLE};border:1px solid var(--border);font-size:10.5px;color:var(--muted-foreground);cursor:help;"><span>Desktop <strong style="color:var(--foreground);">${formatCompactTokens(
       deskTok
     )}</strong> · CLI <strong style="color:var(--foreground);">${formatCompactTokens(
       cliTok
     )}</strong></span><span style="opacity:0.4;">|</span><span>${tmT(
       '本月折算',
       'Mo. Value'
-    )} <strong style="color:#34d399;">$${mUsd.toFixed(2)}</strong>${roiBadge}</span></span>`;
+    )} <strong style="color:${successTone.fg};">$${mUsd.toFixed(2)}</strong>${roiBadge}</span></span>`;
   }
 
   if (is52w) {
@@ -2129,13 +2376,21 @@ function build14DayUsageTrendHtml() {
       });
     }
 
-    const levelPalette = [
-      'rgba(148,163,184,0.14)',
-      'rgba(56,189,248,0.26)',
-      'rgba(56,189,248,0.48)',
-      'rgba(56,189,248,0.74)',
-      '#38bdf8'
-    ];
+    const levelPalette = colorful
+      ? [
+          'color-mix(in srgb, var(--foreground) 8%, transparent)',
+          'color-mix(in srgb, var(--agyplus-accent, #0284c7) 26%, transparent)',
+          'color-mix(in srgb, var(--agyplus-accent, #0284c7) 48%, transparent)',
+          'color-mix(in srgb, var(--agyplus-accent, #0284c7) 74%, transparent)',
+          TM_COLOR_ACCENT
+        ]
+      : [
+          'color-mix(in srgb, var(--foreground) 8%, transparent)',
+          'color-mix(in srgb, var(--foreground) 24%, transparent)',
+          'color-mix(in srgb, var(--foreground) 44%, transparent)',
+          'color-mix(in srgb, var(--foreground) 66%, transparent)',
+          'color-mix(in srgb, var(--foreground) 88%, transparent)'
+        ];
     const gridCellsHtml = cells
       .map((c, idx) => {
         const bg = levelPalette[Math.min(4, Math.max(0, Number(c.level) || 0))];
@@ -2153,7 +2408,7 @@ function build14DayUsageTrendHtml() {
             `${c.date} · Total ${formatCompactTokens(c.total)}${splitPart}${costPart}`
           )
         );
-        const ring = isToday ? 'box-shadow:0 0 0 1px #f8fafc;' : '';
+        const ring = isToday ? 'box-shadow:0 0 0 1px var(--foreground);' : '';
         return `<div title="${tip}" style="width:100%;height:8px;border-radius:2px;background:${bg};${ring}"></div>`;
       })
       .join('');
@@ -2165,7 +2420,7 @@ function build14DayUsageTrendHtml() {
       '累计',
       'All-Time'
     )} <strong style="color:var(--foreground);">${formatCompactTokens(allTok)}</strong>${
-      allUsd > 0 ? ` · <strong style="color:#34d399;">$${allUsd.toFixed(2)}</strong>` : ''
+      allUsd > 0 ? ` · <strong style="color:${successTone.fg};">$${allUsd.toFixed(2)}</strong>` : ''
     }${convoCnt > 0 ? ` · ${convoCnt} ${tmT('会话', 'convos')}` : ''}</span></div>`;
 
     const legendHtml = `<div style="display:flex;align-items:center;justify-content:space-between;font-size:10px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;"><span>${tmEsc(
@@ -2180,7 +2435,7 @@ function build14DayUsageTrendHtml() {
       )
       .join('')}<span>${tmT('多', 'More')}</span></span></div>`;
 
-    return `<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(148,163,184,0.04);display:flex;flex-direction:column;gap:8px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">${tabsHtml}${summaryRight}</div><div data-agyplus-role="tm-heatmap-grid" style="display:grid;grid-template-columns:repeat(52,minmax(0,1fr));grid-template-rows:repeat(7,8px);grid-auto-flow:column;gap:2px;">${gridCellsHtml}</div>${legendHtml}</div>`;
+    return `<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;flex-direction:column;gap:8px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">${tabsHtml}${summaryRight}</div><div data-agyplus-role="tm-heatmap-grid" style="display:grid;grid-template-columns:repeat(52,minmax(0,1fr));grid-template-rows:repeat(7,8px);grid-auto-flow:column;gap:2px;">${gridCellsHtml}</div>${legendHtml}</div>`;
   }
 
   let sumIn = 0;
@@ -2236,6 +2491,13 @@ function build14DayUsageTrendHtml() {
     });
   }
 
+  const barInColor = colorful
+    ? TM_COLOR_ACCENT
+    : 'color-mix(in srgb, var(--foreground) 44%, transparent)';
+  const barOutColor = colorful
+    ? TM_COLOR_PURPLE
+    : 'color-mix(in srgb, var(--foreground) 84%, transparent)';
+
   const sumAll = sumIn + sumOut;
   const barsHtml = rows
     .map((r, idx) => {
@@ -2261,29 +2523,29 @@ function build14DayUsageTrendHtml() {
       );
       const barInner =
         r.total > 0
-          ? `<div style="width:100%;height:${outH}px;background:#a78bfa;border-radius:3px 3px 0 0;"></div><div style="width:100%;height:${inH}px;background:#38bdf8;border-radius:${
+          ? `<div style="width:100%;height:${outH}px;background:${barOutColor};border-radius:3px 3px 0 0;"></div><div style="width:100%;height:${inH}px;background:${barInColor};border-radius:${
               outH > 0 ? '0 0 3px 3px' : '3px'
             };"></div>`
-          : `<div style="width:100%;height:2px;background:rgba(148,163,184,0.22);border-radius:2px;"></div>`;
+          : `<div style="width:100%;height:2px;background:color-mix(in srgb, var(--foreground) 16%, transparent);border-radius:2px;"></div>`;
       return `<div title="${tip}" style="display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0;"><div style="width:100%;height:52px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;padding:0 2px;">${barInner}</div><span style="font-size:9.5px;line-height:1;color:${
-        isToday ? '#38bdf8' : 'var(--muted-foreground)'
+        isToday ? accentTone.fg : 'var(--muted-foreground)'
       };font-weight:${isToday ? '600' : '400'};font-variant-numeric:tabular-nums;white-space:nowrap;">${
         showTick ? tmEsc(r.shortLabel) : '·'
       }</span></div>`;
     })
     .join('');
 
-  return `<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(148,163,184,0.04);display:flex;flex-direction:column;gap:8px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">${tabsHtml}<div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;">${crossEndHtml}<span>${tmT(
+  return `<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;flex-direction:column;gap:8px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">${tabsHtml}<div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;">${crossEndHtml}<span>${tmT(
     '14天合计',
     '14d Total'
   )} <strong style="color:var(--foreground);">${formatCompactTokens(
     sumAll
-  )}</strong></span><span style="display:inline-flex;align-items:center;gap:4px;"><span style="width:7px;height:7px;border-radius:2px;background:#38bdf8;"></span>${tmT(
+  )}</strong></span><span style="display:inline-flex;align-items:center;gap:4px;"><span style="width:7px;height:7px;border-radius:2px;background:${barInColor};"></span>${tmT(
     '输入',
     'In'
   )} ${formatCompactTokens(
     sumIn
-  )}</span><span style="display:inline-flex;align-items:center;gap:4px;"><span style="width:7px;height:7px;border-radius:2px;background:#a78bfa;"></span>${tmT(
+  )}</span><span style="display:inline-flex;align-items:center;gap:4px;"><span style="width:7px;height:7px;border-radius:2px;background:${barOutColor};"></span>${tmT(
     '输出',
     'Out'
   )} ${formatCompactTokens(sumOut)}</span></div></div><div style="display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:4px;align-items:end;">${barsHtml}</div></div>`;
@@ -2298,40 +2560,54 @@ ctx.syncTelemetryMonitorModal = function syncTelemetryMonitorModal(force = false
   const countEl = modal.querySelector('[data-agyplus-role="tm-turns-count"]');
   if (!overviewEl || !turnsEl) return;
 
+  const colorKey = ctx.state?.colorMode || 'off';
   const data = ctx.extractConversationTelemetry() || cachedTelemetry;
   const attSig = data?.attachmentSummary
     ? `${data.attachmentSummary.count}:${data.attachmentSummary.estimatedTokens}`
     : '0';
   const sig = data
-    ? `${data.conversationId}:${data.totalSteps}:${data.turnCount}:${data.turns?.length || 0}:${data.tokPerSec}:${data.ttftSec || 0}:${data.lastTurnDurationSec}:${data.sessionActiveDurationSec}:${data.contextTokens}:${data.responseModel || ''}:${attSig}:${ctx.state.language}`
-    : `empty:${ctx.state.language}`;
-  const trendSig = `${sig}:${activeUsageChartTab}:${bridgeLedgerCache.fetchedAt}`;
+    ? `${data.conversationId}:${data.totalSteps}:${data.turnCount}:${data.turns?.length || 0}:${data.tokPerSec}:${data.ttftSec || 0}:${data.lastTurnDurationSec}:${data.sessionActiveDurationSec}:${data.contextTokens}:${data.responseModel || ''}:${attSig}:${ctx.state.language}:${colorKey}`
+    : `empty:${ctx.state.language}:${colorKey}`;
+  const trendSig = `${data?.conversationId || 'empty'}:${data?.sessionTotalTokens || 0}:${activeUsageChartTab}:${bridgeLedgerCache.fetchedAt}:${ctx.state.language}:${colorKey}`;
 
-  if (force || overviewEl.getAttribute('data-agyplus-sig') !== sig) {
+  if (overviewEl.getAttribute('data-agyplus-sig') !== sig || (force && !overviewEl.firstElementChild)) {
     overviewEl.setAttribute('data-agyplus-sig', sig);
     overviewEl.innerHTML = buildTelemetryOverviewHtml(data);
   }
-  if (trendEl && (force || trendEl.getAttribute('data-agyplus-sig') !== trendSig)) {
+  if (
+    trendEl &&
+    (trendEl.getAttribute('data-agyplus-sig') !== trendSig || (force && !trendEl.firstElementChild))
+  ) {
     trendEl.setAttribute('data-agyplus-sig', trendSig);
     trendEl.innerHTML = build14DayUsageTrendHtml();
   }
 
   const turnsSig = data
-    ? `${data.conversationId}:${data.turns?.length || 0}:${data.lastTurn?.outputTokens || 0}:${data.lastTurn?.turnDurationSec || 0}:${ctx.state.language}`
-    : 'empty';
-  if (force || turnsEl.getAttribute('data-agyplus-sig') !== turnsSig) {
+    ? `${data.conversationId}:${data.turns?.length || 0}:${data.lastTurn?.outputTokens || 0}:${data.lastTurn?.turnDurationSec || 0}:${Boolean(data.lastTurn?.isRunning)}:${data.lastTurn?.tokPerSec || 0}:${ctx.state.language}:${colorKey}`
+    : `empty:${ctx.state.language}:${colorKey}`;
+  if (turnsEl.getAttribute('data-agyplus-sig') !== turnsSig || (force && !turnsEl.firstElementChild)) {
     const prevScroll = turnsEl.scrollTop;
+    const prevHighlighted = turnsEl.querySelector('[data-agyplus-highlighted="true"]');
+    const prevHighlightedIdx = prevHighlighted
+      ? Number(prevHighlighted.getAttribute('data-agyplus-turn-index')) || 0
+      : 0;
     turnsEl.setAttribute('data-agyplus-sig', turnsSig);
     populateTelemetryTurnsList(turnsEl, data);
+    if (prevHighlightedIdx > 0) {
+      highlightTurnRowInModal(modal, { highlightTurnIndex: prevHighlightedIdx, silentScroll: true });
+    }
     if (prevScroll > 0) turnsEl.scrollTop = prevScroll;
   }
 
   if (countEl) {
     const len = data?.turns?.length || 0;
-    countEl.textContent = tmT(
+    const nextCountText = tmT(
       `共 ${len} 轮来回 · 点击任意轮次可跳转至对应对话位置`,
       `${len} round-trip turns · Click any turn to jump to step`
     );
+    if (countEl.textContent !== nextCountText) {
+      countEl.textContent = nextCountText;
+    }
   }
 };
 
@@ -2353,6 +2629,8 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
     return;
   }
 
+  const accentTone = tmTone('accent');
+
   const overlay = document.createElement('div');
   overlay.setAttribute('data-agyplus-ext', TELEMETRY_MODAL_ATTR);
   overlay.setAttribute('translate', 'no');
@@ -2365,25 +2643,36 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
   dialog.setAttribute('data-browser-occluder', 'true');
   dialog.className =
     'bg-background text-foreground rounded-2xl border border-border shadow-2xl select-none flex flex-col overflow-hidden';
-  dialog.style.cssText =
-    'width:min(696px,calc(100vw - 24px));height:min(680px,calc(100vh - 28px));box-shadow:0 24px 64px -12px rgba(0,0,0,0.65),0 0 0 1px rgba(148,163,184,0.14);position:relative;';
+  dialog.style.cssText = `width:min(696px,calc(100vw - 24px));height:min(680px,calc(100vh - 28px));box-shadow:${TM_SHADOW_MODAL};position:relative;`;
+
+  const clampModalOffset = (dxRaw, dyRaw) => {
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const dw = dialog.offsetWidth || Math.min(696, vw - 24);
+    const dh = dialog.offsetHeight || Math.min(680, vh - 28);
+    const maxDx = Math.max(0, Math.floor((vw - dw) / 2) - 8);
+    const maxDy = Math.max(0, Math.floor((vh - dh) / 2) - 8);
+    return {
+      dx: Math.max(-maxDx, Math.min(maxDx, Math.round(Number(dxRaw) || 0))),
+      dy: Math.max(-maxDy, Math.min(maxDy, Math.round(Number(dyRaw) || 0)))
+    };
+  };
 
   const applyPos = () => {
-    const pos = window.__AGYPLUS_TM_MODAL_POS__ || { dx: 0, dy: 0 };
-    dialog.style.transform = `translate3d(${Math.round(pos.dx || 0)}px, ${Math.round(
-      pos.dy || 0
-    )}px, 0)`;
+    const rawPos = window.__AGYPLUS_TM_MODAL_POS__ || { dx: 0, dy: 0 };
+    const clamped = clampModalOffset(rawPos.dx, rawPos.dy);
+    window.__AGYPLUS_TM_MODAL_POS__ = clamped;
+    dialog.style.transform = `translate3d(${clamped.dx}px, ${clamped.dy}px, 0)`;
   };
-  applyPos();
 
   const header = document.createElement('div');
   header.setAttribute('data-agyplus-role', 'tm-drag-header');
   header.style.cssText =
-    'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border);cursor:grab;flex-shrink:0;';
+    'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border);flex-shrink:0;';
 
   const titleWrap = document.createElement('div');
   titleWrap.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;';
-  titleWrap.innerHTML = `<span style="display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;background:rgba(56,189,248,0.14);color:#38bdf8;flex-shrink:0;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span><span style="font-size:15px;font-weight:600;color:var(--foreground);line-height:1.25;">${tmT(
+  titleWrap.innerHTML = `<span style="display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;background:${accentTone.bg};color:${accentTone.fg};border:1px solid ${accentTone.bd};flex-shrink:0;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span><span style="font-size:15px;font-weight:600;color:var(--foreground);line-height:1.25;">${tmT(
     '会话实时状态监测',
     'Live Session Telemetry Monitor'
   )}</span>`;
@@ -2391,43 +2680,41 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
   const actionsWrap = document.createElement('div');
   actionsWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-shrink:0;';
 
-  const makeHeaderBtn = (label, titleText, onClick) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.title = titleText || '';
-    b.className =
-      'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-secondary/70 text-foreground hover:bg-secondary transition-colors cursor-pointer border border-border outline-none';
-    b.style.fontSize = '11.5px';
-    b.textContent = label;
-    b.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      onClick(b);
-    });
-    return b;
-  };
-
-  actionsWrap.appendChild(
-    makeHeaderBtn(
-      tmT('↻ 刷新', '↻ Refresh'),
-      tmT('重新拉取全量对话轨迹并刷新遥测数据', 'Refresh full trajectory telemetry'),
-      async (btn) => {
-        const orig = btn.textContent;
-        btn.textContent = tmT('刷新中…', 'Refreshing…');
-        await ctx.fetchFullConversationTurns(true);
-        await syncBridgeUsageLedger(ctx.extractConversationTelemetry() || cachedTelemetry, true);
-        ctx.syncTelemetryMonitorModal(true);
-        btn.textContent = orig;
-      }
-    )
-  );
+  const refreshBtn = document.createElement('button');
+  refreshBtn.type = 'button';
+  refreshBtn.setAttribute('data-agyplus-role', 'tm-refresh-btn');
+  refreshBtn.title = tmT('重新拉取全量对话轨迹并刷新遥测数据', 'Refresh full trajectory telemetry');
+  refreshBtn.className =
+    'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-secondary/70 text-foreground hover:bg-secondary transition-colors cursor-pointer border border-border outline-none';
+  refreshBtn.style.fontSize = '11.5px';
+  const refreshLabelIdle = tmT('刷新', 'Refresh');
+  refreshBtn.innerHTML = `${TM_SVG_REFRESH(12)}<span>${refreshLabelIdle}</span>`;
+  let refreshBusy = false;
+  refreshBtn.addEventListener('click', async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (refreshBusy) return;
+    refreshBusy = true;
+    const labelSpan = refreshBtn.querySelector('span');
+    if (labelSpan) labelSpan.textContent = tmT('刷新中…', 'Refreshing…');
+    try {
+      await ctx.fetchFullConversationTurns(true);
+      await syncBridgeUsageLedger(ctx.extractConversationTelemetry() || cachedTelemetry, true);
+      ctx.syncTelemetryMonitorModal(true);
+    } finally {
+      refreshBusy = false;
+      if (labelSpan) labelSpan.textContent = refreshLabelIdle;
+    }
+  });
+  actionsWrap.appendChild(refreshBtn);
 
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.title = tmT('关闭 (Esc)', 'Close (Esc)');
+  closeBtn.setAttribute('aria-label', tmT('关闭', 'Close'));
   closeBtn.className =
     'inline-flex items-center justify-center w-7 h-7 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none';
-  closeBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+  closeBtn.innerHTML = TM_SVG_CLOSE(16);
   closeBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -2438,7 +2725,7 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
   header.appendChild(titleWrap);
   header.appendChild(actionsWrap);
 
-  // Dragging via header bar
+  // Dragging via header bar with viewport boundary clamping (no grab/grabbing cursors)
   let dragState = null;
   header.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || e.target.closest('button')) return;
@@ -2451,22 +2738,20 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
       origDx: Number(pos.dx) || 0,
       origDy: Number(pos.dy) || 0
     };
-    header.style.cursor = 'grabbing';
     try {
       header.setPointerCapture(e.pointerId);
     } catch {}
   });
   header.addEventListener('pointermove', (e) => {
     if (!dragState || e.pointerId !== dragState.pointerId) return;
-    window.__AGYPLUS_TM_MODAL_POS__ = {
-      dx: dragState.origDx + (e.clientX - dragState.startX),
-      dy: dragState.origDy + (e.clientY - dragState.startY)
-    };
+    window.__AGYPLUS_TM_MODAL_POS__ = clampModalOffset(
+      dragState.origDx + (e.clientX - dragState.startX),
+      dragState.origDy + (e.clientY - dragState.startY)
+    );
     applyPos();
   });
   const endHeaderDrag = (e) => {
     if (!dragState || (e && e.pointerId !== undefined && e.pointerId !== dragState.pointerId)) return;
-    header.style.cursor = 'grab';
     try {
       header.releasePointerCapture(dragState.pointerId);
     } catch {}
@@ -2505,7 +2790,7 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
     const nextTab = tabBtn.getAttribute('data-agyplus-tm-tab') === '52w' ? '52w' : '14d';
     if (activeUsageChartTab !== nextTab) {
       activeUsageChartTab = nextTab;
-      ctx.syncTelemetryMonitorModal(true);
+      ctx.syncTelemetryMonitorModal(false);
     }
   });
 
@@ -2522,7 +2807,7 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
   const turnsList = document.createElement('div');
   turnsList.setAttribute('data-agyplus-role', 'tm-turns-list');
   turnsList.className = 'rounded-xl border border-border overflow-y-auto divide-y divide-border';
-  turnsList.style.cssText = 'flex:1;min-height:120px;background:rgba(148,163,184,0.03);';
+  turnsList.style.cssText = `flex:1;min-height:120px;background:${TM_BG_CARD};`;
 
   turnsSec.appendChild(turnsHeader);
   turnsSec.appendChild(turnsList);
@@ -2548,7 +2833,13 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
   };
   window.addEventListener('keydown', window.__AGYPLUS_TM_ESC_HANDLER__, true);
 
+  window.__AGYPLUS_TM_RESIZE_HANDLER__ = () => {
+    applyPos();
+  };
+  window.addEventListener('resize', window.__AGYPLUS_TM_RESIZE_HANDLER__);
+
   document.body.appendChild(overlay);
+  applyPos();
   ctx.syncTelemetryMonitorModal(true);
   if (hasHighlightOpt) {
     highlightTurnRowInModal(overlay, opts);
@@ -2557,7 +2848,7 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
   syncBridgeUsageLedger(ctx.extractConversationTelemetry() || cachedTelemetry, true).catch(() => {});
 
   ctx.fetchFullConversationTurns(false).then(() => {
-    ctx.syncTelemetryMonitorModal(true);
+    ctx.syncTelemetryMonitorModal(false);
     if (hasHighlightOpt) {
       highlightTurnRowInModal(overlay, opts);
     }
@@ -2573,6 +2864,10 @@ ctx.toggleTelemetryMonitorModal = function toggleTelemetryMonitorModal(opts = {}
 };
 
 ctx.closeTelemetryPopover = function closeTelemetryPopover() {
+  if (window.__AGYPLUS_TPOP_ESC_HANDLER__) {
+    window.removeEventListener('keydown', window.__AGYPLUS_TPOP_ESC_HANDLER__, true);
+    delete window.__AGYPLUS_TPOP_ESC_HANDLER__;
+  }
   document
     .querySelectorAll(`[data-agyplus-ext="${TELEMETRY_POPOVER_ATTR}"]`)
     .forEach((el) => el.remove());
@@ -2583,52 +2878,67 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
   const data = ctx.extractConversationTelemetry() || cachedTelemetry;
   if (!data) return;
 
+  const accentTone = tmTone('accent');
+
   const overlay = document.createElement('div');
   overlay.setAttribute('data-agyplus-ext', TELEMETRY_POPOVER_ATTR);
   overlay.setAttribute('translate', 'no');
   overlay.style.cssText = 'position:fixed;inset:0;z-index:5125;-webkit-app-region:no-drag;';
 
   const card = document.createElement('div');
+  card.setAttribute('role', 'dialog');
   card.setAttribute('data-browser-occluder', 'true');
   card.className = 'bg-background text-foreground rounded-xl border border-border shadow-2xl select-none';
-  card.style.cssText =
-    'position:fixed;width:328px;padding:12px 14px;display:flex;flex-direction:column;gap:9px;font-size:12px;z-index:5126;box-shadow:0 20px 48px -10px rgba(0,0,0,0.58),0 0 0 1px rgba(148,163,184,0.12);';
+  card.style.cssText = `position:fixed;width:332px;max-width:calc(100vw - 24px);padding:12px 14px;display:flex;flex-direction:column;gap:9px;font-size:12px;z-index:5126;box-shadow:${TM_SHADOW_POP};`;
 
   const hasModelBar = Boolean(data.modelName || data.responseModel);
-  const rect = anchorEl
-    ? anchorEl.getBoundingClientRect()
-    : { left: 120, top: window.innerHeight - 80, bottom: window.innerHeight - 50 };
-  const cardW = 328;
-  const cardH = hasModelBar ? 290 : 260;
-  let left = Math.round(rect.left);
-  if (left + cardW > window.innerWidth - 12) left = window.innerWidth - cardW - 12;
-  if (left < 12) left = 12;
-  let top = Math.round(rect.top - cardH - 8);
-  if (top < 12) top = Math.min(window.innerHeight - cardH - 12, Math.round(rect.bottom + 8));
-  card.style.left = `${left}px`;
-  card.style.top = `${top}px`;
-
   const windowCap = data.maxContextTokens || DEFAULT_CONTEXT_WINDOW_CAP;
   const color = getContextPressureColor(data.contextTokens, windowCap);
   const barPct = Math.min(100, Math.max(2, Math.round((data.contextTokens / windowCap) * 100)));
 
   const header = document.createElement('div');
   header.style.cssText =
-    'display:flex;align-items:center;justify-content:space-between;padding-bottom:6px;border-bottom:1px solid var(--border);';
-  header.innerHTML = `<span style="font-weight:600;font-size:12.5px;">${tmT(
-    '上下文与 Token 遥测',
-    'Context & Token Telemetry'
-  )}</span><span style="font-variant-numeric:tabular-nums;font-size:10.5px;padding:1px 6px;border-radius:9999px;background:rgba(56,189,248,0.14);color:#38bdf8;font-weight:600;">${tmT(
-    '缓存命中',
-    'Cache'
-  )} ${data.cacheHitPct}%</span>`;
+    'display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--border);';
+
+  const headerTitle = document.createElement('span');
+  headerTitle.style.cssText = 'font-weight:600;font-size:12.5px;color:var(--foreground);';
+  headerTitle.textContent = tmT('上下文与 Token 遥测', 'Context & Token Telemetry');
+
+  const headerRight = document.createElement('div');
+  headerRight.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-shrink:0;';
+
+  const cacheChip = document.createElement('span');
+  cacheChip.style.cssText = `font-variant-numeric:tabular-nums;font-size:10.5px;padding:1px 6px;border-radius:9999px;background:${accentTone.bg};color:${accentTone.fg};border:1px solid ${accentTone.bd};font-weight:600;`;
+  cacheChip.textContent = `${tmT('缓存命中', 'Cache')} ${data.cacheHitPct}%`;
+
+  const detailBtn = document.createElement('button');
+  detailBtn.type = 'button';
+  detailBtn.setAttribute('data-agyplus-role', 'telemetry-open-monitor-btn');
+  detailBtn.setAttribute('aria-label', tmT('打开实时监测详情面板', 'Open Live Telemetry Monitor'));
+  detailBtn.title = tmT('详情面板', 'Open Detail Monitor');
+  detailBtn.className =
+    'inline-flex items-center justify-center w-6 h-6 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border border-border outline-none';
+  detailBtn.style.cssText = `background:${TM_BG_SUBTLE};`;
+  detailBtn.innerHTML = TM_SVG_EXPAND(12);
+  detailBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    ctx.closeTelemetryPopover();
+    if (typeof ctx.openTelemetryMonitorModal === 'function') {
+      ctx.openTelemetryMonitorModal();
+    }
+  });
+
+  headerRight.appendChild(cacheChip);
+  headerRight.appendChild(detailBtn);
+  header.appendChild(headerTitle);
+  header.appendChild(headerRight);
   card.appendChild(header);
 
   if (hasModelBar) {
     const modelRow = document.createElement('div');
     modelRow.setAttribute('data-agyplus-role', 'popover-model-row');
-    modelRow.style.cssText =
-      'display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 8px;border-radius:7px;background:rgba(148,163,184,0.06);font-size:11px;';
+    modelRow.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 8px;border-radius:7px;background:${TM_BG_SUBTLE};border:1px solid var(--border);font-size:11px;`;
     const uiLabel = tmEsc(data.modelName || data.responseModel || '');
     const distinctServed =
       Boolean(data.responseModel) &&
@@ -2636,8 +2946,8 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
     const respChip =
       distinctServed || !data.modelName
         ? `<code data-agyplus-role="popover-response-model" title="${tmEsc(
-            tmT(`底层响应模型 ID: ${data.responseModel}`, `Served responseModel ID: ${data.responseModel}`)
-          )}" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(56,189,248,0.12);color:#7dd3fc;border:1px solid rgba(56,189,248,0.24);max-width:165px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${tmEsc(
+            tmT(`实际响应模型：${data.responseModel}`, `Served model: ${data.responseModel}`)
+          )}" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10px;padding:1px 5px;border-radius:4px;background:${accentTone.bg};color:${accentTone.fg};border:1px solid ${accentTone.bd};max-width:165px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${tmEsc(
             data.responseModel
           )}</code>`
         : '';
@@ -2649,23 +2959,23 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
   const ctxBox = document.createElement('div');
   ctxBox.style.cssText = 'display:flex;flex-direction:column;gap:5px;';
   const ctxTop = document.createElement('div');
-  ctxTop.style.cssText = 'display:flex;align-items:baseline;justify-content:space-between;';
+  ctxTop.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;';
   const rawPct = Math.min(100, Math.round((data.contextTokens / windowCap) * 1000) / 10);
   const capLabel = formatCompactTokens(windowCap);
-  ctxTop.innerHTML = `<div style="display:flex;align-items:center;gap:6px;">${buildContextRingSvg(
+  ctxTop.innerHTML = `<div style="display:flex;align-items:center;gap:6px;min-width:0;">${buildContextRingSvg(
     data.contextTokens,
     color,
     18,
     2.4,
     windowCap
-  )}<span style="font-variant-numeric:tabular-nums;font-size:15px;font-weight:700;color:${color};">${data.contextTokens.toLocaleString()}</span><span style="font-size:11px;color:var(--muted-foreground);">/ ${capLabel} (${rawPct}%)</span></div>`;
+  )}<span style="font-variant-numeric:tabular-nums;font-size:15px;font-weight:700;color:${color};">${data.contextTokens.toLocaleString()}</span><span style="font-size:11px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;">/ ${capLabel} (${rawPct}%)</span></div>`;
 
   const compactBtn = document.createElement('button');
   compactBtn.type = 'button';
   compactBtn.className =
-    'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-secondary/80 text-foreground hover:bg-secondary transition-colors cursor-pointer border border-border outline-none';
+    'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-secondary/80 text-foreground hover:bg-secondary transition-colors cursor-pointer border border-border outline-none shrink-0';
   compactBtn.style.fontSize = '11px';
-  compactBtn.textContent = tmT('🧹 填入 /compact', '🧹 Insert /compact');
+  compactBtn.innerHTML = `${TM_SVG_COMPRESS(11)}<span>${tmT('填入 /compact', 'Insert /compact')}</span>`;
   compactBtn.title = tmT('插入 /compact 压缩上下文', 'Insert /compact');
   compactBtn.addEventListener('click', (e) => {
     e.preventDefault();
@@ -2680,7 +2990,7 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
 
   const barTrack = document.createElement('div');
   barTrack.style.cssText =
-    'width:100%;height:6px;border-radius:9999px;background:rgba(148,163,184,0.18);overflow:hidden;';
+    'width:100%;height:6px;border-radius:9999px;background:color-mix(in srgb, var(--foreground) 12%, transparent);overflow:hidden;';
   barTrack.innerHTML = `<div style="width:${barPct}%;height:100%;border-radius:9999px;background:${color};transition:width 240ms ease;"></div>`;
   ctxBox.appendChild(barTrack);
   card.appendChild(ctxBox);
@@ -2691,7 +3001,7 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
     'display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:6px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);';
 
   const makeCell = (label, value) =>
-    `<div style="padding:5px 7px;border-radius:8px;background:rgba(148,163,184,0.06);display:flex;flex-direction:column;gap:2px;"><span style="font-size:10.5px;color:var(--muted-foreground);">${label}</span><span style="font-variant-numeric:tabular-nums;font-size:12px;font-weight:600;color:var(--foreground);">${value}</span></div>`;
+    `<div style="padding:5px 7px;border-radius:8px;background:${TM_BG_SUBTLE};display:flex;flex-direction:column;gap:2px;"><span style="font-size:10.5px;color:var(--muted-foreground);">${label}</span><span style="font-variant-numeric:tabular-nums;font-size:12px;font-weight:600;color:var(--foreground);">${value}</span></div>`;
 
   const popTurn = data.lastTurn;
   const popInTok = popTurn
@@ -2732,7 +3042,7 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
   // Session Cumulative Footer
   const footer = document.createElement('div');
   footer.style.cssText =
-    'display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--muted-foreground);';
+    'display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;';
   footer.innerHTML = `<span>${tmT('轮次', 'Turns')}: <strong style="color:var(--foreground);">${
     data.turnCount
   }</strong> · ${tmT('总步数', 'Steps')}: <strong style="color:var(--foreground);">${
@@ -2746,7 +3056,23 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) ctx.closeTelemetryPopover();
   });
+
+  window.__AGYPLUS_TPOP_ESC_HANDLER__ = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      ctx.closeTelemetryPopover();
+    }
+  };
+  window.addEventListener('keydown', window.__AGYPLUS_TPOP_ESC_HANDLER__, true);
+
   document.body.appendChild(overlay);
+  positionPopoverNearAnchor(card, anchorEl, {
+    align: 'left',
+    margin: 12,
+    fallbackW: 332,
+    fallbackH: hasModelBar ? 296 : 264
+  });
 };
 
 ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
@@ -2805,7 +3131,7 @@ ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
     const color = getContextPressureColor(data.contextTokens, windowCap);
     const ctxStr = data.contextTokens > 0 ? formatCompactTokens(data.contextTokens) : '0';
     const turnLabel = tmT(`${data.turnCount}轮`, `${data.turnCount}T`);
-    const nextSig = `${ctxStr}:${windowCap}:${turnLabel}:${color}:${ctx.state.language}`;
+    const nextSig = `${ctxStr}:${windowCap}:${turnLabel}:${color}:${ctx.state.language}:${ctx.state.colorMode || 'off'}`;
 
     if (pill.getAttribute('data-agyplus-sig') !== nextSig) {
       pill.setAttribute('data-agyplus-sig', nextSig);
@@ -2815,7 +3141,7 @@ ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
         13,
         2.1,
         windowCap
-      )}<span data-agyplus-part="ctx-val" style="color:${color};margin-left:2px;">${ctxStr}</span><span data-agyplus-part="turn-sep" class="opacity-45">·</span><span data-agyplus-part="turn-val" class="opacity-80">${turnLabel}</span>`;
+      )}<span data-agyplus-part="ctx-val" style="color:${color};margin-left:2px;font-variant-numeric:tabular-nums;">${ctxStr}</span><span data-agyplus-part="turn-sep" class="opacity-45">·</span><span data-agyplus-part="turn-val" class="opacity-80" style="font-variant-numeric:tabular-nums;">${turnLabel}</span>`;
     }
 
     const rawPct = Math.min(100, Math.round((data.contextTokens / windowCap) * 1000) / 10);
@@ -2849,18 +3175,21 @@ function buildTurnTelemetryInnerHtml({
 }) {
   const dividerHtml =
     '<span style="width:1px;height:10px;background:currentColor;opacity:0.18;flex-shrink:0;"></span>';
+  const runningDotStyle = isColorModeActive()
+    ? `width:6px;height:6px;border-radius:9999px;background:${TM_COLOR_SUCCESS};box-shadow:0 0 5px color-mix(in srgb, ${TM_COLOR_SUCCESS} 65%, transparent);flex-shrink:0;`
+    : 'width:6px;height:6px;border-radius:9999px;background:var(--foreground);opacity:0.72;flex-shrink:0;';
   const statusDotOrClock = isRunning
-    ? '<span style="width:6px;height:6px;border-radius:9999px;background:#34d399;box-shadow:0 0 6px rgba(52,211,153,0.85);flex-shrink:0;"></span>'
+    ? `<span style="${runningDotStyle}"></span>`
     : TURN_CLOCK_ICON_SVG;
   const durLabel = formatDurationHuman(Math.max(isRunning ? 0.1 : 0, durSec), false);
   const stepHint =
     isRunning && stepCount > 0
-      ? `<span style="opacity:0.64;font-size:11px;">· ${tmT(`${stepCount}步`, `${stepCount}st`)}</span>`
+      ? `<span style="opacity:0.64;font-size:11px;font-variant-numeric:tabular-nums;">· ${tmT(`${stepCount}步`, `${stepCount}st`)}</span>`
       : '';
-  const durPart = `<span style="display:inline-flex;align-items:center;gap:4px;">${statusDotOrClock}<span style="opacity:0.72;">${tmT(
+  const durPart = `<span style="display:inline-flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums;">${statusDotOrClock}<span style="opacity:0.72;">${tmT(
     isRunning ? '运行中' : '耗时',
     isRunning ? 'Running' : 'Time'
-  )}</span><span style="font-weight:500;color:var(--foreground);opacity:0.9;">${durLabel}</span>${stepHint}</span>`;
+  )}</span><span style="font-weight:500;color:var(--foreground);opacity:0.9;font-variant-numeric:tabular-nums;">${durLabel}</span>${stepHint}</span>`;
 
   const pfx = isEst ? '~' : '';
   let tokPart = '';
@@ -2868,10 +3197,10 @@ function buildTurnTelemetryInnerHtml({
     const totalLabel = `${pfx}${formatCompactTokens(totalTok)}`;
     const inLabel = `${pfx}${formatCompactTokens(inTok)}`;
     const outLabel = `${pfx}${formatCompactTokens(outTok)}`;
-    tokPart = `${dividerHtml}<span style="display:inline-flex;align-items:center;gap:4px;">${TURN_TOKEN_ICON_SVG}<span style="opacity:0.72;">${tmT(
+    tokPart = `${dividerHtml}<span style="display:inline-flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums;">${TURN_TOKEN_ICON_SVG}<span style="opacity:0.72;">${tmT(
       '总消耗',
       'Total'
-    )}</span><span style="font-weight:500;color:var(--foreground);opacity:0.9;">${totalLabel}</span><span style="opacity:0.66;font-size:11px;">(${tmT(
+    )}</span><span style="font-weight:500;color:var(--foreground);opacity:0.9;font-variant-numeric:tabular-nums;">${totalLabel}</span><span style="opacity:0.66;font-size:11px;font-variant-numeric:tabular-nums;">(${tmT(
       '输入',
       'In'
     )} ${inLabel} · ${tmT('输出', 'Out')} ${outLabel})</span></span>`;
@@ -2884,9 +3213,9 @@ function buildTurnTelemetryInnerHtml({
 
   let spdPart = '';
   if (tokPerSec > 0) {
-    spdPart = `${dividerHtml}<span style="display:inline-flex;align-items:center;gap:3.5px;">${TURN_SPEED_ICON_SVG}<span style="font-weight:500;color:var(--foreground);opacity:0.9;">${tokPerSec}</span><span style="opacity:0.68;font-size:11px;">tok/s</span></span>`;
+    spdPart = `${dividerHtml}<span style="display:inline-flex;align-items:center;gap:3.5px;font-variant-numeric:tabular-nums;">${TURN_SPEED_ICON_SVG}<span style="font-weight:500;color:var(--foreground);opacity:0.9;font-variant-numeric:tabular-nums;">${tokPerSec}</span><span style="opacity:0.68;font-size:11px;">tok/s</span></span>`;
   } else if (isRunning) {
-    spdPart = `${dividerHtml}<span style="display:inline-flex;align-items:center;gap:3.5px;">${TURN_SPEED_ICON_SVG}<span style="opacity:0.65;font-size:11px;">-- tok/s</span></span>`;
+    spdPart = `${dividerHtml}<span style="display:inline-flex;align-items:center;gap:3.5px;font-variant-numeric:tabular-nums;">${TURN_SPEED_ICON_SVG}<span style="opacity:0.65;font-size:11px;">-- tok/s</span></span>`;
   }
 
   return `${durPart}${tokPart}${spdPart}`;
@@ -2934,15 +3263,13 @@ function syncLiveRunningTurnBar(telem) {
     bar.setAttribute('translate', 'no');
     bar.className = 'flex w-full flex-wrap items-center justify-between gap-x-1 gap-y-0.5 pl-2 pr-1';
     bar.style.cssText =
-      'margin-top:-38px;padding-top:4px;padding-bottom:10px;position:relative;z-index:2;pointer-events:none;';
+      'margin-top:6px;padding-top:2px;padding-bottom:8px;position:relative;z-index:2;pointer-events:none;';
 
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.setAttribute('data-agyplus-role', 'live-turn-btn');
     btn.className =
       'inline-flex flex-wrap items-center gap-2 px-2 py-0.5 rounded-md text-xs text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors cursor-pointer select-none tabular-nums';
-    btn.style.cssText =
-      'font-size:12px;line-height:18px;border:1px solid rgba(52,211,153,0.26);background:rgba(16,185,129,0.05);outline:none;pointer-events:auto;';
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -2952,13 +3279,24 @@ function syncLiveRunningTurnBar(telem) {
       });
     });
     bar.appendChild(btn);
-    qr.appendChild(bar);
-  } else if (qr.lastElementChild !== bar) {
-    qr.appendChild(bar);
+    if (turnsWrap && turnsWrap.parentElement === qr) {
+      turnsWrap.insertAdjacentElement('afterend', bar);
+    } else {
+      qr.appendChild(bar);
+    }
+  } else if (turnsWrap && turnsWrap.parentElement === qr && turnsWrap.nextElementSibling !== bar) {
+    turnsWrap.insertAdjacentElement('afterend', bar);
   }
 
   const btn = bar.querySelector('[data-agyplus-role="live-turn-btn"]');
   if (!btn) return;
+
+  const liveTone = tmTone('success');
+  const btnToneKey = isColorModeActive() ? 'color' : 'mono';
+  if (btn.getAttribute('data-agyplus-tone') !== btnToneKey) {
+    btn.setAttribute('data-agyplus-tone', btnToneKey);
+    btn.style.cssText = `font-size:12px;line-height:18px;font-variant-numeric:tabular-nums;border:1px solid ${liveTone.bd};background:${liveTone.bg};outline:none;pointer-events:auto;`;
+  }
 
   const lt = telem.lastTurn && telem.lastTurn.isRunning ? telem.lastTurn : null;
   const turnIdx = lt ? Number(lt.turnIndex || 0) : Number(telem.turnCount || 0) || 1;
@@ -2976,7 +3314,7 @@ function syncLiveRunningTurnBar(telem) {
   const liveSpd = Number(telem.liveStreamTokPerSec || 0) || (lt ? Number(lt.tokPerSec || 0) : 0);
 
   btn.setAttribute('data-agyplus-turn-index', String(turnIdx));
-  const sig = `${turnIdx}:${durSec}:${stepCount}:${totalTok}:${inTok}:${outTok}:${isEst}:${liveSpd}:${ctx.state.language}`;
+  const sig = `${turnIdx}:${durSec}:${stepCount}:${totalTok}:${inTok}:${outTok}:${isEst}:${liveSpd}:${ctx.state.language}:${ctx.state.colorMode || 'off'}`;
   if (btn.getAttribute('data-agyplus-sig') !== sig) {
     btn.setAttribute('data-agyplus-sig', sig);
     btn.innerHTML = buildTurnTelemetryInnerHtml({
@@ -3118,8 +3456,7 @@ ctx.syncTurnTelemetryBadges = function syncTurnTelemetryBadges() {
       badge.setAttribute('translate', 'no');
       badge.className =
         'inline-flex flex-wrap items-center gap-2 px-2 py-0.5 rounded-md text-xs text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors cursor-pointer select-none tabular-nums';
-      badge.style.cssText =
-        'font-size:12px;line-height:18px;border:1px solid rgba(128,128,128,0.14);background:rgba(128,128,128,0.04);outline:none;';
+      badge.style.cssText = `font-size:12px;line-height:18px;font-variant-numeric:tabular-nums;border:1px solid var(--border);background:${TM_BG_SUBTLE};outline:none;`;
       badge.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -3144,7 +3481,7 @@ ctx.syncTurnTelemetryBadges = function syncTurnTelemetryBadges() {
 
     const durLabel = formatDurationHuman(turnDurSec, false);
     const totalLabel = formatCompactTokens(totalTok);
-    const sig = `${turnIdx}:${isRunning}:${avgTokPerSec}:${totalLabel}:${durLabel}:${ctx.state.language}`;
+    const sig = `${turnIdx}:${isRunning}:${avgTokPerSec}:${totalLabel}:${durLabel}:${ctx.state.language}:${ctx.state.colorMode || 'off'}`;
     if (badge.getAttribute('data-agyplus-sig') !== sig) {
       badge.setAttribute('data-agyplus-sig', sig);
       badge.innerHTML = buildTurnTelemetryInnerHtml({
@@ -3171,7 +3508,7 @@ ctx.syncTurnTelemetryBadges = function syncTurnTelemetryBadges() {
   syncLiveRunningTurnBar(telem);
 };
 
-// === Quick Prompt Snippets Popover (⚡ Button next to ✨ Optimizer, Alt+S) ===
+// === Quick Prompt Snippets Popover (Alt+S / Alt+H) ===
 function loadCustomSnippets() {
   try {
     const raw = localStorage.getItem(CUSTOM_SNIPPETS_STORAGE_KEY);
@@ -3185,11 +3522,30 @@ function loadCustomSnippets() {
 
 function saveCustomSnippets(list) {
   try {
-    localStorage.setItem(CUSTOM_SNIPPETS_STORAGE_KEY, JSON.stringify(list.slice(0, 15)));
+    localStorage.setItem(
+      CUSTOM_SNIPPETS_STORAGE_KEY,
+      JSON.stringify(list.slice(0, MAX_CUSTOM_SNIPPETS))
+    );
   } catch {}
 }
 
+function buildAutoSnippetTitle(promptText) {
+  const flat = String(promptText || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!flat) return tmT('未命名模板', 'Untitled Snippet');
+  return flat.length > 22 ? `${flat.slice(0, 22)}…` : flat;
+}
+
+function buildSnippetPreviewTooltip(text) {
+  const flat = String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return flat.length > 600 ? `${flat.slice(0, 600)}…` : flat;
+}
+
 let activeSnippetsPopoverTab = 'snippets';
+let activeSnippetsUndoTimer = null;
 
 function parseLexicalHistoryEntry(rawJson) {
   if (!rawJson || typeof rawJson !== 'string') return null;
@@ -3357,37 +3713,79 @@ function restoreSentHistoryIntoComposer(cardEl, histItem) {
   return false;
 }
 
-function renderSentHistoryTab(container, cardEl, sentHistory, getFilter, setFilter) {
-  container.textContent = '';
+function createPopoverSearchBox(roleAttr, placeholderText, initialValue) {
+  const wrap = document.createElement('div');
+  wrap.style.cssText = `display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--border);background:${TM_BG_SUBTLE};flex-shrink:0;`;
+
+  const iconEl = document.createElement('span');
+  iconEl.style.cssText = 'display:inline-flex;align-items:center;color:var(--muted-foreground);flex-shrink:0;';
+  iconEl.innerHTML = TM_SVG_SEARCH(12);
+
+  const inp = document.createElement('input');
+  inp.type = 'text';
+  inp.setAttribute('data-agyplus-role', roleAttr);
+  inp.value = initialValue || '';
+  inp.placeholder = placeholderText;
+  inp.spellcheck = false;
+  inp.autocomplete = 'off';
+  inp.style.cssText =
+    'flex:1;min-width:0;height:100%;border:none;background:transparent;color:var(--foreground);font-size:11.5px;outline:none;padding:0;';
+
+  wrap.appendChild(iconEl);
+  wrap.appendChild(inp);
+  return { wrap, input: inp };
+}
+
+function renderSentHistoryTab(searchSlot, listContainer, cardEl, sentHistory, getFilter, setFilter) {
+  searchSlot.textContent = '';
+  listContainer.textContent = '';
 
   if (sentHistory.length === 0) {
     const empty = document.createElement('div');
     empty.style.cssText =
-      'padding:24px 8px;text-align:center;color:var(--muted-foreground, #a1a1aa);font-size:12px;';
+      'padding:24px 8px;text-align:center;color:var(--muted-foreground);font-size:12px;';
     empty.textContent = tmT('暂无已发送的历史指令记录', 'No sent prompt history yet');
-    container.appendChild(empty);
+    listContainer.appendChild(empty);
     return;
   }
 
-  const searchInp = document.createElement('input');
-  searchInp.type = 'text';
-  searchInp.setAttribute('data-agyplus-role', 'snippets-history-search');
-  searchInp.value = getFilter() || '';
-  searchInp.placeholder = tmT('搜索历史发送过的指令…', 'Search sent prompts…');
-  searchInp.spellcheck = false;
-  searchInp.autocomplete = 'off';
-  searchInp.style.cssText =
-    'width:100%;height:26px;padding:0 8px;border-radius:7px;border:1px solid var(--border, rgba(148,163,184,0.24));background:var(--secondary, rgba(148,163,184,0.12));color:var(--foreground, #f4f4f5);font-size:11.5px;outline:none;flex-shrink:0;margin-bottom:2px;';
-  container.appendChild(searchInp);
+  const cmdTone = tmTone('purple', true);
+  const ctxTone = tmTone('accent', true);
+  const accentTone = tmTone('accent');
+  const { wrap: searchWrap, input: searchInp } = createPopoverSearchBox(
+    'snippets-history-search',
+    tmT('搜索历史指令（↑↓ 选择，Enter 填入）…', 'Search sent prompts (↑↓ select, Enter insert)…'),
+    getFilter() || ''
+  );
+  searchSlot.appendChild(searchWrap);
 
   const listWrap = document.createElement('div');
   listWrap.style.cssText = 'display:flex;flex-direction:column;gap:3px;';
-  container.appendChild(listWrap);
+  listContainer.appendChild(listWrap);
+
+  let visibleItems = [];
+  let rowEls = [];
+  let selectedIdx = 0;
+
+  const syncSelection = (scrollIntoView = false) => {
+    for (let i = 0; i < rowEls.length; i += 1) {
+      const el = rowEls[i];
+      const active = i === selectedIdx;
+      el.setAttribute('data-agyplus-selected', active ? 'true' : 'false');
+      el.style.background = active ? 'var(--secondary)' : 'transparent';
+    }
+    if (scrollIntoView && rowEls[selectedIdx]) {
+      try {
+        rowEls[selectedIdx].scrollIntoView({ block: 'nearest' });
+      } catch {}
+    }
+  };
 
   const drawItems = () => {
     listWrap.textContent = '';
+    rowEls = [];
     const q = String(getFilter() || '').trim().toLowerCase();
-    const filtered = q
+    visibleItems = q
       ? sentHistory.filter(
           (it) =>
             it.text.toLowerCase().includes(q) ||
@@ -3396,24 +3794,28 @@ function renderSentHistoryTab(container, cardEl, sentHistory, getFilter, setFilt
         )
       : sentHistory;
 
-    if (filtered.length === 0) {
+    if (visibleItems.length === 0) {
+      selectedIdx = -1;
       const noRes = document.createElement('div');
       noRes.style.cssText =
-        'padding:18px 8px;text-align:center;color:var(--muted-foreground, #a1a1aa);font-size:11.5px;';
+        'padding:18px 8px;text-align:center;color:var(--muted-foreground);font-size:11.5px;';
       noRes.textContent = tmT('未找到匹配的历史指令', 'No matching sent prompts');
       listWrap.appendChild(noRes);
       return;
     }
 
-    for (const item of filtered) {
+    if (selectedIdx < 0 || selectedIdx >= visibleItems.length) {
+      selectedIdx = 0;
+    }
+
+    visibleItems.forEach((item, idx) => {
       const row = document.createElement('div');
+      row.setAttribute('data-agyplus-role', 'history-item-row');
       row.style.cssText =
         'width:100%;display:flex;align-items:flex-start;justify-content:space-between;gap:6px;padding:6px 8px;border-radius:8px;cursor:pointer;transition:background 120ms ease;';
       row.addEventListener('mouseenter', () => {
-        row.style.background = 'var(--secondary, rgba(148,163,184,0.14))';
-      });
-      row.addEventListener('mouseleave', () => {
-        row.style.background = 'transparent';
+        selectedIdx = idx;
+        syncSelection(false);
       });
 
       const leftCol = document.createElement('div');
@@ -3426,57 +3828,57 @@ function renderSentHistoryTab(container, cardEl, sentHistory, getFilter, setFilt
       for (const chip of item.chips.slice(0, 2)) {
         const pill = document.createElement('span');
         const isCmd = chip.kind === 'command';
-        pill.style.cssText = `font-size:10px;font-family:var(--font-mono, monospace);padding:0 5px;border-radius:4px;flex-shrink:0;background:${
-          isCmd ? 'rgba(139,92,246,0.16)' : 'rgba(56,189,248,0.16)'
-        };color:${isCmd ? '#c4b5fd' : '#7dd3fc'};`;
+        const cTone = isCmd ? cmdTone : ctxTone;
+        pill.style.cssText = `font-size:10px;font-family:var(--font-mono, ui-monospace, monospace);padding:0 5px;border-radius:4px;flex-shrink:0;background:${cTone.bg};color:${cTone.fg};border:1px solid ${cTone.bd};`;
         pill.textContent = chip.label;
         topLine.appendChild(pill);
       }
 
       const txtSpan = document.createElement('span');
       txtSpan.style.cssText =
-        'font-size:12px;color:var(--foreground, #f4f4f5);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;';
+        'font-size:12px;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;';
       const oneLine = (item.text || '').replace(/\s+/g, ' ').trim();
-      txtSpan.textContent = oneLine || item.chips.map((c) => c.label).join(' ');
+      const previewFull = oneLine || item.chips.map((c) => c.label).join(' ');
+      txtSpan.textContent = previewFull;
       topLine.appendChild(txtSpan);
 
       const subLine = document.createElement('div');
       subLine.style.cssText =
-        'display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--muted-foreground, #a1a1aa);';
+        'display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--muted-foreground);';
       const srcSpan = document.createElement('span');
       srcSpan.style.cssText = `overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${
-        item.isCurrent ? 'color:#60a5fa;font-weight:500;' : ''
+        item.isCurrent ? `color:${accentTone.fg};font-weight:500;` : ''
       }`;
       srcSpan.textContent = item.sourceLabel;
       subLine.appendChild(srcSpan);
 
       leftCol.appendChild(topLine);
       leftCol.appendChild(subLine);
-      row.title = oneLine.length > 42 ? `${oneLine.slice(0, 42)}…` : oneLine;
+      row.title = buildSnippetPreviewTooltip(previewFull);
 
       const pinBtn = document.createElement('button');
       pinBtn.type = 'button';
       pinBtn.setAttribute('data-agyplus-role', 'history-save-snippet-btn');
+      pinBtn.setAttribute('aria-label', tmT('收藏到快捷模板库', 'Save to custom snippets'));
       pinBtn.title = tmT('收藏到快捷模板库', 'Save to custom snippets');
       pinBtn.style.cssText =
-        'width:22px;height:22px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground, #a1a1aa);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;font-size:11px;opacity:0.7;';
-      pinBtn.textContent = '📌';
+        'width:22px;height:22px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;opacity:0.75;transition:opacity 120ms ease,background 120ms ease,color 120ms ease;';
+      pinBtn.innerHTML = TM_SVG_BOOKMARK(12);
       pinBtn.addEventListener('mouseenter', () => {
         pinBtn.style.opacity = '1';
-        pinBtn.style.background = 'rgba(148,163,184,0.18)';
+        pinBtn.style.background = TM_BG_SUBTLE;
       });
       pinBtn.addEventListener('mouseleave', () => {
-        pinBtn.style.opacity = '0.7';
+        pinBtn.style.opacity = '0.75';
         pinBtn.style.background = 'transparent';
       });
       pinBtn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const promptBody =
-          item.text || item.chips.map((c) => c.label).join(' ');
+        const promptBody = item.text || item.chips.map((c) => c.label).join(' ');
         if (!promptBody) return;
         const clean = promptBody.trim();
-        const title = `📌 ${clean.replace(/\s+/g, ' ').slice(0, 16)}${clean.length > 16 ? '…' : ''}`;
+        const title = buildAutoSnippetTitle(clean);
         const list = loadCustomSnippets();
         if (!list.some((x) => x.prompt === clean)) {
           list.unshift({
@@ -3486,8 +3888,9 @@ function renderSentHistoryTab(container, cardEl, sentHistory, getFilter, setFilt
           });
           saveCustomSnippets(list);
         }
-        pinBtn.textContent = '✓';
-        pinBtn.style.color = '#34d399';
+        pinBtn.innerHTML = TM_SVG_CHECK(12, TM_COLOR_SUCCESS);
+        pinBtn.style.color = TM_COLOR_SUCCESS;
+        pinBtn.style.opacity = '1';
       });
 
       row.appendChild(leftCol);
@@ -3499,13 +3902,37 @@ function renderSentHistoryTab(container, cardEl, sentHistory, getFilter, setFilt
         restoreSentHistoryIntoComposer(cardEl, item);
       });
 
+      rowEls.push(row);
       listWrap.appendChild(row);
-    }
+    });
+
+    syncSelection(false);
   };
 
   searchInp.addEventListener('input', () => {
     setFilter(searchInp.value);
+    selectedIdx = 0;
     drawItems();
+  });
+
+  searchInp.addEventListener('keydown', (e) => {
+    if (visibleItems.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      selectedIdx = (selectedIdx + 1) % visibleItems.length;
+      syncSelection(true);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      selectedIdx = (selectedIdx - 1 + visibleItems.length) % visibleItems.length;
+      syncSelection(true);
+    } else if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      const target = visibleItems[selectedIdx] || visibleItems[0];
+      if (target) {
+        ctx.closeSnippetsPopover();
+        restoreSentHistoryIntoComposer(cardEl, target);
+      }
+    }
   });
 
   drawItems();
@@ -3515,6 +3942,14 @@ function renderSentHistoryTab(container, cardEl, sentHistory, getFilter, setFilt
 }
 
 ctx.closeSnippetsPopover = function closeSnippetsPopover() {
+  if (window.__AGYPLUS_SNIPPETS_ESC_HANDLER__) {
+    window.removeEventListener('keydown', window.__AGYPLUS_SNIPPETS_ESC_HANDLER__, true);
+    delete window.__AGYPLUS_SNIPPETS_ESC_HANDLER__;
+  }
+  if (activeSnippetsUndoTimer) {
+    clearTimeout(activeSnippetsUndoTimer);
+    activeSnippetsUndoTimer = null;
+  }
   document
     .querySelectorAll(`[data-agyplus-ext="${SNIPPETS_POPOVER_ATTR}"]`)
     .forEach((el) => el.remove());
@@ -3532,135 +3967,317 @@ ctx.openSnippetsPopover = function openSnippetsPopover(anchorEl, cardEl, initial
   overlay.style.cssText = 'position:fixed;inset:0;z-index:5130;-webkit-app-region:no-drag;';
 
   const card = document.createElement('div');
+  card.setAttribute('role', 'dialog');
   card.setAttribute('data-browser-occluder', 'true');
   card.className = 'bg-background text-foreground rounded-xl border border-border shadow-2xl select-none';
-  card.style.cssText =
-    'position:fixed;width:336px;max-height:384px;padding:10px;display:flex;flex-direction:column;gap:6px;font-size:12px;z-index:5131;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.24));border-radius:12px;overflow:hidden;box-shadow:0 20px 48px -10px rgba(0,0,0,0.62);';
+  card.style.cssText = `position:fixed;width:356px;max-width:calc(100vw - 24px);max-height:432px;padding:10px;display:flex;flex-direction:column;gap:6px;font-size:12px;z-index:5131;background-color:var(--background);color:var(--foreground);border:1px solid var(--border);border-radius:12px;overflow:hidden;box-shadow:${TM_SHADOW_POP};`;
 
-  const rect = anchorEl
-    ? anchorEl.getBoundingClientRect()
-    : { right: window.innerWidth - 60, top: window.innerHeight - 80, bottom: window.innerHeight - 50 };
-  const cardW = 336;
-  const cardH = 340;
-  let left = Math.round(rect.right - cardW);
-  if (left < 12) left = 12;
-  if (left + cardW > window.innerWidth - 12) left = window.innerWidth - cardW - 12;
-  let top = Math.round(rect.top - cardH - 8);
-  if (top < 12) top = Math.min(window.innerHeight - cardH - 12, Math.round(rect.bottom + 8));
-  card.style.left = `${left}px`;
-  card.style.top = `${top}px`;
-
+  let snippetsFilter = '';
   let historyFilter = '';
+  let editorState = null; // { mode: 'create' | 'edit', id: string | null, title: string, prompt: string }
+  let undoState = null; // { item, index }
+  let pendingDeleteId = '';
+  let pendingDeleteTimer = null;
+  let snippetSelectedIdx = 0;
+  let snippetVisibleEntries = [];
+  let snippetRowEls = [];
+
   const sentHistory = extractSentPromptHistory();
 
-  const renderList = () => {
-    card.textContent = '';
+  const reposition = () => {
+    positionPopoverNearAnchor(card, anchorEl, {
+      align: 'right',
+      margin: 12,
+      fallbackW: 356,
+      fallbackH: 380
+    });
+  };
 
-    const header = document.createElement('div');
-    header.style.cssText =
-      'display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 2px 6px;border-bottom:1px solid var(--border, rgba(148,163,184,0.2));flex-shrink:0;';
+  const clearPendingDeleteConfirm = () => {
+    pendingDeleteId = '';
+    if (pendingDeleteTimer) {
+      clearTimeout(pendingDeleteTimer);
+      pendingDeleteTimer = null;
+    }
+  };
 
-    const tabGroup = document.createElement('div');
-    tabGroup.style.cssText =
-      'display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;background:var(--secondary, rgba(148,163,184,0.14));';
+  // Persistent structural containers inside card so list refreshes preserve scrollTop cleanly
+  const headerSlot = document.createElement('div');
+  headerSlot.style.cssText = 'flex-shrink:0;';
+  const editorSlot = document.createElement('div');
+  editorSlot.style.cssText = 'flex-shrink:0;';
+  const searchSlot = document.createElement('div');
+  searchSlot.style.cssText = 'flex-shrink:0;';
+  const bodyScroll = document.createElement('div');
+  bodyScroll.setAttribute('data-agyplus-role', 'snippets-scroll-body');
+  bodyScroll.style.cssText =
+    'flex:1;min-height:0;max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;';
+  const undoSlot = document.createElement('div');
+  undoSlot.style.cssText = 'flex-shrink:0;';
 
-    const makeTabBtn = (tabId, labelText, roleAttr) => {
-      const active = activeSnippetsPopoverTab === tabId;
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.setAttribute('data-agyplus-role', roleAttr);
-      b.style.cssText = `height:22px;padding:0 8px;border-radius:6px;border:none;font-size:11.5px;font-weight:${
-        active ? '600' : '400'
-      };cursor:pointer;background:${
-        active ? 'var(--background, #18181b)' : 'transparent'
-      };color:${
-        active ? 'var(--foreground, #f4f4f5)' : 'var(--muted-foreground, #a1a1aa)'
-      };box-shadow:${active ? '0 1px 3px rgba(0,0,0,0.3)' : 'none'};`;
-      b.textContent = labelText;
-      b.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (activeSnippetsPopoverTab !== tabId) {
-          activeSnippetsPopoverTab = tabId;
-          renderList();
+  card.appendChild(headerSlot);
+  card.appendChild(editorSlot);
+  card.appendChild(searchSlot);
+  card.appendChild(bodyScroll);
+  card.appendChild(undoSlot);
+
+  const syncSnippetSelection = (scrollIntoView = false) => {
+    for (let i = 0; i < snippetRowEls.length; i += 1) {
+      const el = snippetRowEls[i];
+      const active = i === snippetSelectedIdx;
+      el.setAttribute('data-agyplus-selected', active ? 'true' : 'false');
+      el.style.background = active ? 'var(--secondary)' : 'transparent';
+    }
+    if (scrollIntoView && snippetRowEls[snippetSelectedIdx]) {
+      try {
+        snippetRowEls[snippetSelectedIdx].scrollIntoView({ block: 'nearest' });
+      } catch {}
+    }
+  };
+
+  const renderUndoBar = () => {
+    undoSlot.textContent = '';
+    if (!undoState || activeSnippetsPopoverTab !== 'snippets') return;
+
+    const bar = document.createElement('div');
+    bar.setAttribute('data-agyplus-role', 'snippets-undo-bar');
+    bar.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:8px;border:1px solid var(--border);background:${TM_BG_SUBTLE};font-size:11.5px;color:var(--foreground);`;
+
+    const msg = document.createElement('span');
+    msg.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;';
+    msg.textContent = tmT(
+      `已删除「${undoState.item.title}」`,
+      `Deleted "${undoState.item.title}"`
+    );
+
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.setAttribute('data-agyplus-role', 'snippets-undo-btn');
+    const accentTone = tmTone('accent', true);
+    undoBtn.style.cssText = `padding:2px 8px;border-radius:6px;font-size:11px;font-weight:600;background:${accentTone.bg};color:${accentTone.fg};border:1px solid ${accentTone.bd};cursor:pointer;flex-shrink:0;`;
+    undoBtn.textContent = tmT('撤销', 'Undo');
+    undoBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!undoState) return;
+      const toRestore = undoState;
+      undoState = null;
+      if (activeSnippetsUndoTimer) {
+        clearTimeout(activeSnippetsUndoTimer);
+        activeSnippetsUndoTimer = null;
+      }
+      const list = loadCustomSnippets();
+      if (!list.some((x) => x.id === toRestore.item.id)) {
+        const idx = Math.max(0, Math.min(list.length, toRestore.index));
+        list.splice(idx, 0, toRestore.item);
+        saveCustomSnippets(list);
+      }
+      renderUndoBar();
+      renderSnippetsItemsInPlace(true);
+      reposition();
+    });
+
+    bar.appendChild(msg);
+    bar.appendChild(undoBtn);
+    undoSlot.appendChild(bar);
+  };
+
+  const renderEditorForm = () => {
+    editorSlot.textContent = '';
+    if (!editorState || activeSnippetsPopoverTab !== 'snippets') return;
+
+    const form = document.createElement('div');
+    form.setAttribute('data-agyplus-role', 'snippet-editor-form');
+    form.style.cssText = `display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:9px;border:1px solid var(--border);background:${TM_BG_CARD};`;
+
+    const formTitle = document.createElement('div');
+    formTitle.style.cssText = 'font-size:11px;font-weight:600;color:var(--muted-foreground);';
+    formTitle.textContent =
+      editorState.mode === 'edit'
+        ? tmT('编辑模板', 'Edit Snippet')
+        : tmT('新建模板', 'New Snippet');
+
+    const titleInp = document.createElement('input');
+    titleInp.type = 'text';
+    titleInp.setAttribute('data-agyplus-role', 'snippet-form-title');
+    titleInp.value = editorState.title || '';
+    titleInp.placeholder = tmT('模板标题（留空将自动截取正文）', 'Snippet title (optional)');
+    titleInp.spellcheck = false;
+    titleInp.style.cssText =
+      'width:100%;height:26px;padding:0 8px;border-radius:6px;border:1px solid var(--border);background:var(--background);color:var(--foreground);font-size:11.5px;outline:none;';
+
+    const promptArea = document.createElement('textarea');
+    promptArea.setAttribute('data-agyplus-role', 'snippet-form-prompt');
+    promptArea.rows = 3;
+    promptArea.value = editorState.prompt || '';
+    promptArea.placeholder = tmT('输入提示词正文…', 'Enter prompt content…');
+    promptArea.spellcheck = false;
+    promptArea.style.cssText =
+      'width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--background);color:var(--foreground);font-size:11.5px;line-height:1.45;resize:vertical;min-height:60px;max-height:130px;outline:none;font-family:inherit;';
+
+    const formActions = document.createElement('div');
+    formActions.style.cssText = 'display:flex;align-items:center;justify-content:flex-end;gap:6px;';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.setAttribute('data-agyplus-role', 'snippet-form-cancel');
+    cancelBtn.className =
+      'inline-flex items-center px-2.5 py-1 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border border-border outline-none';
+    cancelBtn.style.cssText = 'font-size:11px;background:transparent;';
+    cancelBtn.textContent = tmT('取消', 'Cancel');
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.setAttribute('data-agyplus-role', 'snippet-form-save');
+    saveBtn.style.cssText =
+      'display:inline-flex;align-items:center;padding:3px 10px;border-radius:6px;font-size:11px;font-weight:600;background:var(--primary, #2563eb);color:var(--primary-foreground, #ffffff);border:none;cursor:pointer;outline:none;';
+    saveBtn.textContent = tmT('保存', 'Save');
+
+    const submitForm = () => {
+      const cleanPrompt = String(promptArea.value || '').trim();
+      if (!cleanPrompt) {
+        promptArea.style.borderColor = TM_COLOR_DANGER;
+        promptArea.focus();
+        return;
+      }
+      const cleanTitle = String(titleInp.value || '').trim() || buildAutoSnippetTitle(cleanPrompt);
+      const list = loadCustomSnippets();
+      if (editorState.mode === 'edit' && editorState.id) {
+        const idx = list.findIndex((x) => x.id === editorState.id);
+        if (idx >= 0) {
+          list[idx] = { ...list[idx], title: cleanTitle, prompt: cleanPrompt };
+        } else {
+          list.unshift({ id: editorState.id, title: cleanTitle, prompt: cleanPrompt });
         }
-      });
-      return b;
-    };
-
-    tabGroup.appendChild(
-      makeTabBtn('snippets', tmT('⚡ 快捷模板', '⚡ Snippets'), 'snippets-tab-tpl')
-    );
-    tabGroup.appendChild(
-      makeTabBtn(
-        'history',
-        tmT(`🕒 历史指令 (${sentHistory.length})`, `🕒 History (${sentHistory.length})`),
-        'snippets-tab-hist'
-      )
-    );
-    header.appendChild(tabGroup);
-
-    if (activeSnippetsPopoverTab === 'snippets') {
-      const saveBtn = document.createElement('button');
-      saveBtn.type = 'button';
-      saveBtn.className =
-        'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-secondary/80 text-foreground hover:bg-secondary transition-colors cursor-pointer border border-border outline-none';
-      saveBtn.style.fontSize = '11px';
-      saveBtn.textContent = tmT('+ 保存当前输入', '+ Save Draft');
-      saveBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const draft =
-          typeof ctx.extractActiveComposerText === 'function'
-            ? ctx.extractActiveComposerText(cardEl)
-            : '';
-        if (!draft || !draft.trim()) return;
-        const clean = draft.trim();
-        const title = `📌 ${clean.replace(/\s+/g, ' ').slice(0, 16)}${clean.length > 16 ? '…' : ''}`;
-        const list = loadCustomSnippets();
+      } else {
         list.unshift({
           id: 'c_' + Date.now(),
-          title,
-          prompt: clean
+          title: cleanTitle,
+          prompt: cleanPrompt
         });
-        saveCustomSnippets(list);
-        renderList();
-      });
-      header.appendChild(saveBtn);
-    }
-    card.appendChild(header);
+      }
+      saveCustomSnippets(list);
+      editorState = null;
+      renderEditorForm();
+      renderSnippetsItemsInPlace(true);
+      reposition();
+    };
 
-    const bodyScroll = document.createElement('div');
-    bodyScroll.style.cssText =
-      'flex:1;min-height:0;max-height:316px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;';
-    card.appendChild(bodyScroll);
+    cancelBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      editorState = null;
+      renderEditorForm();
+      reposition();
+    });
+    saveBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      submitForm();
+    });
+    titleInp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        submitForm();
+      }
+    });
+    promptArea.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        submitForm();
+      }
+    });
+    promptArea.addEventListener('input', () => {
+      promptArea.style.borderColor = 'var(--border)';
+    });
 
-    if (activeSnippetsPopoverTab === 'history') {
-      renderSentHistoryTab(bodyScroll, cardEl, sentHistory, () => historyFilter, (v) => {
-        historyFilter = v;
-      });
+    formActions.appendChild(cancelBtn);
+    formActions.appendChild(saveBtn);
+    form.appendChild(formTitle);
+    form.appendChild(titleInp);
+    form.appendChild(promptArea);
+    form.appendChild(formActions);
+    editorSlot.appendChild(form);
+
+    setTimeout(() => {
+      if (editorState && editorState.prompt && titleInp.isConnected) {
+        titleInp.focus();
+        titleInp.select();
+      } else if (promptArea.isConnected) {
+        promptArea.focus();
+      }
+    }, 15);
+  };
+
+  const renderSnippetsItemsInPlace = (preserveScroll = false) => {
+    const prevScroll = preserveScroll ? bodyScroll.scrollTop : 0;
+    bodyScroll.textContent = '';
+    snippetVisibleEntries = [];
+    snippetRowEls = [];
+
+    const q = String(snippetsFilter || '').trim().toLowerCase();
+    const customs = loadCustomSnippets();
+    const filteredCustoms = q
+      ? customs.filter(
+          (it) =>
+            String(it.title || '').toLowerCase().includes(q) ||
+            String(it.prompt || '').toLowerCase().includes(q)
+        )
+      : customs;
+    const filteredBuiltins = q
+      ? BUILTIN_SNIPPETS.filter((tpl) => {
+          const title = tmT(tpl.zhTitle, tpl.enTitle).toLowerCase();
+          const prompt = tmT(tpl.zhPrompt, tpl.enPrompt).toLowerCase();
+          return title.includes(q) || prompt.includes(q);
+        })
+      : BUILTIN_SNIPPETS;
+
+    if (filteredCustoms.length === 0 && filteredBuiltins.length === 0) {
+      snippetSelectedIdx = -1;
+      const noRes = document.createElement('div');
+      noRes.style.cssText =
+        'padding:18px 8px;text-align:center;color:var(--muted-foreground);font-size:11.5px;';
+      noRes.textContent = tmT('未找到匹配的快捷模板', 'No matching snippets');
+      bodyScroll.appendChild(noRes);
       return;
     }
 
-    const customs = loadCustomSnippets();
-    if (customs.length > 0) {
+    if (filteredCustoms.length > 0) {
       const customLabel = document.createElement('div');
       customLabel.style.cssText =
-        'padding:2px 4px 0;font-size:10.5px;color:var(--muted-foreground);font-weight:600;';
-      customLabel.textContent = tmT('我的收藏模板', 'Saved Custom Snippets');
+        'padding:2px 4px 0;font-size:10.5px;color:var(--muted-foreground);font-weight:600;display:flex;align-items:center;justify-content:space-between;';
+      customLabel.innerHTML = `<span>${tmT('我的收藏模板', 'Saved Custom Snippets')}</span><span style="font-variant-numeric:tabular-nums;opacity:0.75;">${customs.length}/${MAX_CUSTOM_SNIPPETS}</span>`;
       bodyScroll.appendChild(customLabel);
 
-      for (const item of customs) {
+      for (const item of filteredCustoms) {
+        const entryIndex = snippetVisibleEntries.length;
+        snippetVisibleEntries.push({ prompt: item.prompt });
+
         const row = document.createElement('div');
-        row.className = 'flex items-center gap-1 w-full rounded-lg hover:bg-secondary transition-colors px-2 py-1';
+        row.setAttribute('data-agyplus-role', 'custom-snippet-row');
+        row.style.cssText =
+          'display:flex;align-items:center;gap:4px;width:100%;border-radius:8px;padding:4px 6px;transition:background 120ms ease;';
+        row.addEventListener('mouseenter', () => {
+          snippetSelectedIdx = entryIndex;
+          syncSnippetSelection(false);
+        });
+
         const pickBtn = document.createElement('button');
         pickBtn.type = 'button';
         pickBtn.className =
-          'flex-1 min-w-0 text-left truncate text-foreground cursor-pointer border-none bg-transparent outline-none p-0';
-        pickBtn.style.fontSize = '12px';
-        pickBtn.textContent = item.title;
-        const cleanSaved = String(item.prompt || '').replace(/\s+/g, ' ');
-        pickBtn.title = cleanSaved.length > 42 ? `${cleanSaved.slice(0, 42)}…` : cleanSaved;
+          'flex-1 min-w-0 text-left cursor-pointer border-none bg-transparent outline-none p-0';
+        pickBtn.style.cssText = 'display:flex;flex-direction:column;gap:1px;min-width:0;';
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'truncate w-full';
+        titleSpan.style.cssText = 'font-size:12px;font-weight:500;color:var(--foreground);';
+        titleSpan.textContent = item.title;
+        const subSpan = document.createElement('span');
+        subSpan.className = 'truncate w-full';
+        subSpan.style.cssText = 'font-size:10.5px;color:var(--muted-foreground);';
+        subSpan.textContent = String(item.prompt || '').replace(/\s+/g, ' ').trim();
+        pickBtn.appendChild(titleSpan);
+        pickBtn.appendChild(subSpan);
+        pickBtn.title = buildSnippetPreviewTooltip(item.prompt);
         pickBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -3670,64 +4287,349 @@ ctx.openSnippetsPopover = function openSnippetsPopover(anchorEl, cardEl, initial
           }
         });
 
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.setAttribute('data-agyplus-role', 'snippet-edit-btn');
+        editBtn.setAttribute('aria-label', tmT('编辑此模板', 'Edit snippet'));
+        editBtn.title = tmT('编辑此模板', 'Edit snippet');
+        editBtn.style.cssText =
+          'width:22px;height:22px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;opacity:0.72;';
+        editBtn.innerHTML = TM_SVG_EDIT(12);
+        editBtn.addEventListener('mouseenter', () => {
+          editBtn.style.opacity = '1';
+          editBtn.style.color = 'var(--foreground)';
+          editBtn.style.background = TM_BG_SUBTLE;
+        });
+        editBtn.addEventListener('mouseleave', () => {
+          editBtn.style.opacity = '0.72';
+          editBtn.style.color = 'var(--muted-foreground)';
+          editBtn.style.background = 'transparent';
+        });
+        editBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          clearPendingDeleteConfirm();
+          editorState = {
+            mode: 'edit',
+            id: item.id,
+            title: item.title || '',
+            prompt: item.prompt || ''
+          };
+          renderEditorForm();
+          reposition();
+        });
+
+        const isConfirming = pendingDeleteId === item.id;
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
-        delBtn.className =
-          'text-muted-foreground hover:text-foreground cursor-pointer border-none bg-transparent outline-none px-1';
-        delBtn.textContent = '×';
-        delBtn.title = tmT('删除此模板', 'Delete snippet');
+        delBtn.setAttribute('data-agyplus-role', 'snippet-delete-btn');
+        delBtn.setAttribute('data-agyplus-confirm', isConfirming ? 'true' : 'false');
+        delBtn.setAttribute('aria-label', tmT('删除此模板', 'Delete snippet'));
+        delBtn.title = isConfirming
+          ? tmT('再次点击确认删除', 'Click again to confirm deletion')
+          : tmT('删除此模板', 'Delete snippet');
+
+        if (isConfirming) {
+          delBtn.style.cssText = `height:22px;padding:0 6px;border-radius:6px;border:1px solid ${TM_BD_DANGER};background:${TM_BG_DANGER};color:${TM_COLOR_DANGER};font-size:10.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;`;
+          delBtn.textContent = tmT('确认删除?', 'Delete?');
+        } else {
+          delBtn.style.cssText =
+            'width:22px;height:22px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;opacity:0.72;';
+          delBtn.innerHTML = TM_SVG_TRASH(12);
+          delBtn.addEventListener('mouseenter', () => {
+            delBtn.style.opacity = '1';
+            delBtn.style.color = TM_COLOR_DANGER;
+            delBtn.style.background = TM_BG_DANGER;
+          });
+          delBtn.addEventListener('mouseleave', () => {
+            delBtn.style.opacity = '0.72';
+            delBtn.style.color = 'var(--muted-foreground)';
+            delBtn.style.background = 'transparent';
+          });
+        }
+
         delBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
-          const next = loadCustomSnippets().filter((x) => x.id !== item.id);
+          if (pendingDeleteId !== item.id) {
+            clearPendingDeleteConfirm();
+            pendingDeleteId = item.id;
+            pendingDeleteTimer = setTimeout(() => {
+              if (pendingDeleteId === item.id) {
+                pendingDeleteId = '';
+                pendingDeleteTimer = null;
+                renderSnippetsItemsInPlace(true);
+              }
+            }, 3500);
+            renderSnippetsItemsInPlace(true);
+            return;
+          }
+          clearPendingDeleteConfirm();
+          const curList = loadCustomSnippets();
+          const origIdx = curList.findIndex((x) => x.id === item.id);
+          const next = curList.filter((x) => x.id !== item.id);
           saveCustomSnippets(next);
-          renderList();
+          if (editorState && editorState.id === item.id) {
+            editorState = null;
+            renderEditorForm();
+          }
+          undoState = { item, index: origIdx >= 0 ? origIdx : 0 };
+          if (activeSnippetsUndoTimer) clearTimeout(activeSnippetsUndoTimer);
+          activeSnippetsUndoTimer = setTimeout(() => {
+            undoState = null;
+            activeSnippetsUndoTimer = null;
+            renderUndoBar();
+            reposition();
+          }, 3500);
+          renderUndoBar();
+          renderSnippetsItemsInPlace(true);
+          reposition();
         });
 
         row.appendChild(pickBtn);
+        row.appendChild(editBtn);
         row.appendChild(delBtn);
+        snippetRowEls.push(row);
         bodyScroll.appendChild(row);
       }
     }
 
-    const builtinLabel = document.createElement('div');
-    builtinLabel.style.cssText =
-      'padding:2px 4px 0;font-size:10.5px;color:var(--muted-foreground);font-weight:600;';
-    builtinLabel.textContent = tmT('内置高频工程模板', 'Built-in Engineering Templates');
-    bodyScroll.appendChild(builtinLabel);
+    if (filteredBuiltins.length > 0) {
+      const builtinLabel = document.createElement('div');
+      builtinLabel.style.cssText =
+        'padding:2px 4px 0;font-size:10.5px;color:var(--muted-foreground);font-weight:600;';
+      builtinLabel.textContent = tmT('内置高频工程模板', 'Built-in Engineering Templates');
+      bodyScroll.appendChild(builtinLabel);
 
-    for (const tpl of BUILTIN_SNIPPETS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className =
-        'w-full flex flex-col gap-0.5 px-2 py-1.5 rounded-lg text-left hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none';
-      const promptText = tmT(tpl.zhPrompt, tpl.enPrompt);
-      btn.innerHTML = `<span style="font-size:12px;font-weight:500;color:var(--foreground);">${tmT(
-        tpl.zhTitle,
-        tpl.enTitle
-      )}</span><span class="truncate w-full" style="font-size:11px;color:var(--muted-foreground);"></span>`;
-      if (btn.lastElementChild) btn.lastElementChild.textContent = promptText;
-      const cleanTpl = String(promptText || '').replace(/\s+/g, ' ');
-      btn.title = cleanTpl.length > 42 ? `${cleanTpl.slice(0, 42)}…` : cleanTpl;
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        ctx.closeSnippetsPopover();
-        if (typeof ctx.insertPromptIntoActiveComposer === 'function') {
-          ctx.insertPromptIntoActiveComposer(promptText, { cardEl });
-        }
-      });
-      bodyScroll.appendChild(btn);
+      for (const tpl of filteredBuiltins) {
+        const promptText = tmT(tpl.zhPrompt, tpl.enPrompt);
+        const entryIndex = snippetVisibleEntries.length;
+        snippetVisibleEntries.push({ prompt: promptText });
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('data-agyplus-role', 'builtin-snippet-row');
+        btn.className =
+          'w-full flex flex-col gap-0.5 px-2 py-1.5 rounded-lg text-left transition-colors cursor-pointer border-none bg-transparent outline-none';
+        btn.innerHTML = `<span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;color:var(--foreground);">${getBuiltinSnippetIconSvg(
+          tpl.icon
+        )}<span>${tmEsc(
+          tmT(tpl.zhTitle, tpl.enTitle)
+        )}</span></span><span class="truncate w-full" style="font-size:11px;color:var(--muted-foreground);"></span>`;
+        if (btn.lastElementChild) btn.lastElementChild.textContent = promptText;
+        btn.title = buildSnippetPreviewTooltip(promptText);
+        btn.addEventListener('mouseenter', () => {
+          snippetSelectedIdx = entryIndex;
+          syncSnippetSelection(false);
+        });
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          ctx.closeSnippetsPopover();
+          if (typeof ctx.insertPromptIntoActiveComposer === 'function') {
+            ctx.insertPromptIntoActiveComposer(promptText, { cardEl });
+          }
+        });
+        snippetRowEls.push(btn);
+        bodyScroll.appendChild(btn);
+      }
+    }
+
+    if (snippetSelectedIdx < 0 || snippetSelectedIdx >= snippetVisibleEntries.length) {
+      snippetSelectedIdx = 0;
+    }
+    syncSnippetSelection(false);
+    if (preserveScroll && prevScroll > 0) {
+      bodyScroll.scrollTop = prevScroll;
     }
   };
 
-  renderList();
+  const renderPopoverView = () => {
+    headerSlot.textContent = '';
+    editorSlot.textContent = '';
+    searchSlot.textContent = '';
+    bodyScroll.textContent = '';
+    undoSlot.textContent = '';
+
+    const header = document.createElement('div');
+    header.style.cssText =
+      'display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 2px 6px;border-bottom:1px solid var(--border);';
+
+    const tabGroup = document.createElement('div');
+    tabGroup.style.cssText = `display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;background:${TM_BG_SUBTLE};border:1px solid var(--border);`;
+
+    const makeTabBtn = (tabId, iconSvg, labelText, roleAttr) => {
+      const active = activeSnippetsPopoverTab === tabId;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('data-agyplus-role', roleAttr);
+      b.style.cssText = `display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:6px;border:none;font-size:11.5px;font-weight:${
+        active ? '600' : '400'
+      };cursor:pointer;background:${active ? 'var(--background)' : 'transparent'};color:${
+        active ? 'var(--foreground)' : 'var(--muted-foreground)'
+      };box-shadow:${active ? '0 1px 2px rgba(0,0,0,0.16)' : 'none'};outline:none;`;
+      b.innerHTML = `${iconSvg}<span>${tmEsc(labelText)}</span>`;
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (activeSnippetsPopoverTab !== tabId) {
+          activeSnippetsPopoverTab = tabId;
+          clearPendingDeleteConfirm();
+          renderPopoverView();
+        }
+      });
+      return b;
+    };
+
+    tabGroup.appendChild(
+      makeTabBtn('snippets', TM_SVG_BOLT(12), tmT('快捷模板', 'Snippets'), 'snippets-tab-tpl')
+    );
+    tabGroup.appendChild(
+      makeTabBtn(
+        'history',
+        TM_SVG_CLOCK(12),
+        tmT(`历史指令 (${sentHistory.length})`, `History (${sentHistory.length})`),
+        'snippets-tab-hist'
+      )
+    );
+    header.appendChild(tabGroup);
+
+    if (activeSnippetsPopoverTab === 'snippets') {
+      const currentDraft =
+        typeof ctx.extractActiveComposerText === 'function'
+          ? String(ctx.extractActiveComposerText(cardEl) || '').trim()
+          : '';
+      const hasDraft = currentDraft.length > 0;
+
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.setAttribute('data-agyplus-role', 'snippets-add-btn');
+      addBtn.className =
+        'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-secondary/80 text-foreground hover:bg-secondary transition-colors cursor-pointer border border-border outline-none shrink-0';
+      addBtn.style.fontSize = '11px';
+      addBtn.innerHTML = `${TM_SVG_PLUS(11)}<span>${tmEsc(
+        hasDraft ? tmT('保存当前输入', 'Save Draft') : tmT('新建模板', 'New Snippet')
+      )}</span>`;
+      addBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        clearPendingDeleteConfirm();
+        const latestDraft =
+          typeof ctx.extractActiveComposerText === 'function'
+            ? String(ctx.extractActiveComposerText(cardEl) || '').trim()
+            : '';
+        if (editorState && editorState.mode === 'create' && !latestDraft) {
+          editorState = null;
+        } else {
+          editorState = {
+            mode: 'create',
+            id: null,
+            title: latestDraft ? buildAutoSnippetTitle(latestDraft) : '',
+            prompt: latestDraft
+          };
+        }
+        renderEditorForm();
+        reposition();
+      });
+      header.appendChild(addBtn);
+    }
+    headerSlot.appendChild(header);
+
+    if (activeSnippetsPopoverTab === 'history') {
+      renderSentHistoryTab(searchSlot, bodyScroll, cardEl, sentHistory, () => historyFilter, (v) => {
+        historyFilter = v;
+      });
+      reposition();
+      return;
+    }
+
+    const { wrap: searchWrap, input: searchInp } = createPopoverSearchBox(
+      'snippets-search-input',
+      tmT('搜索模板（↑↓ 选择，Enter 填入）…', 'Search snippets (↑↓ select, Enter insert)…'),
+      snippetsFilter
+    );
+    searchInp.addEventListener('input', () => {
+      snippetsFilter = searchInp.value;
+      snippetSelectedIdx = 0;
+      renderSnippetsItemsInPlace(false);
+    });
+    searchInp.addEventListener('keydown', (e) => {
+      if (snippetVisibleEntries.length === 0) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        snippetSelectedIdx = (snippetSelectedIdx + 1) % snippetVisibleEntries.length;
+        syncSnippetSelection(true);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        snippetSelectedIdx =
+          (snippetSelectedIdx - 1 + snippetVisibleEntries.length) % snippetVisibleEntries.length;
+        syncSnippetSelection(true);
+      } else if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        const target = snippetVisibleEntries[snippetSelectedIdx] || snippetVisibleEntries[0];
+        if (target && typeof ctx.insertPromptIntoActiveComposer === 'function') {
+          ctx.closeSnippetsPopover();
+          ctx.insertPromptIntoActiveComposer(target.prompt, { cardEl });
+        }
+      }
+    });
+    searchSlot.appendChild(searchWrap);
+
+    renderEditorForm();
+    renderSnippetsItemsInPlace(false);
+    renderUndoBar();
+    reposition();
+
+    if (!editorState) {
+      setTimeout(() => {
+        if (searchInp.isConnected) searchInp.focus();
+      }, 20);
+    }
+  };
+
   overlay.appendChild(card);
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) ctx.closeSnippetsPopover();
   });
+
+  window.__AGYPLUS_SNIPPETS_ESC_HANDLER__ = (e) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (editorState) {
+      editorState = null;
+      renderEditorForm();
+      reposition();
+      return;
+    }
+    ctx.closeSnippetsPopover();
+  };
+  window.addEventListener('keydown', window.__AGYPLUS_SNIPPETS_ESC_HANDLER__, true);
+
   document.body.appendChild(overlay);
+  renderPopoverView();
 };
+
+function ensureComposerRightSlot(card) {
+  const footer = card ? card.querySelector('.agy-composer-footer') : null;
+  const rightGroup = footer ? footer.lastElementChild : null;
+  if (!rightGroup) return null;
+
+  let slot = rightGroup.querySelector(`[data-agyplus-ext="${COMPOSER_RIGHT_SLOT_ATTR}"]`);
+  if (!slot) {
+    slot = document.createElement('div');
+    slot.setAttribute('data-agyplus-ext', COMPOSER_RIGHT_SLOT_ATTR);
+    slot.setAttribute('translate', 'no');
+    slot.className = 'inline-flex items-center gap-1 shrink-0';
+    const sendCluster = rightGroup.lastElementChild;
+    if (sendCluster) {
+      rightGroup.insertBefore(slot, sendCluster);
+    } else {
+      rightGroup.appendChild(slot);
+    }
+  }
+  return slot;
+}
 
 ctx.syncPromptSnippetsButtons = function syncPromptSnippetsButtons() {
   if (ctx.state.nativePreviewMode || ctx.state.promptSnippetsEnabled === false) {
@@ -3738,12 +4640,11 @@ ctx.syncPromptSnippetsButtons = function syncPromptSnippetsButtons() {
     return;
   }
 
+  const colorKey = isColorModeActive() ? 'color' : 'mono';
   const cards = document.querySelectorAll('.surface-composer-card');
   for (const card of cards) {
-    const optBar = card.querySelector('[data-agyplus-ext="prompt-optimizer-bar"]');
-    const footer = card.querySelector('.agy-composer-footer');
-    const hostContainer = optBar || (footer ? footer.lastElementChild : null);
-    if (!hostContainer) continue;
+    const slot = ensureComposerRightSlot(card);
+    if (!slot) continue;
 
     let btn = card.querySelector(`[data-agyplus-ext="${SNIPPETS_BTN_ATTR}"]`);
     if (!btn) {
@@ -3753,7 +4654,6 @@ ctx.syncPromptSnippetsButtons = function syncPromptSnippetsButtons() {
       btn.setAttribute('translate', 'no');
       btn.className =
         'flex items-center justify-center rounded-full w-7 h-7 p-1.5 text-secondary-foreground hover:text-foreground hover:bg-secondary transition-all cursor-pointer border-none bg-transparent outline-none select-none';
-      btn.innerHTML = SNIPPETS_BOLT_SVG;
       btn.addEventListener('mousedown', (e) => e.preventDefault());
       btn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -3764,15 +4664,24 @@ ctx.syncPromptSnippetsButtons = function syncPromptSnippetsButtons() {
           ctx.openSnippetsPopover(btn, card);
         }
       });
-      const optBtn = hostContainer.querySelector('[data-agyplus-role="prompt-optimize-btn"]');
-      if (optBtn) {
-        hostContainer.insertBefore(btn, optBtn);
+    }
+
+    // Always mount inside composer-right-slot (never nested inside prompt-optimizer-bar)
+    if (btn.parentElement !== slot) {
+      const optBar = slot.querySelector('[data-agyplus-ext="prompt-optimizer-bar"]');
+      if (optBar) {
+        slot.insertBefore(btn, optBar);
       } else {
-        hostContainer.insertBefore(btn, hostContainer.firstChild);
+        slot.insertBefore(btn, slot.firstChild);
       }
     }
 
-    const isMac = /Mac|iPod|iPhone|iPad/i.test(navigator.platform || '');
+    if (btn.getAttribute('data-agyplus-color-mode') !== colorKey) {
+      btn.setAttribute('data-agyplus-color-mode', colorKey);
+      btn.innerHTML = getSnippetsBoltSvg();
+    }
+
+    const isMac = typeof navigator !== 'undefined' && /Mac|iPod|iPhone|iPad/i.test(navigator.platform || '');
     const hk = isMac ? '⌥S' : 'Alt+S';
     const nextTitle = tmT(`快捷指令模板库 (${hk})`, `Quick Prompt Snippets (${hk})`);
     if (btn.title !== nextTitle) {
@@ -3790,7 +4699,30 @@ let pendingAutoApproveKey = '';
 const retryCountByConvo = new Map();
 const cancelledRetryIds = new Set();
 let pendingRetryTimer = null;
+let pendingRetryInterval = null;
+let pendingRetryDeadlineMs = 0;
 let pendingRetryKey = '';
+
+function clearPendingRetryTimers() {
+  if (pendingRetryTimer) {
+    clearTimeout(pendingRetryTimer);
+    pendingRetryTimer = null;
+  }
+  if (pendingRetryInterval) {
+    clearInterval(pendingRetryInterval);
+    pendingRetryInterval = null;
+  }
+  if (window.__AGYPLUS_AUTOPILOT_RETRY_TIMER__) {
+    clearTimeout(window.__AGYPLUS_AUTOPILOT_RETRY_TIMER__);
+    delete window.__AGYPLUS_AUTOPILOT_RETRY_TIMER__;
+  }
+  if (window.__AGYPLUS_AUTOPILOT_RETRY_INTERVAL__) {
+    clearInterval(window.__AGYPLUS_AUTOPILOT_RETRY_INTERVAL__);
+    delete window.__AGYPLUS_AUTOPILOT_RETRY_INTERVAL__;
+  }
+  pendingRetryDeadlineMs = 0;
+  pendingRetryKey = '';
+}
 
 const notifiedQuestionKeys = new Set();
 
@@ -4312,18 +5244,21 @@ function syncErrorDiagnosticRecoveryBanner(errCard, errInfo, tm) {
     bar.setAttribute('data-agyplus-ext', ERROR_DIAG_BANNER_ATTR);
     bar.setAttribute('data-agyplus-sig', sig);
     bar.setAttribute('translate', 'no');
-    bar.style.cssText =
-      'margin-top:6px;padding:5px 9px;border-radius:8px;font-size:11.5px;background:rgba(251,191,36,0.12);color:#fcd34d;border:1px solid rgba(251,191,36,0.32);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+    bar.style.cssText = `margin-top:6px;padding:6px 10px;border-radius:8px;font-size:11.5px;background:${TM_BG_WARNING};color:${TM_COLOR_WARNING};border:1px solid ${TM_BD_WARNING};display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;`;
     const msg = document.createElement('span');
-    msg.textContent = tmT(
-      '⚠️ 诊断：上下文窗口已触顶，无法继续自动重试',
-      '⚠️ Context window full; auto-retry skipped'
-    );
+    msg.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-weight:500;';
+    msg.innerHTML = `${TM_SVG_ALERT(13)}<span>${tmEsc(
+      tmT(
+        '诊断：上下文窗口已触顶，无法继续自动重试',
+        'Context window full; auto-retry skipped'
+      )
+    )}</span>`;
     const actBtn = document.createElement('button');
     actBtn.type = 'button';
-    actBtn.style.cssText =
-      'padding:2px 8px;border-radius:6px;font-size:11px;font-weight:600;background:rgba(251,191,36,0.22);color:#fef3c7;border:1px solid rgba(251,191,36,0.45);cursor:pointer;';
-    actBtn.textContent = tmT('🧹 填入 /compact', '🧹 Insert /compact');
+    actBtn.style.cssText = `display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:600;background:color-mix(in srgb, var(--agyplus-warning, #d97706) 18%, var(--background));color:${TM_COLOR_WARNING};border:1px solid ${TM_BD_WARNING};cursor:pointer;outline:none;`;
+    actBtn.innerHTML = `${TM_SVG_COMPRESS(11)}<span>${tmEsc(
+      tmT('填入 /compact', 'Insert /compact')
+    )}</span>`;
     actBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -4365,21 +5300,22 @@ function syncErrorDiagnosticRecoveryBanner(errCard, errInfo, tm) {
     bar.setAttribute('data-agyplus-ext', ERROR_DIAG_BANNER_ATTR);
     bar.setAttribute('data-agyplus-sig', sig);
     bar.setAttribute('translate', 'no');
-    bar.style.cssText =
-      'margin-top:6px;padding:5px 9px;border-radius:8px;font-size:11.5px;background:rgba(56,189,248,0.12);color:#7dd3fc;border:1px solid rgba(56,189,248,0.32);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+    bar.style.cssText = `margin-top:6px;padding:6px 10px;border-radius:8px;font-size:11.5px;background:${TM_BG_ACCENT};color:${TM_COLOR_ACCENT};border:1px solid ${TM_BD_ACCENT};display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;`;
     const msg = document.createElement('span');
-    msg.textContent = tmT(
-      `💡 诊断：${errInfo.labelZh}`,
-      `💡 Diagnosis: ${errInfo.labelEn}`
-    );
+    msg.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-weight:500;';
+    msg.innerHTML = `${TM_SVG_INFO(13)}<span>${tmEsc(
+      tmT(`诊断：${errInfo.labelZh}`, `Diagnosis: ${errInfo.labelEn}`)
+    )}</span>`;
     const swBtn = document.createElement('button');
     swBtn.type = 'button';
     swBtn.style.cssText =
-      'padding:2px 9px;border-radius:6px;font-size:11px;font-weight:600;background:#3186ff;color:#ffffff;border:1px solid rgba(49,134,255,0.6);cursor:pointer;';
-    swBtn.textContent = tmT(
-      `⚡ 立即热切至 ${rec.displayName}${pctSuffix}`,
-      `⚡ Hot-Switch to ${rec.displayName}${pctSuffix}`
-    );
+      'display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:6px;font-size:11px;font-weight:600;background:var(--primary, #2563eb);color:var(--primary-foreground, #ffffff);border:1px solid transparent;cursor:pointer;outline:none;';
+    swBtn.innerHTML = `${TM_SVG_BOLT(11)}<span>${tmEsc(
+      tmT(
+        `立即热切至 ${rec.displayName}${pctSuffix}`,
+        `Hot-Switch to ${rec.displayName}${pctSuffix}`
+      )
+    )}</span>`;
     swBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -4419,19 +5355,23 @@ ctx.syncSafeAutoApproveAndRetry = function syncSafeAutoApproveAndRetry() {
           pendingAutoApproveTimer = null;
           pendingAutoApproveKey = '';
         }
-        const sig = `blocked:${safety.reason}`;
+        const sig = `blocked:${safety.reason}:${ctx.state.language}`;
         if (!banner || banner.getAttribute('data-agyplus-sig') !== sig) {
           if (banner) banner.remove();
           banner = document.createElement('div');
           banner.setAttribute('data-agyplus-ext', GUARDRAIL_BANNER_ATTR);
           banner.setAttribute('data-agyplus-sig', sig);
           banner.setAttribute('translate', 'no');
-          banner.style.cssText =
-            'margin:4px 6px 2px;padding:5px 10px;border-radius:8px;font-size:11.5px;font-weight:500;background:rgba(239,68,68,0.14);color:#fca5a5;border:1px solid rgba(248,113,113,0.35);display:flex;align-items:center;justify-content:space-between;';
-          banner.textContent = tmT(
-            `🛡️ AGY+ 高危护栏已拦截自动放行：检测到 ${safety.reason}，请人工核对`,
-            `🛡️ AGY+ Guardrail blocked auto-approve: ${safety.reason}`
-          );
+          banner.style.cssText = `margin:4px 6px 2px;padding:6px 10px;border-radius:8px;font-size:11.5px;font-weight:500;background:${TM_BG_DANGER};color:${TM_COLOR_DANGER};border:1px solid ${TM_BD_DANGER};display:flex;align-items:center;justify-content:space-between;gap:8px;`;
+          const msgSpan = document.createElement('span');
+          msgSpan.style.cssText = 'display:inline-flex;align-items:center;gap:6px;min-width:0;';
+          msgSpan.innerHTML = `${TM_SVG_SHIELD(13)}<span>${tmEsc(
+            tmT(
+              `AGY+ 高危护栏已拦截自动放行：检测到 ${safety.reason}，请人工核对`,
+              `AGY+ Guardrail blocked auto-approve: ${safety.reason}`
+            )
+          )}</span>`;
+          banner.appendChild(msgSpan);
           takeoverCard.insertBefore(banner, takeoverCard.firstChild);
         }
       } else if (
@@ -4439,29 +5379,43 @@ ctx.syncSafeAutoApproveAndRetry = function syncSafeAutoApproveAndRetry() {
         !autoApprovedSteps.has(info.stepKey) &&
         !cancelledAutoApproveSteps.has(info.stepKey)
       ) {
-        const sig = `approving:${info.stepKey}`;
+        const sig = `approving:${info.stepKey}:${ctx.state.language}`;
         if (!banner || banner.getAttribute('data-agyplus-sig') !== sig) {
           if (banner) banner.remove();
           banner = document.createElement('div');
           banner.setAttribute('data-agyplus-ext', GUARDRAIL_BANNER_ATTR);
           banner.setAttribute('data-agyplus-sig', sig);
           banner.setAttribute('translate', 'no');
-          banner.style.cssText =
-            'margin:4px 6px 2px;padding:4px 10px;border-radius:8px;font-size:11.5px;background:rgba(16,185,129,0.14);color:#6ee7b7;border:1px solid rgba(52,211,153,0.3);display:flex;align-items:center;justify-content:space-between;cursor:pointer;';
-          banner.textContent = tmT(
-            '⚡ AGY+ 已通过安全护栏校验，正在自动放行…（点击取消）',
-            '⚡ AGY+ Safe Auto-Approve in progress… (Click to cancel)'
-          );
-          banner.addEventListener('click', (e) => {
+          banner.style.cssText = `margin:4px 6px 2px;padding:5px 10px;border-radius:8px;font-size:11.5px;font-weight:500;background:${TM_BG_SUCCESS};color:${TM_COLOR_SUCCESS};border:1px solid ${TM_BD_SUCCESS};display:flex;align-items:center;justify-content:space-between;gap:8px;`;
+
+          const msgSpan = document.createElement('span');
+          msgSpan.style.cssText = 'display:inline-flex;align-items:center;gap:6px;min-width:0;';
+          msgSpan.innerHTML = `${TM_SVG_BOLT(13)}<span>${tmEsc(
+            tmT(
+              'AGY+ 已通过安全护栏校验，正在自动放行…',
+              'AGY+ Safe Auto-Approve in progress…'
+            )
+          )}</span>`;
+
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.setAttribute('data-agyplus-role', 'autopilot-cancel-btn');
+          cancelBtn.style.cssText = `padding:2px 8px;border-radius:6px;font-size:11px;font-weight:600;background:var(--background);color:${TM_COLOR_SUCCESS};border:1px solid ${TM_BD_SUCCESS};cursor:pointer;flex-shrink:0;outline:none;`;
+          cancelBtn.textContent = tmT('取消', 'Cancel');
+          cancelBtn.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
             cancelledAutoApproveSteps.add(info.stepKey);
             if (pendingAutoApproveTimer) {
               clearTimeout(pendingAutoApproveTimer);
               pendingAutoApproveTimer = null;
+              pendingAutoApproveKey = '';
             }
             banner.remove();
           });
+
+          banner.appendChild(msgSpan);
+          banner.appendChild(cancelBtn);
           takeoverCard.insertBefore(banner, takeoverCard.firstChild);
         }
 
@@ -4503,11 +5457,7 @@ ctx.syncSafeAutoApproveAndRetry = function syncSafeAutoApproveAndRetry() {
   // 2. Structured Error Diagnosis + Adaptive Auto-Retry on Notification Card
   const errCard = document.querySelector('[data-testid="input-box-notification-card"]');
   if (!errCard) {
-    if (pendingRetryTimer) {
-      clearTimeout(pendingRetryTimer);
-      pendingRetryTimer = null;
-      pendingRetryKey = '';
-    }
+    clearPendingRetryTimers();
     return;
   }
 
@@ -4518,11 +5468,7 @@ ctx.syncSafeAutoApproveAndRetry = function syncSafeAutoApproveAndRetry() {
   syncErrorDiagnosticRecoveryBanner(errCard, errInfo, tm);
 
   if (!ctx.state.autoRetryInterrupted || !errInfo.retryable) {
-    if (pendingRetryTimer) {
-      clearTimeout(pendingRetryTimer);
-      pendingRetryTimer = null;
-      pendingRetryKey = '';
-    }
+    clearPendingRetryTimers();
     errCard
       .querySelectorAll(`[data-agyplus-ext="${AUTORETRY_BANNER_ATTR}"]`)
       .forEach((el) => el.remove());
@@ -4538,11 +5484,7 @@ ctx.syncSafeAutoApproveAndRetry = function syncSafeAutoApproveAndRetry() {
     return /^(Try again|Retry|重试|再试一次)$/i.test(t);
   });
   if (!retryBtn) {
-    if (pendingRetryTimer) {
-      clearTimeout(pendingRetryTimer);
-      pendingRetryTimer = null;
-      pendingRetryKey = '';
-    }
+    clearPendingRetryTimers();
     errCard
       .querySelectorAll(`[data-agyplus-ext="${AUTORETRY_BANNER_ATTR}"]`)
       .forEach((el) => el.remove());
@@ -4554,11 +5496,7 @@ ctx.syncSafeAutoApproveAndRetry = function syncSafeAutoApproveAndRetry() {
   const maxRetries = 3;
 
   if (usedRetries >= maxRetries || cancelledRetryIds.has(convoKey)) {
-    if (pendingRetryTimer) {
-      clearTimeout(pendingRetryTimer);
-      pendingRetryTimer = null;
-      pendingRetryKey = '';
-    }
+    clearPendingRetryTimers();
     return;
   }
 
@@ -4567,39 +5505,73 @@ ctx.syncSafeAutoApproveAndRetry = function syncSafeAutoApproveAndRetry() {
   const catTagZh = errInfo.labelZh ? `[${errInfo.labelZh}] ` : '';
   const catTagEn = errInfo.labelEn ? `[${errInfo.labelEn}] ` : '';
 
+  const formatCountdownText = (secLeft) =>
+    tmT(
+      `AGY+ ${catTagZh}将在 ${secLeft} 秒后自动重试 (${usedRetries + 1}/${maxRetries})`,
+      `AGY+ ${catTagEn}auto-retrying in ${secLeft}s (${usedRetries + 1}/${maxRetries})`
+    );
+
   let retryBanner = errCard.querySelector(`[data-agyplus-ext="${AUTORETRY_BANNER_ATTR}"]`);
-  const sig = `${convoKey}:${usedRetries + 1}:${errInfo.category}:${backoffSec}`;
+  const sig = `${convoKey}:${usedRetries + 1}:${errInfo.category}:${backoffSec}:${ctx.state.language}`;
   if (!retryBanner || retryBanner.getAttribute('data-agyplus-sig') !== sig) {
     if (retryBanner) retryBanner.remove();
     retryBanner = document.createElement('div');
     retryBanner.setAttribute('data-agyplus-ext', AUTORETRY_BANNER_ATTR);
     retryBanner.setAttribute('data-agyplus-sig', sig);
     retryBanner.setAttribute('translate', 'no');
-    retryBanner.style.cssText =
-      'margin-top:6px;padding:4px 9px;border-radius:7px;font-size:11.5px;background:rgba(56,189,248,0.14);color:#7dd3fc;border:1px solid rgba(56,189,248,0.3);display:flex;align-items:center;justify-content:space-between;cursor:pointer;';
-    retryBanner.textContent = tmT(
-      `🔄 AGY+ ${catTagZh}将在 ${backoffSec} 秒后自动重试 (${usedRetries + 1}/${maxRetries}) · 点击取消`,
-      `🔄 AGY+ ${catTagEn}auto-retrying in ${backoffSec}s (${usedRetries + 1}/${maxRetries}) · Click to cancel`
-    );
-    retryBanner.addEventListener('click', (e) => {
+    retryBanner.style.cssText = `margin-top:6px;padding:5px 10px;border-radius:8px;font-size:11.5px;font-weight:500;background:${TM_BG_ACCENT};color:${TM_COLOR_ACCENT};border:1px solid ${TM_BD_ACCENT};display:flex;align-items:center;justify-content:space-between;gap:8px;`;
+
+    const msgSpan = document.createElement('span');
+    msgSpan.style.cssText =
+      'display:inline-flex;align-items:center;gap:6px;min-width:0;font-variant-numeric:tabular-nums;';
+    const initialSecs = Math.max(1, Math.ceil(backoffMs / 1000));
+    msgSpan.innerHTML = `${TM_SVG_REFRESH(12)}<span data-agyplus-role="autoretry-countdown">${tmEsc(
+      formatCountdownText(initialSecs)
+    )}</span>`;
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.setAttribute('data-agyplus-role', 'autoretry-cancel-btn');
+    cancelBtn.style.cssText = `padding:2px 8px;border-radius:6px;font-size:11px;font-weight:600;background:var(--background);color:${TM_COLOR_ACCENT};border:1px solid ${TM_BD_ACCENT};cursor:pointer;flex-shrink:0;outline:none;`;
+    cancelBtn.textContent = tmT('取消', 'Cancel');
+    cancelBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
       cancelledRetryIds.add(convoKey);
-      if (pendingRetryTimer) {
-        clearTimeout(pendingRetryTimer);
-        pendingRetryTimer = null;
-      }
+      clearPendingRetryTimers();
       retryBanner.remove();
     });
+
+    retryBanner.appendChild(msgSpan);
+    retryBanner.appendChild(cancelBtn);
     errCard.appendChild(retryBanner);
   }
 
   if (pendingRetryKey !== sig) {
-    if (pendingRetryTimer) clearTimeout(pendingRetryTimer);
+    clearPendingRetryTimers();
     pendingRetryKey = sig;
+    pendingRetryDeadlineMs = Date.now() + backoffMs;
+
+    const updateCountdownLabel = () => {
+      const liveBanner = document.querySelector(`[data-agyplus-ext="${AUTORETRY_BANNER_ATTR}"]`);
+      const cdEl = liveBanner
+        ? liveBanner.querySelector('[data-agyplus-role="autoretry-countdown"]')
+        : null;
+      if (!cdEl) return;
+      const remMs = Math.max(0, pendingRetryDeadlineMs - Date.now());
+      const remSec = Math.max(1, Math.ceil(remMs / 1000));
+      const nextText = formatCountdownText(remSec);
+      if (cdEl.textContent !== nextText) {
+        cdEl.textContent = nextText;
+      }
+    };
+    updateCountdownLabel();
+
+    pendingRetryInterval = setInterval(updateCountdownLabel, 250);
+    window.__AGYPLUS_AUTOPILOT_RETRY_INTERVAL__ = pendingRetryInterval;
+
     pendingRetryTimer = setTimeout(() => {
-      pendingRetryTimer = null;
-      delete window.__AGYPLUS_AUTOPILOT_RETRY_TIMER__;
+      clearPendingRetryTimers();
       if (!ctx.state.autoRetryInterrupted || cancelledRetryIds.has(convoKey)) return;
       if (!retryBtn.isConnected) return;
       const liveText = extractNativeErrorCardText(errCard);
@@ -4617,6 +5589,7 @@ ctx.startTelemetryAndAutopilotLoop = function startTelemetryAndAutopilotLoop() {
   if (window.__AGYPLUS_TELEMETRY_TIMER__) {
     clearInterval(window.__AGYPLUS_TELEMETRY_TIMER__);
   }
+  clearPendingRetryTimers();
   ctx.syncComposerTelemetryPill();
   ctx.syncTurnTelemetryBadges();
   ctx.syncPromptSnippetsButtons();

@@ -13,6 +13,47 @@ let quotaPollTimer = null;
 let lastObservedBusyState = false;
 let quotaProbeFailed = false;
 let cachedOfficialQuotaRefresher = null;
+let quotaPopoverEscHandler = null;
+
+const QUOTA_TONE = {
+  accentFg: 'color-mix(in srgb, var(--primary, #2563eb) 80%, var(--foreground))',
+  accentBg: 'color-mix(in srgb, var(--primary, #2563eb) 12%, transparent)',
+  accentBorder: 'color-mix(in srgb, var(--primary, #2563eb) 36%, var(--border))',
+  accentCardBg: 'color-mix(in srgb, var(--primary, #2563eb) 5%, transparent)',
+  infoFg: 'color-mix(in srgb, #0284c7 80%, var(--foreground))',
+  successFg: 'color-mix(in srgb, #10b981 78%, var(--foreground))',
+  warnFg: 'color-mix(in srgb, #d97706 82%, var(--foreground))',
+  warnBg: 'rgba(217, 119, 6, 0.10)',
+  warnBorder: 'rgba(217, 119, 6, 0.34)',
+  dangerFg: 'color-mix(in srgb, #ef4444 82%, var(--foreground))',
+  dangerBg: 'rgba(239, 68, 68, 0.10)',
+  dangerBorder: 'rgba(239, 68, 68, 0.34)'
+};
+
+const QUOTA_CLOSE_SVG =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+const QUOTA_SWITCH_SVG =
+  '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>';
+
+function isQuotaColorfulMode() {
+  return (ctx.state && ctx.state.colorMode ? ctx.state.colorMode : 'off') !== 'off';
+}
+
+function bindQuotaTooltip(el, text) {
+  if (!el) return;
+  const tipText = String(text || '');
+  const hasAttach = Boolean(ctx.panelUi && typeof ctx.panelUi.attachTooltip === 'function');
+  const nextMode = hasAttach ? 'custom' : 'native';
+  if (el.__agyplusTipText === tipText && el.__agyplusTipMode === nextMode) return;
+  el.__agyplusTipText = tipText;
+  el.__agyplusTipMode = nextMode;
+  if (hasAttach) {
+    if (typeof el.removeAttribute === 'function') el.removeAttribute('title');
+    ctx.panelUi.attachTooltip(el, tipText);
+  } else {
+    el.title = tipText;
+  }
+}
 
 function qT(zh, en) {
   return ctx.state.language === 'en-US' ? en : zh;
@@ -293,9 +334,20 @@ function formatResetCountdown(resetMs) {
 }
 
 function getQuotaStatusColor(pct) {
-  if (pct >= 50) return '#34A853';
-  if (pct >= 20) return '#FBBC04';
-  return '#EA4335';
+  const colorful = isQuotaColorfulMode();
+  if (pct >= 50) {
+    return colorful
+      ? QUOTA_TONE.successFg
+      : 'color-mix(in srgb, #10b981 62%, var(--foreground))';
+  }
+  if (pct >= 20) {
+    return colorful
+      ? QUOTA_TONE.warnFg
+      : 'color-mix(in srgb, #d97706 68%, var(--foreground))';
+  }
+  return colorful
+    ? QUOTA_TONE.dangerFg
+    : 'color-mix(in srgb, #ef4444 74%, var(--foreground))';
 }
 
 function normalizeQuotaGroups(summaryResp, userStatusResp) {
@@ -391,14 +443,19 @@ function normalizeQuotaGroups(summaryResp, userStatusResp) {
 }
 
 async function fetchQuotaViaConnectRpc(force = false) {
-  const csrf = window.__APP_CONFIG__ && window.__APP_CONFIG__.csrfToken;
-  if (!csrf || typeof fetch !== 'function') return [];
+  if (typeof fetch !== 'function') return [];
+  const rawCsrf = window.__APP_CONFIG__ && window.__APP_CONFIG__.csrfToken;
+  const csrf = typeof rawCsrf === 'string' ? rawCsrf.trim() : '';
   const headers = {
-    'Content-Type': 'application/json',
-    'Connect-Protocol-Version': '1',
-    'x-codeium-csrf-token': String(csrf)
+    'content-type': 'application/json',
+    'connect-protocol-version': '1'
   };
+  if (csrf) {
+    headers['x-codeium-csrf-token'] = csrf;
+  }
+
   let summaryResp = null;
+  let authBlocked = false;
   try {
     const r = await fetch(
       '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary',
@@ -410,12 +467,14 @@ async function fetchQuotaViaConnectRpc(force = false) {
       }
     );
     if (r && r.ok) {
-      summaryResp = await r.json();
+      summaryResp = await r.json().catch(() => null);
+    } else if (r && (r.status === 401 || r.status === 403)) {
+      authBlocked = true;
     }
   } catch {}
 
   let userStatusResp = null;
-  if (!summaryResp?.response?.groups?.length) {
+  if (!authBlocked && !summaryResp?.response?.groups?.length) {
     try {
       const r2 = await fetch('/exa.language_server_pb.LanguageServerService/GetUserStatus', {
         method: 'POST',
@@ -424,7 +483,7 @@ async function fetchQuotaViaConnectRpc(force = false) {
         body: '{}'
       });
       if (r2 && r2.ok) {
-        userStatusResp = await r2.json();
+        userStatusResp = await r2.json().catch(() => null);
         if (userStatusResp?.userStatus) {
           window.__AGYPLUS_LAST_USER_STATUS__ = userStatusResp.userStatus;
         }
@@ -536,6 +595,23 @@ ctx.refreshOfficialModelSelectorQuota = async function refreshOfficialModelSelec
   return null;
 };
 
+function clampQuotaPopoverToViewport(card) {
+  if (!card || !card.isConnected || typeof card.getBoundingClientRect !== 'function') return;
+  const vh = window.innerHeight || 768;
+  const vw = window.innerWidth || 1024;
+  const cRect = card.getBoundingClientRect();
+  if (cRect.top < 12) {
+    card.style.bottom = '';
+    card.style.top = '12px';
+  } else if (cRect.bottom > vh - 12) {
+    card.style.top = '';
+    card.style.bottom = '12px';
+  }
+  if (cRect.right > vw - 12) {
+    card.style.left = `${Math.max(12, vw - cRect.width - 12)}px`;
+  }
+}
+
 ctx.syncOpenQuotaPopover = function syncOpenQuotaPopover() {
   const popBody = document.querySelector(
     `[data-agyplus-ext="${QUOTA_POPOVER_ATTR}"] [data-agyplus-role="quota-popover-body"]`
@@ -552,6 +628,8 @@ ctx.syncOpenQuotaPopover = function syncOpenQuotaPopover() {
   } else {
     popBody.innerHTML = buildQuotaRowsHtml([], highlightId);
   }
+  const card = popBody.parentElement;
+  if (card) clampQuotaPopoverToViewport(card);
 };
 
 ctx.invalidateAllQuotaCaches = async function invalidateAllQuotaCaches(
@@ -609,31 +687,38 @@ ctx.fetchQuotaData = async function fetchQuotaData(force = false, expectedEmail 
 
   const flight = (async () => {
     try {
-      let groups = await fetchQuotaViaConnectRpc(effectiveForce);
+      let groups = [];
       let resolvedEmail = curHostEmail;
       let latestUserStatusResp = null;
 
-      if (!groups || groups.length === 0) {
-        const svc = getQuotaAgentService();
-        if (svc) {
-          let summaryResp = null;
-          if (typeof svc.retrieveUserQuotaSummary === 'function') {
-            try {
-              summaryResp = await svc.retrieveUserQuotaSummary(
-                effectiveForce ? { forceRefresh: true } : {}
-              );
-            } catch {}
-          }
-          if (!summaryResp?.response?.groups?.length && typeof svc.getUserStatus === 'function') {
-            try {
-              latestUserStatusResp = await svc.getUserStatus({});
-            } catch {}
-          }
-          if (!resolvedEmail) {
-            resolvedEmail = resolveCurrentHostEmail(latestUserStatusResp);
-          }
-          groups = normalizeQuotaGroups(summaryResp, latestUserStatusResp);
+      // Primary path: React fiber agentService (uses host transport; works without renderer CSRF token)
+      const svc = getQuotaAgentService();
+      if (svc) {
+        let summaryResp = null;
+        if (typeof svc.retrieveUserQuotaSummary === 'function') {
+          try {
+            summaryResp = await svc.retrieveUserQuotaSummary(
+              effectiveForce ? { forceRefresh: true } : {}
+            );
+          } catch {}
         }
+        if (!summaryResp?.response?.groups?.length && typeof svc.getUserStatus === 'function') {
+          try {
+            latestUserStatusResp = await svc.getUserStatus({});
+            if (latestUserStatusResp?.userStatus) {
+              window.__AGYPLUS_LAST_USER_STATUS__ = latestUserStatusResp.userStatus;
+            }
+          } catch {}
+        }
+        if (!resolvedEmail) {
+          resolvedEmail = resolveCurrentHostEmail(latestUserStatusResp);
+        }
+        groups = normalizeQuotaGroups(summaryResp, latestUserStatusResp);
+      }
+
+      // Fallback path: same-origin Connect RPC (sends session cookies; CSRF header optional)
+      if (!groups || groups.length === 0) {
+        groups = await fetchQuotaViaConnectRpc(effectiveForce);
       }
 
       if (reqGen !== quotaGeneration) {
@@ -764,10 +849,12 @@ function buildAiCreditsRowHtml() {
   }
   if (!valueText) return '';
 
+  const colorful = isQuotaColorfulMode();
+  const valColor = colorful ? QUOTA_TONE.infoFg : 'var(--foreground)';
   const tipAttr = subParts.length > 0 ? ` title="${qEsc(subParts.join(' · '))}"` : '';
-  return `<div data-agyplus-role="quota-ai-credits-row"${tipAttr} style="padding:7px 10px;border-radius:10px;border:1px solid var(--border, rgba(255,255,255,0.08));background:rgba(148,163,184,0.04);display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="font-size:11.5px;font-weight:600;color:var(--foreground);">${qEsc(
+  return `<div data-agyplus-role="quota-ai-credits-row"${tipAttr} style="padding:7px 10px;border-radius:10px;border:1px solid var(--border);background:rgba(148,163,184,0.04);display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="font-size:11.5px;font-weight:600;color:var(--foreground);">${qEsc(
     qT('AI 积分 (Credits)', 'AI Credits')
-  )}</span><span style="font-size:11.5px;font-weight:600;color:#38bdf8;font-variant-numeric:tabular-nums;white-space:nowrap;">${qEsc(
+  )}</span><span style="font-size:11.5px;font-weight:600;color:${valColor};font-variant-numeric:tabular-nums;white-space:nowrap;">${qEsc(
     valueText
   )}</span></div>`;
 }
@@ -780,18 +867,23 @@ function buildQuotaRowsHtml(groups, highlightGroupId) {
     )}</div>`;
   }
 
+  const colorful = isQuotaColorfulMode();
   const poolsHtml = groups
     .map((g) => {
       const isCurrent = g.id === highlightGroupId;
       const title = qT(g.zhTitle, g.enTitle);
       const forecastStr = estimatePoolBurnForecast(quotaCache?.accountEmail, g);
+      const forecastBg = colorful ? QUOTA_TONE.warnBg : 'var(--secondary)';
+      const forecastFg = colorful ? QUOTA_TONE.warnFg : 'var(--muted-foreground)';
       const forecastHtml = forecastStr
-        ? `<span data-agyplus-role="quota-burn-forecast" style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(245,158,11,0.14);color:#fbbf24;font-weight:500;font-variant-numeric:tabular-nums;">${qEsc(
+        ? `<span data-agyplus-role="quota-burn-forecast" style="font-size:10px;padding:1px 5px;border-radius:4px;background:${forecastBg};color:${forecastFg};font-weight:500;font-variant-numeric:tabular-nums;">${qEsc(
             forecastStr
           )}</span>`
         : '';
+      const badgeBg = colorful ? QUOTA_TONE.accentBg : 'var(--secondary)';
+      const badgeFg = colorful ? QUOTA_TONE.accentFg : 'var(--foreground)';
       const badgeHtml = isCurrent
-        ? `<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(66,133,244,0.18);color:#60a5fa;font-weight:500;">${qT(
+        ? `<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:${badgeBg};color:${badgeFg};font-weight:500;">${qT(
             '当前模型',
             'Active'
           )}</span>`
@@ -819,24 +911,31 @@ function buildQuotaRowsHtml(groups, highlightGroupId) {
           const labelStyle = isBinding
             ? 'color:var(--foreground);font-weight:500;'
             : 'color:var(--muted-foreground);';
+          const bindingDotHtml = isBinding
+            ? `<span aria-hidden="true" style="width:5px;height:5px;border-radius:9999px;background:${color};display:inline-block;flex-shrink:0;"></span>`
+            : '';
           const rowAttr = blockedByWeek
             ? ` title="${qEsc(qT('受周度限额 0% 限制', 'Blocked by 0% weekly limit'))}"`
             : '';
           const rowOpacity = blockedByWeek ? 'opacity:0.52;' : '';
-          return `<div${rowAttr} style="display:flex;flex-direction:column;gap:4px;${rowOpacity}"><div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;"><span style="${labelStyle}">${
-            isBinding ? '▸ ' : ''
-          }${label}</span><span style="display:inline-flex;align-items:center;gap:6px;"><span style="color:var(--muted-foreground);font-size:10px;">${resetStr}</span><span style="font-variant-numeric:tabular-nums;font-weight:600;color:${color};min-width:32px;text-align:right;">${pctStr}</span></span></div><div style="width:100%;height:5px;border-radius:9999px;background:rgba(148,163,184,0.18);overflow:hidden;"><div style="width:${Math.max(
+          return `<div${rowAttr} style="display:flex;flex-direction:column;gap:4px;${rowOpacity}"><div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;"><span style="display:inline-flex;align-items:center;gap:5px;${labelStyle}">${bindingDotHtml}<span>${label}</span></span><span style="display:inline-flex;align-items:center;gap:6px;"><span style="color:var(--muted-foreground);font-size:10px;">${resetStr}</span><span style="font-variant-numeric:tabular-nums;font-weight:600;color:${color};min-width:32px;text-align:right;">${pctStr}</span></span></div><div style="width:100%;height:5px;border-radius:9999px;background:rgba(148,163,184,0.18);overflow:hidden;"><div style="width:${Math.max(
             2,
             b.pct
           )}%;height:100%;border-radius:9999px;background:${color};transition:width 240ms ease;"></div></div></div>`;
         })
         .join('');
 
-      return `<div style="padding:8px 10px;border-radius:10px;border:1px solid ${
-        isCurrent ? 'rgba(66,133,244,0.34)' : 'var(--border, rgba(255,255,255,0.08))'
-      };background:${
-        isCurrent ? 'rgba(66,133,244,0.06)' : 'rgba(148,163,184,0.04)'
-      };display:flex;flex-direction:column;gap:7px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;"><span style="font-size:12px;font-weight:600;color:var(--foreground);">${qEsc(
+      const cardBorder = isCurrent
+        ? colorful
+          ? QUOTA_TONE.accentBorder
+          : 'color-mix(in srgb, var(--foreground) 22%, var(--border))'
+        : 'var(--border)';
+      const cardBg = isCurrent
+        ? colorful
+          ? QUOTA_TONE.accentCardBg
+          : 'color-mix(in srgb, var(--secondary) 55%, transparent)'
+        : 'rgba(148,163,184,0.04)';
+      return `<div style="padding:8px 10px;border-radius:10px;border:1px solid ${cardBorder};background:${cardBg};display:flex;flex-direction:column;gap:7px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;"><span style="font-size:12px;font-weight:600;color:var(--foreground);">${qEsc(
         title
       )}</span>${headerRight}</div>${bucketHtml}</div>`;
     })
@@ -846,6 +945,10 @@ function buildQuotaRowsHtml(groups, highlightGroupId) {
 }
 
 ctx.closeQuotaPopover = function closeQuotaPopover() {
+  if (quotaPopoverEscHandler && typeof window.removeEventListener === 'function') {
+    window.removeEventListener('keydown', quotaPopoverEscHandler, true);
+    quotaPopoverEscHandler = null;
+  }
   document.querySelectorAll(`[data-agyplus-ext="${QUOTA_POPOVER_ATTR}"]`).forEach((el) => el.remove());
 };
 
@@ -862,26 +965,30 @@ ctx.openQuotaPopover = function openQuotaPopover(anchorEl, activeModelName = '')
   card.setAttribute('data-browser-occluder', 'true');
   card.className = 'bg-background text-foreground rounded-xl border border-border shadow-2xl select-none';
   card.style.cssText =
-    'position:fixed;width:292px;padding:12px;display:flex;flex-direction:column;gap:10px;font-size:12px;z-index:5121;box-shadow:0 20px 48px -10px rgba(0,0,0,0.58);';
+    'position:fixed;width:292px;max-height:calc(100vh - 24px);overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:10px;font-size:12px;z-index:5121;box-shadow:0 16px 38px -10px rgba(0,0,0,0.28);';
 
+  const vw = window.innerWidth || 1024;
+  const vh = window.innerHeight || 768;
   const rect = anchorEl
     ? anchorEl.getBoundingClientRect()
-    : { left: 120, top: window.innerHeight - 80 };
-  const bottomPx = Math.max(12, window.innerHeight - rect.top + 8);
-  const leftPx = Math.max(12, Math.min(window.innerWidth - 304, rect.left));
+    : { left: 120, top: vh - 80 };
+  const bottomPx = Math.max(12, Math.min(vh - 64, vh - rect.top + 8));
+  const leftPx = Math.max(12, Math.min(vw - 304, rect.left));
   card.style.bottom = `${bottomPx}px`;
   card.style.left = `${leftPx}px`;
 
   const header = document.createElement('div');
-  header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
+  header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;';
 
   const titleSpan = document.createElement('span');
   titleSpan.style.cssText = 'font-size:13px;font-weight:600;color:var(--foreground);';
-  titleSpan.textContent = qT('模型配额实时监控', 'Model Quota Pools');
+  titleSpan.textContent = qT('模型配额', 'Model Quotas');
 
+  const refreshTip = qT('立即刷新配额', 'Refresh quota now');
   const refreshBtn = document.createElement('button');
   refreshBtn.type = 'button';
-  refreshBtn.title = qT('立即刷新配额', 'Refresh quota now');
+  refreshBtn.setAttribute('aria-label', refreshTip);
+  bindQuotaTooltip(refreshBtn, refreshTip);
   refreshBtn.className =
     'inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer border-none bg-transparent outline-none transition-colors';
   refreshBtn.style.cssText = 'width:24px;height:24px;';
@@ -903,13 +1010,42 @@ ctx.openQuotaPopover = function openQuotaPopover(anchorEl, activeModelName = '')
         'Loading live quota…'
       )}</div>`;
 
-  const doRefresh = async (force) => {
+  let refreshSpinAnim = null;
+  const setRefreshingSpin = (spinning) => {
     const svg = refreshBtn.querySelector('svg');
-    if (svg) svg.classList.add('animate-spin');
-    const data = await ctx.fetchQuotaData(force);
-    if (svg) svg.classList.remove('animate-spin');
-    if (body.isConnected) {
-      body.innerHTML = buildQuotaRowsHtml(data?.groups || [], highlightId);
+    if (refreshSpinAnim) {
+      try {
+        refreshSpinAnim.cancel();
+      } catch {}
+      refreshSpinAnim = null;
+    }
+    if (!svg) return;
+    if (spinning) {
+      if (typeof svg.animate === 'function') {
+        try {
+          refreshSpinAnim = svg.animate(
+            [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
+            { duration: 750, iterations: Infinity, easing: 'linear' }
+          );
+          return;
+        } catch {}
+      }
+      svg.setAttribute('data-agyplus-spinning', '1');
+    } else {
+      svg.removeAttribute('data-agyplus-spinning');
+    }
+  };
+
+  const doRefresh = async (force) => {
+    setRefreshingSpin(true);
+    try {
+      const data = await ctx.fetchQuotaData(force);
+      if (body.isConnected) {
+        body.innerHTML = buildQuotaRowsHtml(data?.groups || [], highlightId);
+        clampQuotaPopoverToViewport(card);
+      }
+    } finally {
+      setRefreshingSpin(false);
     }
   };
 
@@ -929,7 +1065,17 @@ ctx.openQuotaPopover = function openQuotaPopover(anchorEl, activeModelName = '')
     if (e.target === overlay) ctx.closeQuotaPopover();
   });
 
+  quotaPopoverEscHandler = (e) => {
+    if (e && e.key === 'Escape') {
+      ctx.closeQuotaPopover();
+    }
+  };
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('keydown', quotaPopoverEscHandler, true);
+  }
+
   document.body.appendChild(overlay);
+  clampQuotaPopoverToViewport(card);
   doRefresh(!cacheMatchesHost);
 };
 
@@ -1066,8 +1212,8 @@ function syncSingleComposerQuotaPill(cardEl) {
     if (pill.getAttribute('data-agyplus-sig') !== 'loading') {
       pill.setAttribute('data-agyplus-sig', 'loading');
       pill.innerHTML = `<span style="width:6px;height:6px;border-radius:9999px;background:rgba(148,163,184,0.5);display:inline-block;"></span><span data-agyplus-part="quota-val" style="opacity:0.65;">--%</span>`;
-      pill.title = qT('点击查看实时模型配额', 'Click to view model quota');
     }
+    bindQuotaTooltip(pill, qT('点击查看实时模型配额', 'Click to view model quota'));
     return;
   }
 
@@ -1076,12 +1222,13 @@ function syncSingleComposerQuotaPill(cardEl) {
   const rawPct = bindingBucket ? bindingBucket.pct : matchedGroup.bindingPct;
   const pct = Math.round(rawPct);
   const color = getQuotaStatusColor(rawPct);
+  const colorMode = ctx.state.colorMode || 'off';
   const periodTag = isWeeklyBinding ? qT('周', 'W') : '5h';
   const nextTitle = buildQuotaPillTooltip(matchedGroup, bindingBucket);
   const isCjkPeriod = isWeeklyBinding && ctx.state.language !== 'en-US';
-  const nextSig = `v4:${quotaCache?.accountEmail || ''}:${groupId}:${
+  const nextSig = `v5:${quotaCache?.accountEmail || ''}:${groupId}:${
     isWeeklyBinding ? 'w' : '5h'
-  }:${pct}:${ctx.state.language}`;
+  }:${pct}:${ctx.state.language}:${colorMode}`;
 
   if (pill.getAttribute('data-agyplus-sig') !== nextSig) {
     pill.setAttribute('data-agyplus-sig', nextSig);
@@ -1090,11 +1237,9 @@ function syncSingleComposerQuotaPill(cardEl) {
       isCjkPeriod ? 'position:relative;top:-0.06em;' : ''
     }`;
     const valStyle = pct < 20 ? ` style="color:${color};font-weight:600;"` : ' style="font-weight:500;"';
-    pill.innerHTML = `<span data-agyplus-part="quota-period" style="${periodStyle}">${periodTag}</span><span style="width:6px;height:6px;border-radius:9999px;background:${color};box-shadow:0 0 5px ${color}88;display:inline-block;flex-shrink:0;"></span><span data-agyplus-part="quota-val"${valStyle}>${pct}%</span>`;
+    pill.innerHTML = `<span data-agyplus-part="quota-period" style="${periodStyle}">${periodTag}</span><span style="width:6px;height:6px;border-radius:9999px;background:${color};display:inline-block;flex-shrink:0;"></span><span data-agyplus-part="quota-val"${valStyle}>${pct}%</span>`;
   }
-  if (pill.title !== nextTitle) {
-    pill.title = nextTitle;
-  }
+  bindQuotaTooltip(pill, nextTitle);
 
   syncComposerLowQuotaBanner(cardEl, groupId, matchedGroup, pct, bindingBucket);
 }
@@ -1134,14 +1279,17 @@ function syncComposerLowQuotaBanner(cardEl, groupId, matchedGroup, pct, bindingB
   }
 
   const isWeekly = Boolean(bindingBucket && !bindingBucket.isFiveHour);
-  const sig = `${dismissKey}:${isWeekly ? 'w' : '5h'}:${pct}:${rec.poolPct}:${ctx.state.language}`;
+  const colorMode = ctx.state.colorMode || 'off';
+  const sig = `${dismissKey}:${isWeekly ? 'w' : '5h'}:${pct}:${rec.poolPct}:${ctx.state.language}:${colorMode}`;
   if (existing && existing.getAttribute('data-agyplus-sig') === sig) {
     return;
   }
   if (existing) existing.remove();
 
+  const colorful = isQuotaColorfulMode();
   const isExhausted = bindingBucket ? bindingBucket.pct <= 0 : pct <= 0;
-  const accentColor = isExhausted ? '#ef4444' : '#f59e0b';
+  const accentColor = isExhausted ? QUOTA_TONE.dangerFg : QUOTA_TONE.warnFg;
+  const bannerBg = isExhausted ? QUOTA_TONE.dangerBg : QUOTA_TONE.warnBg;
   const poolTitle = groupId === 'gemini' ? 'Gemini' : 'Claude / GPT';
   const periodZh = isWeekly ? '周' : '5h ';
   const periodEn = isWeekly ? 'weekly ' : '5h ';
@@ -1151,16 +1299,14 @@ function syncComposerLowQuotaBanner(cardEl, groupId, matchedGroup, pct, bindingB
   banner.setAttribute('data-agyplus-ignore', '1');
   banner.setAttribute('translate', 'no');
   banner.setAttribute('data-agyplus-sig', sig);
-  banner.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border,rgba(148,163,184,0.2));background:${
-    isExhausted ? 'rgba(239,68,68,0.08)' : 'rgba(245,158,11,0.08)'
-  };border-top-left-radius:11px;border-top-right-radius:11px;font-size:11.5px;user-select:none;`;
+  banner.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);background:${bannerBg};border-top-left-radius:11px;border-top-right-radius:11px;font-size:11.5px;user-select:none;`;
 
   const left = document.createElement('div');
   left.style.cssText =
     'display:flex;align-items:center;gap:6px;min-width:0;flex:1;overflow:hidden;';
 
   const dot = document.createElement('span');
-  dot.style.cssText = `width:6px;height:6px;border-radius:9999px;background:${accentColor};box-shadow:0 0 6px ${accentColor};flex-shrink:0;`;
+  dot.style.cssText = `width:6px;height:6px;border-radius:9999px;background:${accentColor};flex-shrink:0;`;
 
   const textSpan = document.createElement('span');
   textSpan.style.cssText =
@@ -1181,28 +1327,35 @@ function syncComposerLowQuotaBanner(cardEl, groupId, matchedGroup, pct, bindingB
   const right = document.createElement('div');
   right.style.cssText = 'display:inline-flex;align-items:center;gap:5px;flex-shrink:0;';
 
+  const switchTip = qT('一键热切至此账号', 'Hot-switch to this account');
   const switchBtn = document.createElement('button');
   switchBtn.type = 'button';
   switchBtn.setAttribute('data-agyplus-role', 'quota-banner-switch-btn');
-  switchBtn.title = qT('一键热切至此账号', 'Hot-switch to this account');
-  switchBtn.style.cssText =
-    'height:22px;padding:0 8px;border-radius:6px;border:1px solid rgba(49,134,255,0.45);background:rgba(49,134,255,0.16);color:#60a5fa;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
-  switchBtn.textContent = qT('⚡ 立即热切', '⚡ Switch Now');
+  switchBtn.setAttribute('aria-label', switchTip);
+  bindQuotaTooltip(switchBtn, switchTip);
+  const swBorder = colorful ? QUOTA_TONE.accentBorder : 'var(--border)';
+  const swBg = colorful ? QUOTA_TONE.accentBg : 'var(--secondary)';
+  const swFg = colorful ? QUOTA_TONE.accentFg : 'var(--foreground)';
+  switchBtn.style.cssText = `height:22px;padding:0 8px;border-radius:6px;border:1px solid ${swBorder};background:${swBg};color:${swFg};font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:4px;`;
+  switchBtn.innerHTML = `${QUOTA_SWITCH_SVG}<span>${qEsc(qT('立即热切', 'Switch Now'))}</span>`;
   switchBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
     if (typeof ctx.triggerSeamlessAccountSwitch === 'function') {
-      ctx.triggerSeamlessAccountSwitch(rec.account.id, 'both');
+      const targetScope = ctx.vaultState?.switchScope || 'both';
+      ctx.triggerSeamlessAccountSwitch(rec.account.id, targetScope);
     }
   });
 
+  const dismissTip = qT('忽略本次提醒', 'Dismiss alert');
   const dismissBtn = document.createElement('button');
   dismissBtn.type = 'button';
   dismissBtn.setAttribute('data-agyplus-role', 'quota-banner-dismiss-btn');
-  dismissBtn.title = qT('忽略本次提醒', 'Dismiss alert');
+  dismissBtn.setAttribute('aria-label', dismissTip);
+  bindQuotaTooltip(dismissBtn, dismissTip);
   dismissBtn.style.cssText =
-    'width:20px;height:20px;border-radius:5px;border:none;background:transparent;color:var(--muted-foreground);font-size:13px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;';
-  dismissBtn.textContent = '×';
+    'width:20px;height:20px;border-radius:5px;border:none;background:transparent;color:var(--muted-foreground);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;';
+  dismissBtn.innerHTML = QUOTA_CLOSE_SVG;
   dismissBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -1263,3 +1416,8 @@ ctx.startQuotaMonitorLoop = function startQuotaMonitorLoop() {
 
   window.__AGYPLUS_QUOTA_TIMER__ = quotaPollTimer;
 };
+
+window.__AGYPLUS_OPT_CLEANUPS__ = window.__AGYPLUS_OPT_CLEANUPS__ || [];
+window.__AGYPLUS_OPT_CLEANUPS__.push(() => {
+  ctx.closeQuotaPopover?.();
+});

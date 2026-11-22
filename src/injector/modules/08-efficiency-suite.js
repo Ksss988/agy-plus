@@ -3,13 +3,73 @@ const DRAFT_QUEUE_BTN_ATTR = 'draft-queue-add-btn';
 const CONVO_TOOLS_ATTR = 'convo-quick-tools';
 const CONVO_TOAST_ATTR = 'convo-tools-toast';
 const CONVO_OUTLINE_POPOVER_ATTR = 'convo-outline-popover';
+const CONVO_MORE_MENU_ATTR = 'convo-tools-more-menu';
+const EFF_COMPOSER_RIGHT_SLOT_ATTR = 'composer-right-slot';
 const IS_MAC_PLATFORM = /mac|iphone|ipad|ipod/i.test(
   (typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || ''
 );
 
+const EFF_TONE = {
+  accent: 'var(--agyplus-accent, color-mix(in srgb, #2563eb 78%, var(--foreground, #18181b)))',
+  accentBg: 'color-mix(in srgb, var(--agyplus-accent, #2563eb) 13%, transparent)',
+  accentBorder: 'color-mix(in srgb, var(--agyplus-accent, #2563eb) 34%, var(--border, transparent))',
+  success: 'var(--agyplus-success, color-mix(in srgb, #16a34a 78%, var(--foreground, #18181b)))',
+  successBg: 'color-mix(in srgb, var(--agyplus-success, #16a34a) 13%, transparent)',
+  successBorder: 'color-mix(in srgb, var(--agyplus-success, #16a34a) 34%, var(--border, transparent))',
+  warning: 'var(--agyplus-warning, color-mix(in srgb, #d97706 82%, var(--foreground, #18181b)))',
+  warningBg: 'color-mix(in srgb, var(--agyplus-warning, #d97706) 13%, transparent)',
+  warningBorder: 'color-mix(in srgb, var(--agyplus-warning, #d97706) 36%, var(--border, transparent))',
+  danger: 'var(--agyplus-danger, color-mix(in srgb, #dc2626 80%, var(--foreground, #18181b)))',
+  dangerBg: 'color-mix(in srgb, var(--agyplus-danger, #dc2626) 13%, transparent)',
+  dangerBorder: 'color-mix(in srgb, var(--agyplus-danger, #dc2626) 36%, var(--border, transparent))',
+  shadowPop: 'var(--agyplus-shadow-pop, 0 14px 36px -8px rgba(0,0,0,0.38))'
+};
+
+const EFF_ICONS = {
+  close: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
+  chevronUp: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>`,
+  chevronDown: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
+  check: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+  copy: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`,
+  download: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`,
+  terminal: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
+  more: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/><circle cx="5" cy="12" r="1.2"/></svg>`,
+  trash: `<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>`,
+  outline: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>`,
+  top: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/><path d="M6 6h12"/></svg>`
+};
+
+function effColorMode() {
+  return (ctx.state && !ctx.state.nativePreviewMode && ctx.state.colorMode) || 'off';
+}
+
+function isEffColorful() {
+  return effColorMode() !== 'off';
+}
+
+function applyEffTooltip(el, text) {
+  if (!el) return;
+  const next = String(text || '');
+  if (el.getAttribute && el.getAttribute('data-agyplus-tip-text') === next) return;
+  if (el.setAttribute) {
+    el.setAttribute('data-agyplus-tip-text', next);
+    if (next) el.setAttribute('aria-label', next);
+  }
+  if (ctx.panelUi && typeof ctx.panelUi.attachTooltip === 'function') {
+    ctx.panelUi.attachTooltip(el, next);
+    if (el.hasAttribute && el.hasAttribute('title')) el.removeAttribute('title');
+  } else if (el.title !== next) {
+    el.title = next;
+  }
+}
+
 const draftQueuesByConvo = new Map();
+const pendingStopConfirmMap = new Map();
 let autoSendPaused = false;
 let autoSendPendingTimer = null;
+let sidebarMonitorDocClickHandler = null;
+let convoToolsMoreDocClickHandler = null;
+let convoToolsMoreEscHandler = null;
 
 let busyRunStartedAt = 0;
 let wasAgentRunning = false;
@@ -198,9 +258,11 @@ function renderQueueStripOnCard(cardEl) {
     return;
   }
 
+  const colorful = isEffColorful();
   const sig = JSON.stringify({
     paused: autoSendPaused,
     lang: ctx.state.language,
+    cm: effColorMode(),
     items: queue.map((q) => ({ id: q.id, t: q.text.slice(0, 60) }))
   });
 
@@ -210,34 +272,54 @@ function renderQueueStripOnCard(cardEl) {
     bar = document.createElement('div');
     bar.setAttribute('data-agyplus-ext', DRAFT_QUEUE_BAR_ATTR);
     bar.setAttribute('translate', 'no');
-    bar.style.cssText =
-      'margin:4px 6px 2px;padding:6px 8px;border-radius:10px;border:1px solid var(--border, rgba(255,255,255,0.1));background:rgba(66,133,244,0.06);display:flex;flex-direction:column;gap:5px;font-size:12px;';
     cardEl.insertBefore(bar, cardEl.firstElementChild);
   }
+  bar.style.cssText = [
+    'margin:4px 6px 2px',
+    'padding:6px 8px',
+    'border-radius:10px',
+    `border:1px solid ${colorful ? EFF_TONE.accentBorder : 'var(--border, rgba(148,163,184,0.22))'}`,
+    `background:${colorful ? EFF_TONE.accentBg : 'var(--secondary, rgba(148,163,184,0.08))'}`,
+    'display:flex',
+    'flex-direction:column',
+    'gap:5px',
+    'font-size:12px',
+    'max-height:132px',
+    'overflow-y:auto'
+  ].join(';');
   bar.setAttribute('data-agyplus-sig', sig);
-  bar.innerHTML = '';
+  bar.textContent = '';
 
   const header = document.createElement('div');
-  header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
+  header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;';
 
   const leftTitle = document.createElement('span');
-  leftTitle.style.cssText =
-    'font-size:11px;font-weight:600;color:#60a5fa;display:inline-flex;align-items:center;gap:5px;';
+  leftTitle.style.cssText = `font-size:11px;font-weight:600;color:${
+    colorful ? EFF_TONE.accent : 'var(--foreground, #f4f4f5)'
+  };display:inline-flex;align-items:center;gap:5px;`;
   leftTitle.textContent = `${effT('待发指令队列', 'Queued Prompts')} (${queue.length})`;
 
   const rightControls = document.createElement('div');
-  rightControls.style.cssText = 'display:inline-flex;align-items:center;gap:6px;';
+  rightControls.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-shrink:0;';
 
   const pauseBtn = document.createElement('button');
   pauseBtn.type = 'button';
-  pauseBtn.className =
-    'rounded px-1.5 py-0.5 text-xs cursor-pointer border-none outline-none transition-colors';
-  pauseBtn.style.cssText = `font-size:10.5px;background:${
-    autoSendPaused ? 'rgba(251,188,4,0.18)' : 'rgba(52,168,83,0.18)'
-  };color:${autoSendPaused ? '#fbbc04' : '#34a853'};`;
-  pauseBtn.textContent = autoSendPaused
-    ? effT('已暂停自动连发', 'Paused')
-    : effT('回合结束自动发送', 'Auto-Send On');
+  pauseBtn.setAttribute('data-agyplus-role', 'draft-queue-pause-btn');
+  pauseBtn.className = 'rounded px-1.5 py-0.5 text-xs cursor-pointer outline-none transition-colors';
+  if (colorful) {
+    pauseBtn.style.cssText = `font-size:10.5px;height:20px;padding:0 7px;border-radius:5px;background:${
+      autoSendPaused ? EFF_TONE.warningBg : EFF_TONE.successBg
+    };color:${autoSendPaused ? EFF_TONE.warning : EFF_TONE.success};border:1px solid ${
+      autoSendPaused ? EFF_TONE.warningBorder : EFF_TONE.successBorder
+    };font-weight:500;`;
+  } else {
+    pauseBtn.style.cssText = `font-size:10.5px;height:20px;padding:0 7px;border-radius:5px;background:${
+      autoSendPaused ? 'transparent' : 'var(--background, rgba(148,163,184,0.14))'
+    };color:${
+      autoSendPaused ? 'var(--muted-foreground, #a1a1aa)' : 'var(--foreground, #f4f4f5)'
+    };border:1px solid var(--border, rgba(148,163,184,0.28));font-weight:500;`;
+  }
+  pauseBtn.textContent = autoSendPaused ? effT('已暂停', 'Paused') : effT('自动连发', 'Auto-Send');
   pauseBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -245,7 +327,23 @@ function renderQueueStripOnCard(cardEl) {
     ctx.syncDraftQueueUi();
   });
 
+  const clearBtn = document.createElement('button');
+  clearBtn.type = 'button';
+  clearBtn.setAttribute('data-agyplus-role', 'draft-queue-clear-btn');
+  clearBtn.className =
+    'inline-flex items-center gap-1 rounded px-1.5 text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer border-none bg-transparent outline-none transition-colors';
+  clearBtn.style.cssText = 'font-size:10.5px;height:20px;padding:0 5px;border-radius:5px;';
+  clearBtn.innerHTML = `${EFF_ICONS.trash}<span>${effT('清空', 'Clear')}</span>`;
+  applyEffTooltip(clearBtn, effT('清空待发队列', 'Clear queued prompts'));
+  clearBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    queue.length = 0;
+    ctx.syncDraftQueueUi();
+  });
+
   rightControls.appendChild(pauseBtn);
+  rightControls.appendChild(clearBtn);
   header.appendChild(leftTitle);
   header.appendChild(rightControls);
   bar.appendChild(header);
@@ -255,40 +353,58 @@ function renderQueueStripOnCard(cardEl) {
   queue.forEach((item, idx) => {
     const row = document.createElement('div');
     row.style.cssText =
-      'display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 6px;border-radius:6px;background:var(--background, rgba(0,0,0,0.22));';
+      'display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 6px;border-radius:6px;background:var(--background, rgba(0,0,0,0.22));border:1px solid var(--border, rgba(148,163,184,0.16));flex-shrink:0;';
 
     const txtSpan = document.createElement('span');
     txtSpan.className = 'truncate flex-1 text-foreground';
-    txtSpan.style.fontSize = '11.5px';
+    txtSpan.style.cssText = 'font-size:11.5px;min-width:0;';
     const cleanItemText = item.text.replace(/\s+/g, ' ');
     txtSpan.textContent = `${idx + 1}. ${cleanItemText}`;
-    txtSpan.title = cleanItemText.length > 42 ? `${cleanItemText.slice(0, 42)}…` : cleanItemText;
+    txtSpan.title = cleanItemText;
 
     const actions = document.createElement('div');
-    actions.style.cssText = 'display:inline-flex;align-items:center;gap:3px;shrink:0;';
+    actions.style.cssText = 'display:inline-flex;align-items:center;gap:3px;flex-shrink:0;';
 
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
-    editBtn.title = effT('取回编辑', 'Edit draft');
+    editBtn.setAttribute('data-agyplus-role', 'draft-queue-edit-btn');
+    applyEffTooltip(
+      editBtn,
+      effT('取回编辑（输入框非空时自动与当前草稿互换）', 'Edit draft (swaps with current input if non-empty)')
+    );
     editBtn.className =
-      'rounded px-1.5 py-0.5 text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer border-none bg-transparent outline-none';
+      'rounded px-1.5 py-0.5 text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer border-none bg-transparent outline-none transition-colors';
     editBtn.style.fontSize = '10.5px';
     editBtn.textContent = effT('取回', 'Edit');
     editBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      queue.splice(idx, 1);
+      const currentText = readPlainComposerText(ed);
+      if (currentText.length > 0) {
+        const lex = ed?.__lexicalEditor;
+        const currentState =
+          lex && typeof lex.getEditorState === 'function' ? lex.getEditorState() : null;
+        queue.splice(idx, 1, {
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          text: currentText,
+          editorState: currentState,
+          createdAt: Date.now()
+        });
+      } else {
+        queue.splice(idx, 1);
+      }
       restoreQueueItemIntoComposer(ed, item);
       ctx.syncDraftQueueUi();
     });
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
-    delBtn.title = effT('移除此条', 'Remove');
+    delBtn.setAttribute('data-agyplus-role', 'draft-queue-remove-btn');
+    applyEffTooltip(delBtn, effT('移除此条', 'Remove'));
     delBtn.className =
-      'rounded px-1.5 py-0.5 text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer border-none bg-transparent outline-none';
-    delBtn.style.fontSize = '11px';
-    delBtn.textContent = '×';
+      'inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer border-none bg-transparent outline-none transition-colors';
+    delBtn.style.cssText = 'width:20px;height:20px;padding:0;';
+    delBtn.innerHTML = EFF_ICONS.close;
     delBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -332,8 +448,11 @@ function syncQueueButtonOnCard(cardEl) {
       ctx.enqueueCurrentComposerDraft(cardEl);
     });
 
+    const rightSlot = rightGroup.querySelector(`[data-agyplus-ext="${EFF_COMPOSER_RIGHT_SLOT_ATTR}"]`);
     const optBar = rightGroup.querySelector('[data-agyplus-ext="prompt-optimizer-bar"]');
-    if (optBar) {
+    if (rightSlot && rightSlot.parentElement === rightGroup) {
+      rightGroup.insertBefore(qBtn, rightSlot);
+    } else if (optBar && optBar.parentElement === rightGroup) {
       rightGroup.insertBefore(qBtn, optBar);
     } else if (rightGroup.lastElementChild) {
       rightGroup.insertBefore(qBtn, rightGroup.lastElementChild);
@@ -356,7 +475,7 @@ function syncQueueButtonOnCard(cardEl) {
     `加入待发队列 (${IS_MAC_PLATFORM ? '⌥Q' : 'Alt+Q'})`,
     `Add to queue (${IS_MAC_PLATFORM ? '⌥Q' : 'Alt+Q'})`
   );
-  if (qBtn.title !== nextTitle) qBtn.title = nextTitle;
+  applyEffTooltip(qBtn, nextTitle);
 }
 
 function tryFlushNextQueuedDraft() {
@@ -424,18 +543,36 @@ ctx.syncDraftQueueUi = function syncDraftQueueUi() {
   }
 };
 
-// === Conversation Quick Toolbar: Jump Top / Jump Bottom / Copy & Export Markdown ===
-function showConvoToolToast(anchorParent, msg) {
+// === Conversation Quick Toolbar: Outline / Jump Top / Copy MD / Export & More Menu ===
+function showConvoToolToast(anchorParent, msg, isError = false) {
   document.querySelectorAll(`[data-agyplus-ext="${CONVO_TOAST_ATTR}"]`).forEach((n) => n.remove());
   if (!anchorParent) return;
   const toast = document.createElement('div');
   toast.setAttribute('data-agyplus-ext', CONVO_TOAST_ATTR);
+  toast.setAttribute('data-browser-occluder', 'true');
+  toast.setAttribute('role', isError ? 'alert' : 'status');
   toast.setAttribute('translate', 'no');
-  toast.style.cssText =
-    'position:absolute;top:44px;right:16px;z-index:45;padding:5px 10px;border-radius:8px;font-size:12px;background:var(--secondary,#27272a);color:var(--foreground,#fafafa);border:1px solid var(--border,#3f3f46);box-shadow:0 8px 20px -4px rgba(0,0,0,0.45);pointer-events:none;';
+  toast.style.cssText = [
+    'position:absolute',
+    'top:46px',
+    'right:16px',
+    'z-index:45',
+    'max-width:min(340px, calc(100% - 32px))',
+    'padding:6px 10px',
+    'border-radius:8px',
+    'font-size:12px',
+    'line-height:1.4',
+    `box-shadow:${EFF_TONE.shadowPop}`,
+    'pointer-events:none',
+    isError
+      ? `background:color-mix(in srgb, var(--agyplus-danger, #dc2626) 13%, var(--background, #18181b));color:${EFF_TONE.danger};border:1px solid ${EFF_TONE.dangerBorder}`
+      : 'background:var(--background, #18181b);color:var(--foreground, #fafafa);border:1px solid var(--border, rgba(148,163,184,0.28))'
+  ].join(';');
   toast.textContent = msg;
   anchorParent.appendChild(toast);
-  setTimeout(() => toast.remove(), 2400);
+  setTimeout(() => {
+    if (toast.isConnected) toast.remove();
+  }, isError ? 3400 : 2400);
 }
 
 async function exportCurrentConversationMarkdown() {
@@ -505,25 +642,38 @@ function extractConversationOutlineItems(view) {
     }
   }
 
-  // 2. Fallback to mounted DOM user/planner step elements
-  const domNodes = view
-    ? [
-        ...view.querySelectorAll(
-          '[data-testid="user-input-step"], [data-testid="planner-response-text"]'
-        )
-      ]
-    : [];
-  return domNodes
-    .map((el, i) => ({
-      turnNum: i + 1,
+  // 2. Fallback to mounted DOM user prompt elements only (never mix AI responses into turn outline)
+  const domNodes = view ? [...view.querySelectorAll('[data-testid="user-input-step"]')] : [];
+  const items = [];
+  for (let i = 0; i < domNodes.length; i++) {
+    const el = domNodes[i];
+    const text = String(el.textContent || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!text) continue;
+    items.push({
+      turnNum: items.length + 1,
       stepIndex: i,
-      text: String(el.innerText || '')
-        .replace(/\s+/g, ' ')
-        .trim(),
+      text,
       navigate: () => el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    }))
-    .filter((it) => it.text.length > 0);
+    });
+  }
+  return items;
 }
+
+ctx.closeConvoToolsMenu = function closeConvoToolsMenu() {
+  if (convoToolsMoreDocClickHandler) {
+    document.removeEventListener('mousedown', convoToolsMoreDocClickHandler, true);
+    convoToolsMoreDocClickHandler = null;
+  }
+  if (convoToolsMoreEscHandler) {
+    window.removeEventListener('keydown', convoToolsMoreEscHandler, true);
+    convoToolsMoreEscHandler = null;
+  }
+  document
+    .querySelectorAll(`[data-agyplus-ext="${CONVO_MORE_MENU_ATTR}"]`)
+    .forEach((el) => el.remove());
+};
 
 ctx.closeConvoOutlinePopover = function closeConvoOutlinePopover() {
   document
@@ -532,8 +682,10 @@ ctx.closeConvoOutlinePopover = function closeConvoOutlinePopover() {
 };
 
 ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
+  ctx.closeConvoToolsMenu();
   ctx.closeConvoOutlinePopover();
   const items = extractConversationOutlineItems(view);
+  const isColorful = isEffColorful();
 
   const overlay = document.createElement('div');
   overlay.setAttribute('data-agyplus-ext', CONVO_OUTLINE_POPOVER_ATTR);
@@ -542,17 +694,13 @@ ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
 
   const card = document.createElement('div');
   card.setAttribute('data-browser-occluder', 'true');
+  card.tabIndex = -1;
   card.className = 'bg-background text-foreground rounded-xl border border-border shadow-2xl select-none';
-  card.style.cssText =
-    'position:fixed;width:308px;max-height:368px;padding:8px;display:flex;flex-direction:column;gap:6px;font-size:12px;z-index:5121;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.24));border-radius:12px;box-shadow:0 20px 48px -10px rgba(0,0,0,0.62);overflow:hidden;';
-
-  const rect = anchorEl ? anchorEl.getBoundingClientRect() : { top: 44, right: window.innerWidth - 24, bottom: 68 };
-  card.style.top = `${Math.max(12, rect.bottom + 6)}px`;
-  card.style.right = `${Math.max(12, window.innerWidth - rect.right)}px`;
+  card.style.cssText = `position:fixed;width:min(316px, calc(100vw - 16px));max-height:min(380px, calc(100vh - 24px));padding:8px;display:flex;flex-direction:column;gap:6px;font-size:12px;z-index:5121;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.24));border-radius:12px;box-shadow:${EFF_TONE.shadowPop};overflow:hidden;outline:none;`;
 
   const header = document.createElement('div');
   header.style.cssText =
-    'padding:2px 6px 5px;font-size:11.5px;font-weight:600;color:var(--muted-foreground, #a1a1aa);border-bottom:1px solid var(--border, rgba(148,163,184,0.2));display:flex;align-items:center;justify-content:space-between;';
+    'padding:2px 6px 5px;font-size:11.5px;font-weight:600;color:var(--muted-foreground, #a1a1aa);border-bottom:1px solid var(--border, rgba(148,163,184,0.2));display:flex;align-items:center;justify-content:space-between;flex-shrink:0;';
   header.textContent = `${effT('会话轮次目录', 'Conversation Outline')} (${items.length})`;
   card.appendChild(header);
 
@@ -563,11 +711,53 @@ ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
     card.appendChild(empty);
   } else {
     let filterText = '';
+    let filteredItems = items.slice();
+    let selectedIdx = 0;
+    let rowEls = [];
+
+    const syncSelectedRow = (scrollIntoView = false) => {
+      rowEls.forEach((r, idx) => {
+        const isSel = idx === selectedIdx;
+        r.setAttribute('data-agyplus-selected', isSel ? '1' : '0');
+        r.style.background = isSel ? 'var(--secondary, rgba(148,163,184,0.16))' : 'transparent';
+        if (isSel && scrollIntoView && typeof r.scrollIntoView === 'function') {
+          r.scrollIntoView({ block: 'nearest' });
+        }
+      });
+    };
+
+    const handleNavKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        ctx.closeConvoOutlinePopover();
+        return;
+      }
+      if (filteredItems.length === 0) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        selectedIdx = (selectedIdx + 1) % filteredItems.length;
+        syncSelectedRow(true);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        selectedIdx = (selectedIdx - 1 + filteredItems.length) % filteredItems.length;
+        syncSelectedRow(true);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const target = filteredItems[selectedIdx];
+        if (target) {
+          ctx.closeConvoOutlinePopover();
+          if (typeof target.navigate === 'function') target.navigate();
+        }
+      }
+    };
+
+    let searchInp = null;
     if (items.length > 1) {
-      const searchInp = document.createElement('input');
+      searchInp = document.createElement('input');
       searchInp.type = 'text';
       searchInp.setAttribute('data-agyplus-role', 'convo-outline-search');
-      searchInp.placeholder = effT('搜索本会话轮次提问…', 'Filter turns…');
+      searchInp.placeholder = effT('搜索本会话轮次提问（↑↓选择，Enter跳转）…', 'Filter turns (↑↓ select, Enter jump)…');
       searchInp.spellcheck = false;
       searchInp.autocomplete = 'off';
       searchInp.style.cssText =
@@ -575,28 +765,37 @@ ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
       card.appendChild(searchInp);
       searchInp.addEventListener('input', () => {
         filterText = searchInp.value.trim().toLowerCase();
+        selectedIdx = 0;
         renderTurnRows();
       });
+      searchInp.addEventListener('keydown', handleNavKey);
       setTimeout(() => {
-        if (searchInp.isConnected) searchInp.focus();
+        if (searchInp && searchInp.isConnected) searchInp.focus();
+      }, 20);
+    } else {
+      card.addEventListener('keydown', handleNavKey);
+      setTimeout(() => {
+        if (card.isConnected) card.focus();
       }, 20);
     }
 
     const listEl = document.createElement('div');
     listEl.style.cssText =
-      'max-height:286px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;';
+      'flex:1;min-height:0;max-height:286px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;';
     card.appendChild(listEl);
 
     function renderTurnRows() {
       listEl.textContent = '';
-      const filtered = filterText
+      rowEls = [];
+      filteredItems = filterText
         ? items.filter(
             (it) =>
               it.text.toLowerCase().includes(filterText) ||
               `#${it.turnNum}`.includes(filterText)
           )
         : items;
-      if (filtered.length === 0) {
+      if (filteredItems.length === 0) {
+        selectedIdx = -1;
         const noMatch = document.createElement('div');
         noMatch.style.cssText =
           'padding:14px 6px;color:var(--muted-foreground, #a1a1aa);text-align:center;font-size:11.5px;';
@@ -604,25 +803,26 @@ ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
         listEl.appendChild(noMatch);
         return;
       }
-      for (const item of filtered) {
+      if (selectedIdx < 0 || selectedIdx >= filteredItems.length) selectedIdx = 0;
+
+      filteredItems.forEach((item, idx) => {
         const row = document.createElement('div');
         row.style.cssText =
           'width:100%;display:flex;align-items:center;gap:4px;padding:3px 6px;border-radius:8px;transition:background 120ms ease;';
         row.addEventListener('mouseenter', () => {
-          row.style.background = 'var(--secondary, rgba(148,163,184,0.14))';
-        });
-        row.addEventListener('mouseleave', () => {
-          row.style.background = 'transparent';
+          selectedIdx = idx;
+          syncSelectedRow(false);
         });
 
         const jumpBtn = document.createElement('button');
         jumpBtn.type = 'button';
         jumpBtn.style.cssText =
           'flex:1;min-width:0;display:flex;align-items:center;gap:6px;padding:2px 0;text-align:left;cursor:pointer;border:none;background:transparent;color:var(--foreground, #f4f4f5);outline:none;';
-        jumpBtn.innerHTML = `<span style="font-variant-numeric:tabular-nums;font-size:10.5px;color:#60a5fa;font-weight:600;flex-shrink:0;">#${item.turnNum}</span><span style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;"></span>`;
+        const numColor = isColorful ? EFF_TONE.accent : 'var(--muted-foreground, #a1a1aa)';
+        jumpBtn.innerHTML = `<span style="font-variant-numeric:tabular-nums;font-size:10.5px;color:${numColor};font-weight:600;flex-shrink:0;">#${item.turnNum}</span><span style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;"></span>`;
         const span = jumpBtn.lastElementChild;
-        if (span) span.textContent = item.text.slice(0, 90);
-        jumpBtn.title = item.text.length > 42 ? `${item.text.slice(0, 42)}…` : item.text;
+        if (span) span.textContent = item.text.slice(0, 120);
+        jumpBtn.title = item.text;
         jumpBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -633,9 +833,9 @@ ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
         const copyBtn = document.createElement('button');
         copyBtn.type = 'button';
         copyBtn.setAttribute('data-agyplus-role', 'convo-outline-copy-btn');
-        copyBtn.title = effT('复制本轮提问', 'Copy turn prompt');
+        applyEffTooltip(copyBtn, effT('复制本轮提问', 'Copy turn prompt'));
         copyBtn.style.cssText =
-          'width:22px;height:22px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground, #a1a1aa);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;opacity:0.65;transition:opacity 120ms ease, color 120ms ease;';
+          'width:22px;height:22px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground, #a1a1aa);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;opacity:0.7;transition:opacity 120ms ease, color 120ms ease;';
         const copyIconSvg = `<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`;
         copyBtn.innerHTML = copyIconSvg;
         copyBtn.addEventListener('mouseenter', () => {
@@ -643,7 +843,7 @@ ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
           copyBtn.style.color = 'var(--foreground, #f4f4f5)';
         });
         copyBtn.addEventListener('mouseleave', () => {
-          copyBtn.style.opacity = '0.65';
+          copyBtn.style.opacity = '0.7';
           copyBtn.style.color = 'var(--muted-foreground, #a1a1aa)';
         });
         copyBtn.addEventListener('click', async (e) => {
@@ -651,17 +851,27 @@ ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
           e.stopPropagation();
           try {
             await navigator.clipboard.writeText(item.text);
-            copyBtn.innerHTML = `<span style="color:#34d399;font-size:11px;font-weight:700;">✓</span>`;
+            const okColor = isColorful ? EFF_TONE.success : 'var(--foreground, #f4f4f5)';
+            copyBtn.innerHTML = `<span style="color:${okColor};display:inline-flex;align-items:center;justify-content:center;">${EFF_ICONS.check}</span>`;
             setTimeout(() => {
               if (copyBtn.isConnected) copyBtn.innerHTML = copyIconSvg;
             }, 1200);
-          } catch {}
+          } catch {
+            showConvoToolToast(
+              view,
+              effT('复制失败，请检查剪贴板权限', 'Copy failed; please check clipboard permissions'),
+              true
+            );
+          }
         });
 
         row.appendChild(jumpBtn);
         row.appendChild(copyBtn);
         listEl.appendChild(row);
-      }
+        rowEls.push(row);
+      });
+
+      syncSelectedRow(false);
     }
 
     renderTurnRows();
@@ -672,6 +882,25 @@ ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
     if (e.target === overlay) ctx.closeConvoOutlinePopover();
   });
   document.body.appendChild(overlay);
+
+  // Measure and clamp strictly within viewport bounds
+  const rect = anchorEl
+    ? anchorEl.getBoundingClientRect()
+    : { top: 44, right: (window.innerWidth || 1280) - 24, bottom: 68, left: (window.innerWidth || 1280) - 52 };
+  const cardRect = card.getBoundingClientRect();
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 800;
+  const clampedLeft = Math.max(
+    8,
+    Math.min(Math.round(rect.right - cardRect.width), vw - Math.round(cardRect.width) - 8)
+  );
+  let clampedTop = Math.round(rect.bottom + 6);
+  if (clampedTop + cardRect.height > vh - 8) {
+    const aboveTop = Math.round(rect.top - cardRect.height - 6);
+    clampedTop = aboveTop >= 8 ? aboveTop : Math.max(8, vh - Math.round(cardRect.height) - 8);
+  }
+  card.style.left = `${clampedLeft}px`;
+  card.style.top = `${Math.max(8, clampedTop)}px`;
 };
 
 function resolveActiveConvoCliContext() {
@@ -710,6 +939,188 @@ function resolveActiveConvoCliContext() {
   return { cascadeId: String(cascadeId || ''), workspaceUri: String(workspaceUri || '') };
 }
 
+async function copyConversationMarkdownAction(view) {
+  const md = await exportCurrentConversationMarkdown();
+  if (!md) {
+    showConvoToolToast(view, effT('当前暂无可导出的对话内容', 'No conversation content to copy'));
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(md);
+    showConvoToolToast(
+      view,
+      effT('已复制完整会话 Markdown 到剪贴板', 'Copied conversation Markdown to clipboard')
+    );
+  } catch {
+    showConvoToolToast(
+      view,
+      effT('复制失败，请检查剪贴板权限', 'Copy failed; please check clipboard permissions'),
+      true
+    );
+  }
+}
+
+async function downloadConversationMarkdownAction(view) {
+  const md = await exportCurrentConversationMarkdown();
+  if (!md) {
+    showConvoToolToast(view, effT('当前暂无可导出的对话内容', 'No conversation content to export'));
+    return;
+  }
+  const rawTitle = (document.title || 'conversation')
+    .replace(/\s*-\s*Antigravity.*$/i, '')
+    .replace(/[\\/:*?"<>|]+/g, '_')
+    .trim()
+    .slice(0, 60);
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${rawTitle || 'conversation'}_${dateTag}.md`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showConvoToolToast(view, effT('已导出 Markdown 文件', 'Exported Markdown file'));
+}
+
+async function launchWorkspaceCliAction(view, triggerEl) {
+  if (triggerEl && triggerEl.getAttribute('data-agyplus-busy') === '1') return;
+  if (triggerEl) triggerEl.setAttribute('data-agyplus-busy', '1');
+  try {
+    const { cascadeId, workspaceUri } = resolveActiveConvoCliContext();
+    const resp = await ctx.bridgeFetch('/api/host/launch-cli', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cascadeId, workspaceUri })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || data.ok === false) {
+      showConvoToolToast(
+        view,
+        data.error || effT('启动 agy CLI 失败', 'Failed to launch agy CLI'),
+        true
+      );
+    } else {
+      const folderLabel = String(data.cwd || '')
+        .replace(/\\/g, '/')
+        .replace(/\/+$/, '')
+        .split('/')
+        .pop();
+      showConvoToolToast(
+        view,
+        effT(
+          `已在工作区打开 agy CLI${folderLabel ? ` (${folderLabel})` : ''}`,
+          `Launched agy CLI${folderLabel ? ` in ${folderLabel}` : ''}`
+        )
+      );
+    }
+  } catch {
+    showConvoToolToast(
+      view,
+      effT(
+        '桌面伴随服务未连接，无法打开终端',
+        'Desktop companion service is unavailable; cannot open terminal'
+      ),
+      true
+    );
+  } finally {
+    if (triggerEl) triggerEl.removeAttribute('data-agyplus-busy');
+  }
+}
+
+function openConvoToolsMenu(anchorEl, view) {
+  ctx.closeConvoOutlinePopover();
+  const existing = document.querySelector(`[data-agyplus-ext="${CONVO_MORE_MENU_ATTR}"]`);
+  if (existing) {
+    ctx.closeConvoToolsMenu();
+    return;
+  }
+
+  const menu = document.createElement('div');
+  menu.setAttribute('data-agyplus-ext', CONVO_MORE_MENU_ATTR);
+  menu.setAttribute('data-browser-occluder', 'true');
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('translate', 'no');
+  menu.className = 'bg-background text-foreground rounded-xl border border-border select-none';
+  menu.style.cssText = `position:fixed;z-index:5125;min-width:196px;padding:4px;display:flex;flex-direction:column;gap:2px;font-size:12px;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.24));border-radius:10px;box-shadow:${EFF_TONE.shadowPop};-webkit-app-region:no-drag;`;
+
+  const addMenuItem = (role, svg, label, onClick) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('role', 'menuitem');
+    btn.setAttribute('data-agyplus-role', role);
+    btn.style.cssText =
+      'width:100%;display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:7px;border:none;background:transparent;color:var(--foreground, #f4f4f5);font-size:12px;text-align:left;cursor:pointer;outline:none;transition:background 120ms ease;';
+    btn.innerHTML = `<span style="display:inline-flex;align-items:center;justify-content:center;color:var(--muted-foreground, #a1a1aa);flex-shrink:0;">${svg}</span><span style="flex:1;white-space:nowrap;">${label}</span>`;
+    btn.addEventListener('mouseenter', () => {
+      btn.style.background = 'var(--secondary, rgba(148,163,184,0.14))';
+    });
+    btn.addEventListener('mouseleave', () => {
+      btn.style.background = 'transparent';
+    });
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      ctx.closeConvoToolsMenu();
+      onClick(btn);
+    });
+    menu.appendChild(btn);
+  };
+
+  addMenuItem(
+    'convo-menu-copy-md',
+    EFF_ICONS.copy,
+    effT('复制完整 Markdown', 'Copy as Markdown'),
+    () => copyConversationMarkdownAction(view)
+  );
+  addMenuItem(
+    'convo-menu-download-md',
+    EFF_ICONS.download,
+    effT('下载 Markdown (.md)', 'Download .md File'),
+    () => downloadConversationMarkdownAction(view)
+  );
+  if (ctx.hostMode !== 'web' && ctx.state && ctx.state.bridgePort) {
+    addMenuItem(
+      'convo-tool-cli',
+      EFF_ICONS.terminal,
+      effT('在工作区打开 agy CLI', 'Open agy CLI Terminal'),
+      (btn) => launchWorkspaceCliAction(view, btn)
+    );
+  }
+
+  document.body.appendChild(menu);
+
+  const rect = anchorEl.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 800;
+  const left = Math.max(8, Math.min(Math.round(rect.right - menuRect.width), vw - Math.round(menuRect.width) - 8));
+  let top = Math.round(rect.bottom + 6);
+  if (top + menuRect.height > vh - 8) {
+    top = Math.max(8, Math.round(rect.top - menuRect.height - 6));
+  }
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+
+  convoToolsMoreDocClickHandler = (e) => {
+    if (!menu.isConnected) {
+      ctx.closeConvoToolsMenu();
+      return;
+    }
+    if (!menu.contains(e.target) && !anchorEl.contains(e.target)) {
+      ctx.closeConvoToolsMenu();
+    }
+  };
+  convoToolsMoreEscHandler = (e) => {
+    if (e.key === 'Escape') {
+      ctx.closeConvoToolsMenu();
+    }
+  };
+  document.addEventListener('mousedown', convoToolsMoreDocClickHandler, true);
+  window.addEventListener('keydown', convoToolsMoreEscHandler, true);
+}
+
 ctx.syncConvoQuickTools = function syncConvoQuickTools() {
   const view = document.querySelector('[data-testid="conversation-view"]');
   if (
@@ -719,11 +1130,12 @@ ctx.syncConvoQuickTools = function syncConvoQuickTools() {
     getCurrentConvoKey() === '__home__'
   ) {
     document.querySelectorAll(`[data-agyplus-ext="${CONVO_TOOLS_ATTR}"]`).forEach((el) => el.remove());
+    ctx.closeConvoToolsMenu();
     return;
   }
 
   let bar = view.querySelector(`[data-agyplus-ext="${CONVO_TOOLS_ATTR}"]`);
-  const langSig = `${ctx.state.language || 'zh-CN'}:v3:${ctx.hostMode || 'desktop'}:${
+  const langSig = `${ctx.state.language || 'zh-CN'}:v4:${ctx.hostMode || 'desktop'}:${
     ctx.state && ctx.state.bridgePort ? 1 : 0
   }`;
   if (bar && bar.getAttribute('data-agyplus-lang') === langSig) return;
@@ -735,26 +1147,26 @@ ctx.syncConvoQuickTools = function syncConvoQuickTools() {
     bar = document.createElement('div');
     bar.setAttribute('data-agyplus-ext', CONVO_TOOLS_ATTR);
     bar.setAttribute('translate', 'no');
-    bar.className =
-      'inline-flex items-center gap-0.5 rounded-full border border-border bg-background/85 shadow-sm select-none';
+    bar.className = 'inline-flex items-center gap-0.5 rounded-full select-none';
     bar.style.cssText =
-      'position:absolute;top:10px;right:18px;z-index:35;padding:2px;opacity:0.52;transition:opacity 160ms ease;backdrop-filter:blur(8px);';
+      'padding:3px;border-radius:9999px;border:1px solid var(--border, rgba(148,163,184,0.28));background:color-mix(in srgb, var(--background, #18181b) 88%, transparent);box-shadow:0 2px 8px rgba(0,0,0,0.08);backdrop-filter:blur(8px);transition:border-color 150ms ease, box-shadow 150ms ease;';
     bar.addEventListener('mouseenter', () => {
-      bar.style.opacity = '1';
+      bar.style.boxShadow = '0 4px 14px rgba(0,0,0,0.14)';
     });
     bar.addEventListener('mouseleave', () => {
-      bar.style.opacity = '0.52';
+      bar.style.boxShadow = '0 2px 8px rgba(0,0,0,0.08)';
     });
     view.appendChild(bar);
   }
 
   bar.setAttribute('data-agyplus-lang', langSig);
-  bar.innerHTML = '';
+  bar.textContent = '';
 
-  const makeToolBtn = (svg, title, onClick) => {
+  const makeToolBtn = (role, svg, title, onClick) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.title = title;
+    b.setAttribute('data-agyplus-role', role);
+    applyEffTooltip(b, title);
     b.className =
       'inline-flex items-center justify-center rounded-full text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer border-none bg-transparent outline-none transition-colors';
     b.style.cssText = 'width:24px;height:24px;';
@@ -762,7 +1174,7 @@ ctx.syncConvoQuickTools = function syncConvoQuickTools() {
     b.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      onClick();
+      onClick(b);
     });
     return b;
   };
@@ -771,72 +1183,10 @@ ctx.syncConvoQuickTools = function syncConvoQuickTools() {
     view.querySelector('[data-testid="autoscroll-viewport"]') ||
     view.querySelector('.overflow-y-auto');
 
-  const monitorBtn = makeToolBtn(
-    `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
-    effT('会话实时状态监测面板', 'Live Session Telemetry Monitor'),
-    () => {
-      if (typeof ctx.toggleTelemetryMonitorModal === 'function') {
-        ctx.toggleTelemetryMonitorModal();
-      }
-    }
-  );
-  monitorBtn.setAttribute('data-agyplus-role', 'convo-tool-monitor');
-  bar.appendChild(monitorBtn);
-
-  if (ctx.hostMode !== 'web' && ctx.state && ctx.state.bridgePort) {
-    const cliBtn = makeToolBtn(
-      `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
-      effT(
-        '在当前会话所属项目工作区启动 agy CLI 终端',
-        'Launch agy CLI terminal in active conversation workspace'
-      ),
-      async () => {
-        if (cliBtn.getAttribute('data-agyplus-busy') === '1') return;
-        cliBtn.setAttribute('data-agyplus-busy', '1');
-        try {
-          const { cascadeId, workspaceUri } = resolveActiveConvoCliContext();
-          const resp = await ctx.bridgeFetch('/api/host/launch-cli', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ cascadeId, workspaceUri })
-          });
-          const data = await resp.json().catch(() => ({}));
-          if (!resp.ok || data.ok === false) {
-            showConvoToolToast(
-              view,
-              data.error || effT('启动 agy CLI 失败', 'Failed to launch agy CLI')
-            );
-          } else {
-            const folderLabel = String(data.cwd || '')
-              .replace(/\\/g, '/')
-              .replace(/\/+$/, '')
-              .split('/')
-              .pop();
-            showConvoToolToast(
-              view,
-              effT(
-                `已在工作区打开 agy CLI${folderLabel ? ` (${folderLabel})` : ''}`,
-                `Launched agy CLI${folderLabel ? ` in ${folderLabel}` : ''}`
-              )
-            );
-          }
-        } catch {
-          showConvoToolToast(
-            view,
-            effT('本地桥接未响应，无法启动 agy CLI', 'Bridge unreachable; cannot launch agy CLI')
-          );
-        } finally {
-          cliBtn.removeAttribute('data-agyplus-busy');
-        }
-      }
-    );
-    cliBtn.setAttribute('data-agyplus-role', 'convo-tool-cli');
-    bar.appendChild(cliBtn);
-  }
-
   const outlineBtn = makeToolBtn(
-    `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>`,
-    effT('会话轮次快速跳转目录', 'Conversation turn outline'),
+    'convo-tool-outline',
+    EFF_ICONS.outline,
+    effT('会话轮次目录', 'Conversation outline'),
     () => {
       if (document.querySelector(`[data-agyplus-ext="${CONVO_OUTLINE_POPOVER_ATTR}"]`)) {
         ctx.closeConvoOutlinePopover();
@@ -849,7 +1199,8 @@ ctx.syncConvoQuickTools = function syncConvoQuickTools() {
 
   bar.appendChild(
     makeToolBtn(
-      `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/><path d="M6 6h12"/></svg>`,
+      'convo-tool-top',
+      EFF_ICONS.top,
       effT('滚动到对话顶部', 'Scroll to top'),
       () => {
         const vp = getViewport();
@@ -860,65 +1211,20 @@ ctx.syncConvoQuickTools = function syncConvoQuickTools() {
 
   bar.appendChild(
     makeToolBtn(
-      `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/><path d="M6 18h12"/></svg>`,
-      effT('滚动到对话底部', 'Scroll to bottom'),
-      () => {
-        const vp = getViewport();
-        if (vp) vp.scrollTo({ top: vp.scrollHeight, behavior: 'smooth' });
-      }
+      'convo-tool-copy',
+      EFF_ICONS.copy,
+      effT('复制完整会话 Markdown', 'Copy conversation as Markdown'),
+      () => copyConversationMarkdownAction(view)
     )
   );
 
-  bar.appendChild(
-    makeToolBtn(
-      `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`,
-      effT('复制整段会话为 Markdown', 'Copy full conversation as Markdown'),
-      async () => {
-        const md = await exportCurrentConversationMarkdown();
-        if (!md) {
-          showConvoToolToast(view, effT('当前暂无可导出的对话内容', 'No conversation content to copy'));
-          return;
-        }
-        try {
-          await navigator.clipboard.writeText(md);
-          showConvoToolToast(
-            view,
-            effT('已复制完整会话 Markdown 到剪贴板', 'Copied conversation Markdown to clipboard')
-          );
-        } catch {}
-      }
-    )
+  const moreBtn = makeToolBtn(
+    'convo-tool-more',
+    EFF_ICONS.more,
+    effT('导出与更多操作', 'Export & more actions'),
+    (btn) => openConvoToolsMenu(btn, view)
   );
-
-  bar.appendChild(
-    makeToolBtn(
-      `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`,
-      effT('下载整段会话为 .md 文件', 'Download conversation as .md file'),
-      async () => {
-        const md = await exportCurrentConversationMarkdown();
-        if (!md) {
-          showConvoToolToast(view, effT('当前暂无可导出的对话内容', 'No conversation content to export'));
-          return;
-        }
-        const rawTitle = (document.title || 'conversation')
-          .replace(/\s*-\s*Antigravity.*$/i, '')
-          .replace(/[\\/:*?"<>|]+/g, '_')
-          .trim()
-          .slice(0, 60);
-        const dateTag = new Date().toISOString().slice(0, 10);
-        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${rawTitle || 'conversation'}_${dateTag}.md`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showConvoToolToast(view, effT('已导出 Markdown 文件', 'Exported Markdown file'));
-      }
-    )
-  );
+  bar.appendChild(moreBtn);
 };
 
 function formatMonitorRelativeAge(sec) {
@@ -1198,23 +1504,22 @@ function createNativeStatusIcon(mode, active = true, size = 14, hasPending = fal
     const f = Math.max(2, Math.round(size / 8));
     const wrap = document.createElement('span');
     wrap.setAttribute('aria-hidden', 'true');
-    const opacity = !active ? '0.35' : isColorful ? '1' : '0.7';
+    const opacity = !active ? '0.35' : isColorful ? '1' : '0.72';
     wrap.style.cssText = `display:inline-grid;place-content:center;width:${size}px;height:${size}px;grid-template-columns:repeat(2,${d}px);gap:${f}px;flex-shrink:0;opacity:${opacity};${
       active && !isColorful ? 'color:var(--foreground, currentColor);' : ''
     }`;
     const dotConfigs = [
-      { delay: '0s', bg: '#3186ff', shadow: '0 0 6px rgba(49, 134, 255, 0.8)' },
-      { delay: '-1.05s', bg: '#fc413d', shadow: '0 0 6px rgba(252, 65, 61, 0.8)' },
-      { delay: '-0.35s', bg: '#00b95c', shadow: '0 0 6px rgba(0, 185, 92, 0.8)' },
-      { delay: '-0.7s', bg: '#fbbc04', shadow: '0 0 6px rgba(251, 188, 4, 0.8)' }
+      { delay: '0s', bg: EFF_TONE.accent },
+      { delay: '-1.05s', bg: EFF_TONE.danger },
+      { delay: '-0.35s', bg: EFF_TONE.success },
+      { delay: '-0.7s', bg: EFF_TONE.warning }
     ];
     for (const cfg of dotConfigs) {
       const dot = document.createElement('span');
       if (active) dot.setAttribute('data-agent-state-dot', '');
       const dotBg = active && isColorful ? cfg.bg : 'currentColor';
-      const dotShadow = active && isColorful ? `box-shadow:${cfg.shadow};` : '';
       const dotAnim = active ? `animation:agentStateDot 1.4s ease-in-out ${cfg.delay} infinite;` : '';
-      dot.style.cssText = `width:${d}px;height:${d}px;border-radius:9999px;background:${dotBg};${dotShadow}${dotAnim}`;
+      dot.style.cssText = `width:${d}px;height:${d}px;border-radius:9999px;background:${dotBg};${dotAnim}`;
       wrap.appendChild(dot);
     }
     return wrap;
@@ -1232,21 +1537,17 @@ function createNativeStatusIcon(mode, active = true, size = 14, hasPending = fal
     svg.setAttribute('stroke-width', '1.4');
     svg.setAttribute('stroke-linecap', 'round');
     svg.setAttribute('stroke-linejoin', 'round');
-    const opacity = !active ? '0.35' : isColorful ? '1' : '0.7';
+    const opacity = !active ? '0.35' : isColorful ? '1' : '0.72';
     svg.style.cssText = `flex-shrink:0;opacity:${opacity};${
-      active && isColorful
-        ? 'filter:drop-shadow(0 0 5px rgba(56, 189, 248, 0.5));'
-        : active
-        ? 'color:var(--foreground, currentColor);'
-        : ''
+      active && !isColorful ? 'color:var(--foreground, currentColor);' : ''
     }`;
     const p1 = document.createElementNS(ns, 'path');
     p1.setAttribute('d', 'M3.7 5.2L6.7 8L3.7 10.8');
-    if (active && isColorful) p1.setAttribute('stroke', '#38bdf8');
+    if (active && isColorful) p1.setAttribute('stroke', EFF_TONE.accent);
     const p2 = document.createElementNS(ns, 'path');
     p2.setAttribute('d', 'M8.3 10.8H12.3');
     if (active) {
-      if (isColorful) p2.setAttribute('stroke', '#34d399');
+      if (isColorful) p2.setAttribute('stroke', EFF_TONE.success);
       p2.setAttribute('data-agent-state-caret', '');
       p2.style.animation = 'agentStateCaret 2.8s ease-in-out infinite';
     }
@@ -1266,15 +1567,14 @@ function createNativeStatusIcon(mode, active = true, size = 14, hasPending = fal
     const halo = document.createElement('span');
     if (isPendingDot) {
       halo.style.cssText = isColorful
-        ? 'position:absolute;width:13px;height:13px;border-radius:9999px;background:#fbbc04;opacity:0.22;'
-        : 'position:absolute;width:13px;height:13px;border-radius:9999px;background:#fbbc04;opacity:0.14;';
+        ? `position:absolute;width:13px;height:13px;border-radius:9999px;background:${EFF_TONE.warning};opacity:0.2;`
+        : 'position:absolute;width:13px;height:13px;border-radius:9999px;background:var(--foreground, currentColor);opacity:0.16;';
     } else if (isColorful) {
-      halo.style.cssText =
-        'position:absolute;width:13px;height:13px;border-radius:9999px;background:#38bdf8;opacity:0.18;';
+      halo.style.cssText = `position:absolute;width:13px;height:13px;border-radius:9999px;background:${EFF_TONE.accent};opacity:0.18;`;
     } else {
       halo.className = 'rounded-full bg-primary';
       halo.style.cssText =
-        'position:absolute;width:13px;height:13px;border-radius:9999px;background-color:var(--primary, currentColor);opacity:0.1;';
+        'position:absolute;width:13px;height:13px;border-radius:9999px;background-color:var(--primary, currentColor);opacity:0.12;';
     }
     wrap.appendChild(halo);
   }
@@ -1283,11 +1583,10 @@ function createNativeStatusIcon(mode, active = true, size = 14, hasPending = fal
     core.style.cssText = 'width:6px;height:6px;border-radius:9999px;background:currentColor;';
   } else if (isPendingDot) {
     core.style.cssText = isColorful
-      ? 'width:6px;height:6px;border-radius:9999px;background:#fbbc04;box-shadow:0 0 6px rgba(251, 188, 4, 0.88);'
-      : 'width:6px;height:6px;border-radius:9999px;background:#fbbc04;';
+      ? `width:6px;height:6px;border-radius:9999px;background:${EFF_TONE.warning};`
+      : 'width:6px;height:6px;border-radius:9999px;background:var(--foreground, currentColor);';
   } else if (isColorful) {
-    core.style.cssText =
-      'width:6px;height:6px;border-radius:9999px;background:#38bdf8;box-shadow:0 0 6px rgba(56, 189, 248, 0.85);';
+    core.style.cssText = `width:6px;height:6px;border-radius:9999px;background:${EFF_TONE.accent};`;
   } else {
     core.className = 'rounded-full bg-primary';
     core.style.cssText =
@@ -1316,8 +1615,8 @@ function createPendingActionIcon(iconKind = 'bell', size = 14) {
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   svg.style.cssText = isColorful
-    ? 'color:#fbbc04;filter:drop-shadow(0 0 4px rgba(251, 188, 4, 0.45));flex-shrink:0;'
-    : 'color:var(--foreground, currentColor);opacity:0.78;flex-shrink:0;';
+    ? `color:${EFF_TONE.warning};flex-shrink:0;`
+    : 'color:var(--foreground, currentColor);opacity:0.82;flex-shrink:0;';
 
   const addPath = (d) => {
     const p = document.createElementNS(ns, 'path');
@@ -1361,8 +1660,8 @@ function createPendingActionIcon(iconKind = 'bell', size = 14) {
   const attnDot = document.createElement('span');
   attnDot.setAttribute('data-agyplus-role', 'pending-attention-dot');
   attnDot.style.cssText = isColorful
-    ? 'position:absolute;top:-1px;right:-1px;width:4.5px;height:4.5px;border-radius:9999px;background:#fbbc04;box-shadow:0 0 5px rgba(251, 188, 4, 0.85);'
-    : 'position:absolute;top:-1px;right:-1px;width:4.5px;height:4.5px;border-radius:9999px;background:#fbbc04;';
+    ? `position:absolute;top:-1px;right:-1px;width:4.5px;height:4.5px;border-radius:9999px;background:${EFF_TONE.warning};`
+    : 'position:absolute;top:-1px;right:-1px;width:4.5px;height:4.5px;border-radius:9999px;background:var(--foreground, currentColor);';
   wrap.appendChild(attnDot);
   return wrap;
 }
@@ -1569,13 +1868,58 @@ ctx.stopConversationById = async function stopConversationById(cid) {
   return true;
 };
 
-function closeSidebarMonitorPopover() {
-  const existing = document.querySelector('[data-agyplus-ext="sidebar-convo-monitor-popover"]');
-  if (existing) existing.remove();
+function syncSidebarMonitorPillPressed(bar) {
+  const targetBar = bar || document.querySelector('[data-agyplus-ext="sidebar-convo-monitor-row"]');
+  if (!targetBar) return;
+  const openPopover = document.querySelector('[data-agyplus-ext="sidebar-convo-monitor-popover"]');
+  const isColorful = isColorfulMonitorEnabled();
+  targetBar.querySelectorAll('[data-agyplus-monitor-btn]').forEach((btn) => {
+    const mode = btn.getAttribute('data-agyplus-monitor-btn');
+    const pressed = Boolean(openPopover) && activeSidebarMonitorTab === mode;
+    if (pressed) {
+      btn.setAttribute('data-pressed', 'true');
+      btn.setAttribute('aria-expanded', 'true');
+      btn.style.background = 'var(--sidebar-secondary, var(--secondary, rgba(148,163,184,0.18)))';
+      btn.style.borderColor = isColorful
+        ? EFF_TONE.accentBorder
+        : 'color-mix(in srgb, var(--foreground, #f4f4f5) 36%, var(--border, transparent))';
+      btn.style.color = 'var(--foreground, #f4f4f5)';
+    } else {
+      btn.removeAttribute('data-pressed');
+      btn.setAttribute('aria-expanded', 'false');
+      btn.style.background = '';
+      btn.style.borderColor = 'var(--border, rgba(148,163,184,0.22))';
+      btn.style.color = '';
+    }
+  });
 }
 
+function closeSidebarMonitorPopover() {
+  if (sidebarMonitorDocClickHandler) {
+    document.removeEventListener('mousedown', sidebarMonitorDocClickHandler, true);
+    sidebarMonitorDocClickHandler = null;
+  }
+  const existing = document.querySelector('[data-agyplus-ext="sidebar-convo-monitor-popover"]');
+  if (existing) existing.remove();
+  syncSidebarMonitorPillPressed();
+}
+
+ctx.closeSidebarMonitorPopover = closeSidebarMonitorPopover;
+
 function computeMonitorSig(runningList, bgTaskList, unreadList) {
-  return `${isColorfulMonitorEnabled() ? '1' : '0'}|${runningList
+  const now = Date.now();
+  const confirmKeys = [];
+  for (const [cid, rec] of pendingStopConfirmMap.entries()) {
+    if (rec && rec.expiresAt > now) {
+      confirmKeys.push(cid);
+    } else {
+      if (rec && rec.timer) clearTimeout(rec.timer);
+      pendingStopConfirmMap.delete(cid);
+    }
+  }
+  return `${activeSidebarMonitorTab}|${ctx.state.language || 'zh-CN'}|${
+    isColorfulMonitorEnabled() ? '1' : '0'
+  }|${confirmKeys.join(',')}|${runningList
     .map((x) => `${x.cid}:${x.statusLabel}`)
     .join(',')}|${bgTaskList.map((x) => `${x.cid}:${x.bgCount}`).join(',')}|${unreadList
     .map((x) => `${x.cid}:${x.isWaiting ? '1' : '0'}:${x.iconKind || ''}:${x.canMarkRead ? '1' : '0'}`)
@@ -1583,22 +1927,32 @@ function computeMonitorSig(runningList, bgTaskList, unreadList) {
 }
 
 function renderSidebarMonitorPopoverContent(popover, anchorRow) {
+  const prevListEl = popover.querySelector('[data-agyplus-role="monitor-popover-list"]');
+  const prevScrollTop = prevListEl ? prevListEl.scrollTop : 0;
+
   const isColorful = isColorfulMonitorEnabled();
   const { runningList, bgTaskList, unreadList } = collectSidebarMonitorData();
   popover.setAttribute('data-agyplus-sig', computeMonitorSig(runningList, bgTaskList, unreadList));
   popover.textContent = '';
 
   const rect = anchorRow.getBoundingClientRect();
-  const width = Math.max(Math.round(rect.width), 296);
-  const left = Math.max(8, Math.min(Math.round(rect.left), window.innerWidth - width - 8));
-  const top = Math.min(Math.round(rect.bottom + 6), window.innerHeight - 330);
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 800;
+  const width = Math.min(Math.max(Math.round(rect.width), 296), Math.max(240, vw - 16));
+  const left = Math.max(8, Math.min(Math.round(rect.left), vw - width - 8));
+  const desiredTop = Math.round(rect.bottom + 6);
+  let maxPopoverH = Math.min(368, Math.max(140, vh - 16));
+  let top = desiredTop;
+  if (desiredTop + 180 > vh - 8) {
+    top = Math.max(8, vh - maxPopoverH - 8);
+  }
+  top = Math.max(8, top);
+  maxPopoverH = Math.max(120, Math.min(368, vh - top - 8));
+
   popover.style.width = `${width}px`;
   popover.style.left = `${left}px`;
   popover.style.top = `${top}px`;
-
-  const listWrap = document.createElement('div');
-  listWrap.style.cssText =
-    'max-height:276px;overflow-y:auto;padding:5px;display:flex;flex-direction:column;gap:2px;';
+  popover.style.maxHeight = `${maxPopoverH}px`;
 
   const items =
     activeSidebarMonitorTab === 'running'
@@ -1606,6 +1960,52 @@ function renderSidebarMonitorPopoverContent(popover, anchorRow) {
       : activeSidebarMonitorTab === 'bgtask'
       ? bgTaskList
       : unreadList;
+
+  const popHeader = document.createElement('div');
+  popHeader.setAttribute('data-agyplus-role', 'monitor-popover-header');
+  popHeader.style.cssText =
+    'padding:7px 10px;border-bottom:1px solid var(--border, rgba(148,163,184,0.2));display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;';
+
+  const popTitle = document.createElement('span');
+  popTitle.style.cssText =
+    'font-size:11.5px;font-weight:600;color:var(--foreground, #f4f4f5);display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+  const tabTitleLabel =
+    activeSidebarMonitorTab === 'running'
+      ? effT('运行中会话', 'Running Conversations')
+      : activeSidebarMonitorTab === 'bgtask'
+      ? effT('后台任务', 'Background Tasks')
+      : effT('未读会话', 'Unread Conversations');
+  popTitle.textContent = `${tabTitleLabel} · ${items.length}`;
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', effT('关闭面板', 'Close popover'));
+  closeBtn.style.cssText =
+    'width:20px;height:20px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground, #a1a1aa);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;flex-shrink:0;transition:background 120ms ease, color 120ms ease;';
+  closeBtn.innerHTML = EFF_ICONS.close;
+  closeBtn.addEventListener('mouseenter', () => {
+    closeBtn.style.background = 'var(--secondary, rgba(148,163,184,0.14))';
+    closeBtn.style.color = 'var(--foreground, #f4f4f5)';
+  });
+  closeBtn.addEventListener('mouseleave', () => {
+    closeBtn.style.background = 'transparent';
+    closeBtn.style.color = 'var(--muted-foreground, #a1a1aa)';
+  });
+  closeBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    closeSidebarMonitorPopover();
+  });
+
+  popHeader.appendChild(popTitle);
+  popHeader.appendChild(closeBtn);
+  popover.appendChild(popHeader);
+
+  const listWrap = document.createElement('div');
+  listWrap.setAttribute('data-agyplus-role', 'monitor-popover-list');
+  const maxListH = Math.max(84, maxPopoverH - 80);
+  listWrap.style.cssText = `flex:1;min-height:0;max-height:${maxListH}px;overflow-y:auto;padding:5px;display:flex;flex-direction:column;gap:2px;`;
+
   if (items.length === 0) {
     const empty = document.createElement('div');
     empty.style.cssText =
@@ -1618,6 +2018,7 @@ function renderSidebarMonitorPopoverContent(popover, anchorRow) {
         : effT('当前没有未读或待操作会话', 'No unread or action-required conversations');
     listWrap.appendChild(empty);
   } else {
+    const nowMs = Date.now();
     items.forEach((it) => {
       const row = document.createElement('div');
       row.setAttribute('role', 'button');
@@ -1625,11 +2026,17 @@ function renderSidebarMonitorPopoverContent(popover, anchorRow) {
       if (it.isWaiting) row.setAttribute('data-agyplus-monitor-waiting', '1');
       row.tabIndex = 0;
       row.style.cssText =
-        'width:100%;text-align:left;padding:7px 9px;border-radius:8px;cursor:pointer;border:none;background:transparent;color:var(--foreground, #f4f4f5);display:flex;align-items:center;gap:8px;transition:background 120ms ease;';
+        'width:100%;text-align:left;padding:7px 9px;border-radius:8px;cursor:pointer;border:none;background:transparent;color:var(--foreground, #f4f4f5);display:flex;align-items:center;gap:8px;transition:background 120ms ease;outline:none;';
       row.addEventListener('mouseenter', () => {
         row.style.background = 'var(--sidebar-muted, rgba(148,163,184,0.14))';
       });
       row.addEventListener('mouseleave', () => {
+        row.style.background = 'transparent';
+      });
+      row.addEventListener('focus', () => {
+        row.style.background = 'var(--sidebar-muted, rgba(148,163,184,0.14))';
+      });
+      row.addEventListener('blur', () => {
         row.style.background = 'transparent';
       });
 
@@ -1659,7 +2066,7 @@ function renderSidebarMonitorPopoverContent(popover, anchorRow) {
       const isActionReq = Boolean(it.isWaiting);
       badgeSpan.style.cssText = isActionReq
         ? isColorful
-          ? 'font-size:10.5px;font-family:var(--font-mono, monospace);flex-shrink:0;padding:1px 6px;border-radius:4px;background:rgba(251,188,4,0.16);color:#fbbc04;border:1px solid rgba(251,188,4,0.32);font-weight:600;'
+          ? `font-size:10.5px;font-family:var(--font-mono, monospace);flex-shrink:0;padding:1px 6px;border-radius:4px;background:${EFF_TONE.warningBg};color:${EFF_TONE.warning};border:1px solid ${EFF_TONE.warningBorder};font-weight:600;`
           : 'font-size:10.5px;font-family:var(--font-mono, monospace);flex-shrink:0;padding:1px 6px;border-radius:4px;background:var(--secondary, rgba(148,163,184,0.16));color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.28));font-weight:600;'
         : 'font-size:10.5px;font-family:var(--font-mono, monospace);flex-shrink:0;padding:1px 6px;border-radius:4px;background:var(--secondary, rgba(148,163,184,0.16));color:var(--muted-foreground, #a1a1aa);';
       badgeSpan.textContent =
@@ -1693,15 +2100,15 @@ function renderSidebarMonitorPopoverContent(popover, anchorRow) {
         const markBtn = document.createElement('button');
         markBtn.type = 'button';
         markBtn.setAttribute('data-agyplus-role', 'monitor-mark-read-btn');
-        markBtn.title = effT('标为已读', 'Mark as read');
+        applyEffTooltip(markBtn, effT('标为已读', 'Mark as read'));
         markBtn.style.cssText =
           'width:24px;height:24px;border-radius:6px;border:1px solid var(--border, rgba(148,163,184,0.22));background:transparent;color:var(--muted-foreground, #a1a1aa);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;transition:all 120ms ease;';
         markBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
         markBtn.addEventListener('mouseenter', () => {
           if (isColorful) {
-            markBtn.style.color = '#38bdf8';
-            markBtn.style.borderColor = 'rgba(56,189,248,0.45)';
-            markBtn.style.background = 'rgba(56,189,248,0.12)';
+            markBtn.style.color = EFF_TONE.accent;
+            markBtn.style.borderColor = EFF_TONE.accentBorder;
+            markBtn.style.background = EFF_TONE.accentBg;
           } else {
             markBtn.style.color = 'var(--foreground, #f4f4f5)';
             markBtn.style.borderColor = 'var(--border, rgba(148,163,184,0.28))';
@@ -1720,34 +2127,59 @@ function renderSidebarMonitorPopoverContent(popover, anchorRow) {
         });
         row.appendChild(markBtn);
       } else if (activeSidebarMonitorTab === 'running') {
+        const confirmEntry = pendingStopConfirmMap.get(it.cid);
+        const isConfirming = Boolean(confirmEntry && confirmEntry.expiresAt > nowMs);
         const stopBtn = document.createElement('button');
         stopBtn.type = 'button';
         stopBtn.setAttribute('data-agyplus-role', 'monitor-stop-convo-btn');
-        stopBtn.title = effT('停止运行', 'Stop execution');
-        stopBtn.style.cssText =
-          'width:24px;height:24px;border-radius:6px;border:1px solid var(--border, rgba(148,163,184,0.22));background:transparent;color:var(--muted-foreground, #a1a1aa);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;transition:all 120ms ease;';
-        stopBtn.innerHTML = `<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>`;
-        stopBtn.addEventListener('mouseenter', () => {
-          if (isColorful) {
-            stopBtn.style.color = '#fc413d';
-            stopBtn.style.borderColor = 'rgba(252,65,61,0.45)';
-            stopBtn.style.background = 'rgba(252,65,61,0.14)';
-          } else {
-            stopBtn.style.color = 'var(--foreground, #f4f4f5)';
-            stopBtn.style.borderColor = 'var(--border, rgba(148,163,184,0.28))';
-            stopBtn.style.background = 'var(--secondary, rgba(148,163,184,0.16))';
-          }
-        });
-        stopBtn.addEventListener('mouseleave', () => {
-          stopBtn.style.color = 'var(--muted-foreground, #a1a1aa)';
-          stopBtn.style.borderColor = 'var(--border, rgba(148,163,184,0.22))';
-          stopBtn.style.background = 'transparent';
-        });
+        if (isConfirming) {
+          stopBtn.setAttribute('data-agyplus-confirming', '1');
+          applyEffTooltip(stopBtn, effT('再次点击确认停止该会话', 'Click again to confirm stopping'));
+          stopBtn.style.cssText = `height:24px;padding:0 7px;border-radius:6px;border:1px solid ${EFF_TONE.dangerBorder};background:${EFF_TONE.dangerBg};color:${EFF_TONE.danger};font-size:10.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;transition:all 120ms ease;`;
+          stopBtn.textContent = effT('确认停止?', 'Confirm?');
+        } else {
+          applyEffTooltip(stopBtn, effT('停止运行', 'Stop execution'));
+          stopBtn.style.cssText =
+            'width:24px;height:24px;border-radius:6px;border:1px solid var(--border, rgba(148,163,184,0.22));background:transparent;color:var(--muted-foreground, #a1a1aa);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;transition:all 120ms ease;';
+          stopBtn.innerHTML = `<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>`;
+          stopBtn.addEventListener('mouseenter', () => {
+            if (isColorful) {
+              stopBtn.style.color = EFF_TONE.danger;
+              stopBtn.style.borderColor = EFF_TONE.dangerBorder;
+              stopBtn.style.background = EFF_TONE.dangerBg;
+            } else {
+              stopBtn.style.color = 'var(--foreground, #f4f4f5)';
+              stopBtn.style.borderColor = 'var(--border, rgba(148,163,184,0.28))';
+              stopBtn.style.background = 'var(--secondary, rgba(148,163,184,0.16))';
+            }
+          });
+          stopBtn.addEventListener('mouseleave', () => {
+            stopBtn.style.color = 'var(--muted-foreground, #a1a1aa)';
+            stopBtn.style.borderColor = 'var(--border, rgba(148,163,184,0.22))';
+            stopBtn.style.background = 'transparent';
+          });
+        }
         stopBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
-          stopBtn.style.opacity = '0.45';
-          ctx.stopConversationById(it.cid);
+          const curEntry = pendingStopConfirmMap.get(it.cid);
+          if (curEntry && curEntry.expiresAt > Date.now()) {
+            if (curEntry.timer) clearTimeout(curEntry.timer);
+            pendingStopConfirmMap.delete(it.cid);
+            stopBtn.style.opacity = '0.45';
+            ctx.stopConversationById(it.cid);
+            return;
+          }
+          if (curEntry && curEntry.timer) clearTimeout(curEntry.timer);
+          const timer = setTimeout(() => {
+            pendingStopConfirmMap.delete(it.cid);
+            const openPop = document.querySelector('[data-agyplus-ext="sidebar-convo-monitor-popover"]');
+            if (openPop && anchorRow && anchorRow.isConnected) {
+              renderSidebarMonitorPopoverContent(openPop, anchorRow);
+            }
+          }, 3000);
+          pendingStopConfirmMap.set(it.cid, { expiresAt: Date.now() + 3000, timer });
+          renderSidebarMonitorPopoverContent(popover, anchorRow);
         });
         row.appendChild(stopBtn);
       }
@@ -1758,25 +2190,37 @@ function renderSidebarMonitorPopoverContent(popover, anchorRow) {
         closeSidebarMonitorPopover();
         navigateToMonitorConversation(it.cid, it.projectId);
       });
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          if (e.target !== row) return;
+          e.preventDefault();
+          e.stopPropagation();
+          closeSidebarMonitorPopover();
+          navigateToMonitorConversation(it.cid, it.projectId);
+        }
+      });
 
       listWrap.appendChild(row);
     });
   }
 
   popover.appendChild(listWrap);
+  if (prevScrollTop > 0) {
+    listWrap.scrollTop = prevScrollTop;
+  }
 
   const markableUnreadList =
     activeSidebarMonitorTab === 'unread' ? unreadList.filter((u) => !u.isWaiting) : [];
   if (markableUnreadList.length > 0) {
     const footer = document.createElement('div');
     footer.style.cssText =
-      'padding:5px 6px;border-top:1px solid var(--border, rgba(148,163,184,0.2));background:rgba(148,163,184,0.03);display:flex;align-items:center;justify-content:center;';
+      'padding:5px 6px;border-top:1px solid var(--border, rgba(148,163,184,0.2));background:rgba(148,163,184,0.03);display:flex;align-items:center;justify-content:center;flex-shrink:0;';
     const markAllBtn = document.createElement('button');
     markAllBtn.type = 'button';
     markAllBtn.setAttribute('data-agyplus-role', 'monitor-mark-all-read-btn');
-    const markAllColor = isColorful ? '#38bdf8' : 'var(--primary, var(--foreground, #f4f4f5))';
+    const markAllColor = isColorful ? EFF_TONE.accent : 'var(--primary, var(--foreground, #f4f4f5))';
     const markAllHoverBg = isColorful
-      ? 'rgba(56,189,248,0.12)'
+      ? EFF_TONE.accentBg
       : 'var(--sidebar-muted, rgba(148,163,184,0.14))';
     markAllBtn.style.cssText = `width:100%;height:26px;border-radius:7px;border:none;background:transparent;color:${markAllColor};font-size:11.5px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;transition:background 120ms ease;`;
     markAllBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg><span>${effT(
@@ -1807,11 +2251,12 @@ function toggleSidebarMonitorPopover(anchorRow, mode) {
   const existing = document.querySelector('[data-agyplus-ext="sidebar-convo-monitor-popover"]');
   if (existing) {
     if (activeSidebarMonitorTab === mode) {
-      existing.remove();
+      closeSidebarMonitorPopover();
       return;
     }
     activeSidebarMonitorTab = mode;
     renderSidebarMonitorPopoverContent(existing, anchorRow);
+    syncSidebarMonitorPillPressed(anchorRow);
     return;
   }
 
@@ -1822,22 +2267,24 @@ function toggleSidebarMonitorPopover(anchorRow, mode) {
   popover.setAttribute('data-browser-occluder', 'true');
   popover.className =
     'bg-background text-foreground rounded-xl border border-border shadow-2xl select-none';
-  popover.style.cssText =
-    'position:fixed;z-index:2147483645;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.24));border-radius:12px;box-shadow:0 20px 48px -10px rgba(0,0,0,0.62),0 0 0 1px rgba(148,163,184,0.14);overflow:hidden;user-select:none;-webkit-app-region:no-drag;pointer-events:auto;display:flex;flex-direction:column;';
+  popover.style.cssText = `position:fixed;z-index:2147483645;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.24));border-radius:12px;box-shadow:${EFF_TONE.shadowPop};overflow:hidden;user-select:none;-webkit-app-region:no-drag;pointer-events:auto;display:flex;flex-direction:column;`;
   renderSidebarMonitorPopoverContent(popover, anchorRow);
   document.body.appendChild(popover);
+  syncSidebarMonitorPillPressed(anchorRow);
 
-  const onDocClick = (e) => {
+  if (sidebarMonitorDocClickHandler) {
+    document.removeEventListener('mousedown', sidebarMonitorDocClickHandler, true);
+  }
+  sidebarMonitorDocClickHandler = (e) => {
     if (!popover.isConnected) {
-      document.removeEventListener('mousedown', onDocClick, true);
+      closeSidebarMonitorPopover();
       return;
     }
     if (!popover.contains(e.target) && !anchorRow.contains(e.target)) {
-      popover.remove();
-      document.removeEventListener('mousedown', onDocClick, true);
+      closeSidebarMonitorPopover();
     }
   };
-  document.addEventListener('mousedown', onDocClick, true);
+  document.addEventListener('mousedown', sidebarMonitorDocClickHandler, true);
 }
 
 ctx.syncSidebarStatusMonitorBar = function syncSidebarStatusMonitorBar() {
@@ -1853,7 +2300,7 @@ ctx.syncSidebarStatusMonitorBar = function syncSidebarStatusMonitorBar() {
   if (!navItems || !navItems.parentElement) return;
 
   let bar = navItems.parentElement.querySelector('[data-agyplus-ext="sidebar-convo-monitor-row"]');
-  if (bar && bar.getAttribute('data-agyplus-ver') !== 'v5') {
+  if (bar && bar.getAttribute('data-agyplus-ver') !== 'v6') {
     bar.remove();
     bar = null;
   }
@@ -1861,15 +2308,16 @@ ctx.syncSidebarStatusMonitorBar = function syncSidebarStatusMonitorBar() {
     bar = document.createElement('div');
     bar.setAttribute('data-agyplus-ext', 'sidebar-convo-monitor-row');
     bar.setAttribute('data-agyplus-ignore', '1');
-    bar.setAttribute('data-agyplus-ver', 'v5');
+    bar.setAttribute('data-agyplus-ver', 'v6');
     bar.className = 'mt-1.5 select-none';
     bar.style.cssText =
-      'display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;margin-top:6px;user-select:none;-webkit-app-region:no-drag;pointer-events:auto;position:relative;z-index:20;';
+      'display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-top:6px;user-select:none;-webkit-app-region:no-drag;pointer-events:auto;position:relative;z-index:20;';
 
     const createPill = (mode) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.setAttribute('data-agyplus-monitor-btn', mode);
+      btn.setAttribute('aria-expanded', 'false');
       btn.className =
         'agy-button agy-button-custom inline-flex items-center justify-between h-7 min-w-0 px-2 rounded-lg border border-border bg-sidebar-muted hover:bg-sidebar-secondary text-xs text-secondary-foreground hover:text-foreground transition-colors cursor-pointer outline-none';
       btn.style.cssText =
@@ -1912,6 +2360,19 @@ ctx.syncSidebarStatusMonitorBar = function syncSidebarStatusMonitorBar() {
 
   const { runningList, bgTaskList, unreadList, pendingList = [] } = collectSidebarMonitorData();
   const hasPendingUnread = pendingList.length > 0;
+  const openPopover = document.querySelector('[data-agyplus-ext="sidebar-convo-monitor-popover"]');
+
+  // Show 2 columns (Running / Unread) when bgTaskList is empty; expand to 3 columns only when background tasks exist
+  const showBgPill = bgTaskList.length > 0 || (Boolean(openPopover) && activeSidebarMonitorTab === 'bgtask');
+  const bgBtn = bar.querySelector('[data-agyplus-monitor-btn="bgtask"]');
+  const nextGridCols = showBgPill ? '1fr 1fr 1fr' : '1fr 1fr';
+  if (bar.style.gridTemplateColumns !== nextGridCols) {
+    bar.style.gridTemplateColumns = nextGridCols;
+  }
+  if (bgBtn) {
+    const nextBgDisp = showBgPill ? 'inline-flex' : 'none';
+    if (bgBtn.style.display !== nextBgDisp) bgBtn.style.display = nextBgDisp;
+  }
 
   const updatePillState = (mode, labelText, countVal, hasPending = false) => {
     const isAct = countVal > 0;
@@ -1940,9 +2401,9 @@ ctx.syncSidebarStatusMonitorBar = function syncSidebarStatusMonitorBar() {
   updatePillState('running', effT('运行中', 'Working'), runningList.length, false);
   updatePillState('bgtask', effT('后台', 'Tasks'), bgTaskList.length, false);
   updatePillState('unread', effT('未读', 'Unread'), unreadList.length, hasPendingUnread);
+  syncSidebarMonitorPillPressed(bar);
 
   const sig = computeMonitorSig(runningList, bgTaskList, unreadList);
-  const openPopover = document.querySelector('[data-agyplus-ext="sidebar-convo-monitor-popover"]');
   if (openPopover && openPopover.getAttribute('data-agyplus-sig') !== sig) {
     openPopover.setAttribute('data-agyplus-sig', sig);
     renderSidebarMonitorPopoverContent(openPopover, bar);
@@ -2046,8 +2507,14 @@ ctx.clearAllInterruptedTasks = function clearAllInterruptedTasks() {
   ctx.syncInterruptedTasksCard();
 };
 
-ctx.resumeConversationWithPrompt = function resumeConversationWithPrompt(cid, projectId, customPrompt) {
+ctx.resumeConversationWithPrompt = function resumeConversationWithPrompt(
+  cid,
+  projectId,
+  customPrompt,
+  options = {}
+) {
   if (!cid) return;
+  const shouldAutoSend = options.autoSend !== false;
   ctx.dismissInterruptedTask(cid);
   navigateToMonitorConversation(cid, projectId);
 
@@ -2071,19 +2538,27 @@ ctx.resumeConversationWithPrompt = function resumeConversationWithPrompt(cid, pr
         ed.focus();
         return;
       }
-      if (readPlainComposerText(ed).length > 0) {
+      const existingText = readPlainComposerText(ed);
+      if (existingText.length > 0) {
+        if (!shouldAutoSend && typeof ctx.insertPromptIntoActiveComposer === 'function') {
+          ctx.insertPromptIntoActiveComposer(resumeText, { append: true, cardEl: card });
+        }
         ed.focus();
         return;
       }
       if (restoreQueueItemIntoComposer(ed, { text: resumeText })) {
-        setTimeout(() => {
-          const sendBtn = card.querySelector('.agy-send-button:not(:disabled)');
-          if (sendBtn) {
-            sendBtn.click();
-          } else {
-            ed.focus();
-          }
-        }, 180);
+        if (shouldAutoSend) {
+          setTimeout(() => {
+            const sendBtn = card.querySelector('.agy-send-button:not(:disabled)');
+            if (sendBtn) {
+              sendBtn.click();
+            } else {
+              ed.focus();
+            }
+          }, 180);
+        } else {
+          ed.focus();
+        }
       }
     }
   }, 160);
@@ -2102,9 +2577,16 @@ ctx.syncInterruptedTasksCard = function syncInterruptedTasksCard() {
     return;
   }
 
-  const sig = `${ctx.state.language}|${interruptedCardCollapsed ? '1' : '0'}|${items
-    .map((x) => `${x.cid}:${x.title}:${x.reason || ''}`)
-    .join(',')}`;
+  const isColorful = isEffColorful();
+  const quickTools = document.querySelector(`[data-agyplus-ext="${CONVO_TOOLS_ATTR}"]`);
+  const safeTopPx =
+    quickTools && typeof quickTools.getBoundingClientRect === 'function'
+      ? Math.max(56, Math.round(quickTools.getBoundingClientRect().bottom + 10))
+      : 56;
+
+  const sig = `${ctx.state.language}|${effColorMode()}|${safeTopPx}|${
+    interruptedCardCollapsed ? '1' : '0'
+  }|${items.map((x) => `${x.cid}:${x.title}:${x.reason || ''}`).join(',')}`;
   if (existingCard && existingCard.getAttribute('data-agyplus-sig') === sig) {
     return;
   }
@@ -2112,27 +2594,53 @@ ctx.syncInterruptedTasksCard = function syncInterruptedTasksCard() {
   const card = existingCard || document.createElement('div');
   card.setAttribute('data-agyplus-ext', 'interrupted-tasks-card');
   card.setAttribute('data-agyplus-ignore', '1');
+  card.setAttribute('data-browser-occluder', 'true');
   card.setAttribute('translate', 'no');
   card.setAttribute('data-agyplus-sig', sig);
   card.className = 'bg-background text-foreground border border-border shadow-2xl select-none';
-  card.style.cssText = `position:fixed;right:18px;bottom:18px;width:${
-    interruptedCardCollapsed ? '236px' : '348px'
-  };z-index:2147483644;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid rgba(251,188,4,0.34);border-radius:12px;box-shadow:0 20px 48px -10px rgba(0,0,0,0.62);overflow:hidden;user-select:none;-webkit-app-region:no-drag;pointer-events:auto;display:flex;flex-direction:column;`;
+  card.style.cssText = [
+    'position:fixed',
+    `top:${safeTopPx}px`,
+    'right:18px',
+    `width:${interruptedCardCollapsed ? '248px' : 'min(392px, calc(100vw - 36px))'}`,
+    `max-height:calc(100vh - ${safeTopPx + 20}px)`,
+    'z-index:2147483644',
+    'background-color:var(--background, #18181b)',
+    'color:var(--foreground, #f4f4f5)',
+    `border:1px solid ${isColorful ? EFF_TONE.warningBorder : 'var(--border, rgba(148,163,184,0.28))'}`,
+    'border-radius:12px',
+    `box-shadow:${EFF_TONE.shadowPop}`,
+    'overflow:hidden',
+    'user-select:none',
+    '-webkit-app-region:no-drag',
+    'pointer-events:auto',
+    'display:flex',
+    'flex-direction:column'
+  ].join(';');
   card.textContent = '';
 
   const header = document.createElement('div');
-  header.style.cssText =
-    'padding:8px 11px;display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(251,188,4,0.08);border-bottom:' +
-    (interruptedCardCollapsed ? 'none' : '1px solid var(--border, rgba(148,163,184,0.2))') +
-    ';';
+  header.style.cssText = [
+    'padding:8px 11px',
+    'display:flex',
+    'align-items:center',
+    'justify-content:space-between',
+    'gap:8px',
+    `background:${isColorful ? EFF_TONE.warningBg : 'var(--secondary, rgba(148,163,184,0.08))'}`,
+    `border-bottom:${
+      interruptedCardCollapsed ? 'none' : '1px solid var(--border, rgba(148,163,184,0.2))'
+    }`,
+    'flex-shrink:0'
+  ].join(';');
 
   const hLeft = document.createElement('button');
   hLeft.type = 'button';
   hLeft.style.cssText =
-    'display:inline-flex;align-items:center;gap:6px;min-width:0;border:none;background:transparent;padding:0;cursor:pointer;color:var(--foreground, #f4f4f5);text-align:left;';
+    'display:inline-flex;align-items:center;gap:6px;min-width:0;border:none;background:transparent;padding:0;cursor:pointer;color:var(--foreground, #f4f4f5);text-align:left;outline:none;';
   const dot = document.createElement('span');
-  dot.style.cssText =
-    'width:7px;height:7px;border-radius:9999px;background:#fbbc04;box-shadow:0 0 7px rgba(251,188,4,0.8);flex-shrink:0;';
+  dot.style.cssText = isColorful
+    ? `width:7px;height:7px;border-radius:9999px;background:${EFF_TONE.warning};flex-shrink:0;`
+    : 'width:7px;height:7px;border-radius:9999px;background:var(--foreground, currentColor);opacity:0.72;flex-shrink:0;';
   const hTitle = document.createElement('span');
   hTitle.style.cssText =
     'font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
@@ -2153,12 +2661,22 @@ ctx.syncInterruptedTasksCard = function syncInterruptedTasksCard() {
 
   const toggleBtn = document.createElement('button');
   toggleBtn.type = 'button';
-  toggleBtn.title = interruptedCardCollapsed
-    ? effT('展开列表', 'Expand')
-    : effT('收起卡片', 'Minimize');
+  toggleBtn.setAttribute('data-agyplus-role', 'interrupted-toggle-btn');
+  applyEffTooltip(
+    toggleBtn,
+    interruptedCardCollapsed ? effT('展开列表', 'Expand') : effT('收起卡片', 'Minimize')
+  );
   toggleBtn.style.cssText =
-    'width:22px;height:22px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground, #a1a1aa);font-size:13px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;';
-  toggleBtn.textContent = interruptedCardCollapsed ? '▴' : '▾';
+    'width:22px;height:22px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground, #a1a1aa);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;outline:none;transition:background 120ms ease, color 120ms ease;';
+  toggleBtn.innerHTML = interruptedCardCollapsed ? EFF_ICONS.chevronDown : EFF_ICONS.chevronUp;
+  toggleBtn.addEventListener('mouseenter', () => {
+    toggleBtn.style.background = 'var(--secondary, rgba(148,163,184,0.14))';
+    toggleBtn.style.color = 'var(--foreground, #f4f4f5)';
+  });
+  toggleBtn.addEventListener('mouseleave', () => {
+    toggleBtn.style.background = 'transparent';
+    toggleBtn.style.color = 'var(--muted-foreground, #a1a1aa)';
+  });
   toggleBtn.addEventListener('click', () => {
     interruptedCardCollapsed = !interruptedCardCollapsed;
     card.removeAttribute('data-agyplus-sig');
@@ -2167,10 +2685,19 @@ ctx.syncInterruptedTasksCard = function syncInterruptedTasksCard() {
 
   const clearBtn = document.createElement('button');
   clearBtn.type = 'button';
-  clearBtn.title = effT('忽略全部提醒', 'Dismiss all');
+  clearBtn.setAttribute('data-agyplus-role', 'interrupted-clear-all-btn');
+  applyEffTooltip(clearBtn, effT('忽略全部提醒', 'Dismiss all'));
   clearBtn.style.cssText =
-    'height:22px;padding:0 6px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground, #a1a1aa);font-size:11px;cursor:pointer;';
+    'height:22px;padding:0 6px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground, #a1a1aa);font-size:11px;cursor:pointer;outline:none;transition:background 120ms ease, color 120ms ease;';
   clearBtn.textContent = effT('忽略', 'Clear');
+  clearBtn.addEventListener('mouseenter', () => {
+    clearBtn.style.background = 'var(--secondary, rgba(148,163,184,0.14))';
+    clearBtn.style.color = 'var(--foreground, #f4f4f5)';
+  });
+  clearBtn.addEventListener('mouseleave', () => {
+    clearBtn.style.background = 'transparent';
+    clearBtn.style.color = 'var(--muted-foreground, #a1a1aa)';
+  });
   clearBtn.addEventListener('click', () => {
     ctx.clearAllInterruptedTasks();
   });
@@ -2184,7 +2711,7 @@ ctx.syncInterruptedTasksCard = function syncInterruptedTasksCard() {
   if (!interruptedCardCollapsed) {
     const listEl = document.createElement('div');
     listEl.style.cssText =
-      'max-height:212px;overflow-y:auto;padding:6px 8px;display:flex;flex-direction:column;gap:5px;';
+      'max-height:224px;overflow-y:auto;padding:6px 8px;display:flex;flex-direction:column;gap:5px;';
 
     for (const it of items) {
       const row = document.createElement('div');
@@ -2198,6 +2725,7 @@ ctx.syncInterruptedTasksCard = function syncInterruptedTasksCard() {
       tEl.style.cssText =
         'font-size:12px;font-weight:500;color:var(--foreground, #f4f4f5);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
       tEl.textContent = it.title;
+      tEl.title = it.title;
 
       const sEl = document.createElement('div');
       sEl.style.cssText =
@@ -2212,35 +2740,73 @@ ctx.syncInterruptedTasksCard = function syncInterruptedTasksCard() {
 
       const openBtn = document.createElement('button');
       openBtn.type = 'button';
-      openBtn.title = effT('定位打开该会话', 'Open this conversation');
+      openBtn.setAttribute('data-agyplus-role', 'interrupted-open-btn');
+      applyEffTooltip(openBtn, effT('定位打开该会话', 'Open this conversation'));
       openBtn.style.cssText =
-        'height:24px;padding:0 7px;border-radius:6px;border:1px solid var(--border, rgba(148,163,184,0.24));background:var(--secondary, rgba(148,163,184,0.12));color:var(--foreground, #f4f4f5);font-size:11px;cursor:pointer;';
+        'height:24px;padding:0 7px;border-radius:6px;border:1px solid var(--border, rgba(148,163,184,0.24));background:transparent;color:var(--muted-foreground, #a1a1aa);font-size:11px;cursor:pointer;white-space:nowrap;outline:none;transition:background 120ms ease, color 120ms ease;';
       openBtn.textContent = effT('查看', 'Open');
+      openBtn.addEventListener('mouseenter', () => {
+        openBtn.style.background = 'var(--secondary, rgba(148,163,184,0.14))';
+        openBtn.style.color = 'var(--foreground, #f4f4f5)';
+      });
+      openBtn.addEventListener('mouseleave', () => {
+        openBtn.style.background = 'transparent';
+        openBtn.style.color = 'var(--muted-foreground, #a1a1aa)';
+      });
       openBtn.addEventListener('click', () => {
         navigateToMonitorConversation(it.cid, it.projectId);
       });
 
+      const fillBtn = document.createElement('button');
+      fillBtn.type = 'button';
+      fillBtn.setAttribute('data-agyplus-role', 'interrupted-fill-btn');
+      applyEffTooltip(
+        fillBtn,
+        effT('填入续跑提示词到输入框（不自动发送，可先审阅修改）', 'Insert resume prompt into composer without auto-sending')
+      );
+      fillBtn.style.cssText =
+        'height:24px;padding:0 7px;border-radius:6px;border:1px solid var(--border, rgba(148,163,184,0.28));background:var(--secondary, rgba(148,163,184,0.14));color:var(--foreground, #f4f4f5);font-size:11px;font-weight:500;cursor:pointer;white-space:nowrap;outline:none;transition:opacity 120ms ease;';
+      fillBtn.textContent = effT('填入', 'Fill');
+      fillBtn.addEventListener('click', () => {
+        ctx.resumeConversationWithPrompt(it.cid, it.projectId, undefined, { autoSend: false });
+      });
+
       const resumeBtn = document.createElement('button');
       resumeBtn.type = 'button';
-      resumeBtn.title = effT('填入续跑指令并自动继续', 'Insert resume prompt and continue');
-      resumeBtn.style.cssText =
-        'height:24px;padding:0 8px;border-radius:6px;border:1px solid rgba(49,134,255,0.45);background:rgba(49,134,255,0.18);color:#60a5fa;font-size:11px;font-weight:600;cursor:pointer;';
-      resumeBtn.textContent = effT('一键续跑', 'Resume');
+      resumeBtn.setAttribute('data-agyplus-role', 'interrupted-resume-btn');
+      applyEffTooltip(
+        resumeBtn,
+        effT('填入续跑指令并立即发送继续执行', 'Insert resume prompt and send immediately')
+      );
+      resumeBtn.style.cssText = isColorful
+        ? `height:24px;padding:0 8px;border-radius:6px;border:1px solid ${EFF_TONE.accentBorder};background:${EFF_TONE.accentBg};color:${EFF_TONE.accent};font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;outline:none;`
+        : 'height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--border, rgba(148,163,184,0.34));background:var(--secondary, rgba(148,163,184,0.22));color:var(--foreground, #f4f4f5);font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;outline:none;';
+      resumeBtn.textContent = effT('立即续跑', 'Resume');
       resumeBtn.addEventListener('click', () => {
-        ctx.resumeConversationWithPrompt(it.cid, it.projectId);
+        ctx.resumeConversationWithPrompt(it.cid, it.projectId, undefined, { autoSend: true });
       });
 
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
-      delBtn.title = effT('忽略此条提醒', 'Dismiss this item');
+      delBtn.setAttribute('data-agyplus-role', 'interrupted-dismiss-btn');
+      applyEffTooltip(delBtn, effT('忽略此条提醒', 'Dismiss this item'));
       delBtn.style.cssText =
-        'width:20px;height:24px;border:none;background:transparent;color:var(--muted-foreground, #a1a1aa);font-size:13px;cursor:pointer;padding:0;';
-      delBtn.textContent = '×';
+        'width:22px;height:24px;border:none;border-radius:6px;background:transparent;color:var(--muted-foreground, #a1a1aa);cursor:pointer;padding:0;display:inline-flex;align-items:center;justify-content:center;outline:none;transition:background 120ms ease, color 120ms ease;';
+      delBtn.innerHTML = EFF_ICONS.close;
+      delBtn.addEventListener('mouseenter', () => {
+        delBtn.style.background = 'var(--secondary, rgba(148,163,184,0.14))';
+        delBtn.style.color = 'var(--foreground, #f4f4f5)';
+      });
+      delBtn.addEventListener('mouseleave', () => {
+        delBtn.style.background = 'transparent';
+        delBtn.style.color = 'var(--muted-foreground, #a1a1aa)';
+      });
       delBtn.addEventListener('click', () => {
         ctx.dismissInterruptedTask(it.cid);
       });
 
       acts.appendChild(openBtn);
+      acts.appendChild(fillBtn);
       acts.appendChild(resumeBtn);
       acts.appendChild(delBtn);
 
@@ -2394,9 +2960,17 @@ const CODE_EXT_MAP = {
 };
 
 const CODE_DOWNLOAD_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
-const CODE_CHECK_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5"><polyline points="20 6 9 17 4 12"/></svg>`;
+function getCodeCheckSvg() {
+  const strokeColor = isEffColorful() ? EFF_TONE.success : 'var(--foreground, currentColor)';
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="${strokeColor}" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5"><polyline points="20 6 9 17 4 12"/></svg>`;
+}
 const CODE_COLLAPSE_UP_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5"><polyline points="18 15 12 9 6 15"/></svg>`;
 const CODE_EXPAND_DOWN_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5"><polyline points="6 9 12 15 18 9"/></svg>`;
+
+function computeCodeLineCount(codeText) {
+  if (!codeText) return 0;
+  return codeText.replace(/\r?\n$/, '').split(/\r?\n/).length;
+}
 
 ctx.syncCodeBlockActionBars = function syncCodeBlockActionBars() {
   if (ctx.state.nativePreviewMode || ctx.state.codeBlockActionsEnabled === false) {
@@ -2407,6 +2981,7 @@ ctx.syncCodeBlockActionBars = function syncCodeBlockActionBars() {
       .forEach((el) => el.remove());
     document.querySelectorAll('[data-agyplus-code-collapsed="1"]').forEach((box) => {
       box.removeAttribute('data-agyplus-code-collapsed');
+      delete box.__agyplusCodeMeta;
       const header = box.firstElementChild;
       if (header) header.style.borderBottomColor = '';
       Array.from(box.children)
@@ -2418,6 +2993,8 @@ ctx.syncCodeBlockActionBars = function syncCodeBlockActionBars() {
     return;
   }
 
+  const langNow = ctx.state.language || 'zh-CN';
+  const colorNow = effColorMode();
   const boxes = document.querySelectorAll('pre > div.rounded-xl.bg-muted.border');
   for (const box of boxes) {
     const headerBar = box.firstElementChild;
@@ -2436,50 +3013,104 @@ ctx.syncCodeBlockActionBars = function syncCodeBlockActionBars() {
       langSlot.setAttribute('data-agyplus-orig-lang', rawLang);
     }
 
-    const rawCode = bodyChildren.map((el) => el.innerText || el.textContent || '').join('\n');
-    const lineCount = rawCode ? rawCode.replace(/\r?\n$/, '').split(/\r?\n/).length : 0;
     const isCollapsed = box.getAttribute('data-agyplus-code-collapsed') === '1';
 
+    // Zero-reflow textContent length + edge signature caching
+    let totalLen = 0;
+    let firstTail = '';
+    let lastTail = '';
+    const textChunks = [];
+    for (let i = 0; i < bodyChildren.length; i++) {
+      const txt = bodyChildren[i].textContent || '';
+      textChunks.push(txt);
+      totalLen += txt.length;
+      if (i === 0) firstTail = txt.slice(0, 20);
+      if (i === bodyChildren.length - 1) lastTail = txt.slice(-20);
+    }
+    const contentSig = `${bodyChildren.length}:${totalLen}:${firstTail}:${lastTail}`;
+    const fullSig = `${contentSig}|${isCollapsed ? '1' : '0'}|${langNow}|${colorNow}`;
+
     let badge = langSlot.querySelector('[data-agyplus-ext="code-line-badge"]');
+    let dlBtn = btnGroup.querySelector('[data-agyplus-ext="code-download-btn"]');
+    let foldBtn = btnGroup.querySelector('[data-agyplus-ext="code-collapse-btn"]');
+
+    const cachedMeta = box.__agyplusCodeMeta;
+    if (cachedMeta && cachedMeta.fullSig === fullSig && badge && dlBtn && foldBtn) {
+      continue;
+    }
+
+    let lineCount = 0;
+    if (cachedMeta && cachedMeta.contentSig === contentSig && typeof cachedMeta.lineCount === 'number') {
+      lineCount = cachedMeta.lineCount;
+    } else {
+      const rawCode = textChunks.join('\n');
+      lineCount = computeCodeLineCount(rawCode);
+    }
+    box.__agyplusCodeMeta = { contentSig, fullSig, lineCount };
+
+    if (langSlot.style.minWidth !== '0px') langSlot.style.minWidth = '0px';
+    if (langSlot.style.overflow !== 'hidden') langSlot.style.overflow = 'hidden';
+    if (langSlot.style.display !== 'inline-flex') langSlot.style.display = 'inline-flex';
+    if (langSlot.style.alignItems !== 'center') langSlot.style.alignItems = 'center';
+
+    if (btnGroup.style.display !== 'inline-flex') btnGroup.style.display = 'inline-flex';
+    if (btnGroup.style.alignItems !== 'center') btnGroup.style.alignItems = 'center';
+    if (btnGroup.style.gap !== '4px') btnGroup.style.gap = '4px';
+    if (btnGroup.style.flexShrink !== '0') btnGroup.style.flexShrink = '0';
+
     if (!badge) {
       badge = document.createElement('span');
       badge.setAttribute('data-agyplus-ext', 'code-line-badge');
       badge.setAttribute('data-agyplus-ignore', '1');
       badge.setAttribute('translate', 'no');
+      badge.className = 'shrink-0';
       badge.style.cssText =
-        'font-size:11px;opacity:0.68;font-family:var(--font-mono,monospace);margin-left:5px;user-select:none;';
+        'display:inline-flex;align-items:center;gap:5px;flex-shrink:0;white-space:nowrap;font-size:11px;opacity:0.74;font-family:var(--font-mono,monospace);margin-left:6px;user-select:none;';
       langSlot.appendChild(badge);
     }
-    const nextBadgeText = isCollapsed
-      ? `· ${lineCount} ${effT('行 [已折叠]', 'lines [folded]')}`
-      : `· ${lineCount} ${effT('行', 'lines')}`;
-    if (badge.textContent !== nextBadgeText) {
-      badge.textContent = nextBadgeText;
+
+    const lineText = `· ${lineCount} ${effT('行', 'lines')}`;
+    const badgeStateKey = `${lineText}|${isCollapsed ? '1' : '0'}`;
+    if (badge.getAttribute('data-agyplus-badge-sig') !== badgeStateKey) {
+      badge.setAttribute('data-agyplus-badge-sig', badgeStateKey);
+      badge.textContent = '';
+      const countSpan = document.createElement('span');
+      countSpan.textContent = lineText;
+      badge.appendChild(countSpan);
+      if (isCollapsed) {
+        const foldedTag = document.createElement('span');
+        foldedTag.setAttribute('data-agyplus-role', 'code-folded-tag');
+        foldedTag.style.cssText =
+          'display:inline-flex;align-items:center;padding:0 6px;height:16px;border-radius:9999px;font-size:10px;font-weight:500;background:var(--secondary, rgba(148,163,184,0.18));color:var(--muted-foreground, currentColor);border:1px solid var(--border, rgba(148,163,184,0.26));';
+        foldedTag.textContent = effT('已折叠', 'Folded');
+        badge.appendChild(foldedTag);
+      }
     }
 
-    let dlBtn = btnGroup.querySelector('[data-agyplus-ext="code-download-btn"]');
+    const dlTip = effT('保存代码为文件', 'Save code as file');
     if (!dlBtn) {
       dlBtn = document.createElement('button');
       dlBtn.type = 'button';
       dlBtn.setAttribute('data-agyplus-ext', 'code-download-btn');
       dlBtn.setAttribute('data-agyplus-ignore', '1');
       dlBtn.className =
-        'appearance-none bg-transparent border-0 p-0 cursor-pointer text-secondary-foreground hover:text-foreground transition-colors inline-flex items-center justify-center';
-      dlBtn.title = effT('保存代码为文件', 'Save code as file');
+        'appearance-none bg-transparent border-0 p-0 cursor-pointer text-secondary-foreground hover:text-foreground hover:bg-secondary rounded-md transition-colors inline-flex items-center justify-center shrink-0';
+      dlBtn.style.cssText = 'width:24px;height:24px;border-radius:6px;';
       dlBtn.innerHTML = CODE_DOWNLOAD_SVG;
       dlBtn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
         const codeNow = Array.from(box.children)
           .slice(1)
-          .map((el) => el.innerText || el.textContent || '')
+          .map((el) => el.textContent || '')
           .join('\n');
+        const liveLineCount = computeCodeLineCount(codeNow);
         const langKey = String(langSlot.getAttribute('data-agyplus-orig-lang') || 'text')
           .trim()
           .toLowerCase();
         const ext = CODE_EXT_MAP[langKey] || 'txt';
         const safePrefix = (langKey.replace(/[^a-z0-9_-]/g, '') || 'snippet').slice(0, 16);
-        const filename = ext === 'Dockerfile' ? 'Dockerfile' : `${safePrefix}-${lineCount}L.${ext}`;
+        const filename = ext === 'Dockerfile' ? 'Dockerfile' : `${safePrefix}-${liveLineCount}L.${ext}`;
         const blob = new Blob([codeNow], { type: 'text/plain;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -2489,23 +3120,26 @@ ctx.syncCodeBlockActionBars = function syncCodeBlockActionBars() {
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1500);
-        dlBtn.innerHTML = CODE_CHECK_SVG;
+        dlBtn.innerHTML = getCodeCheckSvg();
         setTimeout(() => {
           if (dlBtn.isConnected) dlBtn.innerHTML = CODE_DOWNLOAD_SVG;
         }, 1400);
       });
       btnGroup.insertBefore(dlBtn, btnGroup.firstElementChild);
     }
+    applyEffTooltip(dlBtn, dlTip);
 
-    let foldBtn = btnGroup.querySelector('[data-agyplus-ext="code-collapse-btn"]');
+    const foldTip = isCollapsed
+      ? effT('展开代码块', 'Expand code block')
+      : effT('折叠代码块', 'Collapse code block');
     if (!foldBtn) {
       foldBtn = document.createElement('button');
       foldBtn.type = 'button';
       foldBtn.setAttribute('data-agyplus-ext', 'code-collapse-btn');
       foldBtn.setAttribute('data-agyplus-ignore', '1');
       foldBtn.className =
-        'appearance-none bg-transparent border-0 p-0 cursor-pointer text-secondary-foreground hover:text-foreground transition-colors inline-flex items-center justify-center';
-      foldBtn.title = effT('折叠/展开代码块', 'Collapse or expand code block');
+        'appearance-none bg-transparent border-0 p-0 cursor-pointer text-secondary-foreground hover:text-foreground hover:bg-secondary rounded-md transition-colors inline-flex items-center justify-center shrink-0';
+      foldBtn.style.cssText = 'width:24px;height:24px;border-radius:6px;';
       foldBtn.innerHTML = isCollapsed ? CODE_EXPAND_DOWN_SVG : CODE_COLLAPSE_UP_SVG;
       foldBtn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -2530,10 +3164,18 @@ ctx.syncCodeBlockActionBars = function syncCodeBlockActionBars() {
             });
           foldBtn.innerHTML = CODE_COLLAPSE_UP_SVG;
         }
+        delete box.__agyplusCodeMeta;
         ctx.syncCodeBlockActionBars();
       });
       btnGroup.appendChild(foldBtn);
     }
+    const nextFoldIcon = isCollapsed ? CODE_EXPAND_DOWN_SVG : CODE_COLLAPSE_UP_SVG;
+    if (foldBtn.getAttribute('data-agyplus-fold-state') !== (isCollapsed ? '1' : '0')) {
+      foldBtn.setAttribute('data-agyplus-fold-state', isCollapsed ? '1' : '0');
+      foldBtn.innerHTML = nextFoldIcon;
+    }
+    foldBtn.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+    applyEffTooltip(foldBtn, foldTip);
   }
 };
 

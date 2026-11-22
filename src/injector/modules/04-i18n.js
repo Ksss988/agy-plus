@@ -355,6 +355,114 @@ function translateDynamicString(valNorm, node) {
   if (lowerMap.has(valLower)) return lowerMap.get(valLower);
 
   let m;
+  if ((m = valNorm.match(/^(\d+)\s+of\s+(\d+)\s+tasks?\s+done$/i))) {
+    return `已完成 ${m[1]} / ${m[2]} 项任务`;
+  }
+  if ((m = valNorm.match(/^(\d+)\s+of\s+(\d+)\s+done$/i))) {
+    return `已完成 ${m[1]} / ${m[2]}`;
+  }
+  if ((m = valNorm.match(/^(\d+)\s+posts?\s+over\s+(.+)$/i))) {
+    return `共 ${m[1]} 条发言 · 历时 ${m[2]}`;
+  }
+  if (
+    ctx.isSidecarI18n ||
+    window.__AGYPLUS_SIDECAR_I18N__ ||
+    /^(?:plugin|sidecar):/i.test((typeof location !== 'undefined' && location.protocol) || '')
+  ) {
+    if ((m = valNorm.match(/^(\d+)\s+of\s+(\d+)$/i))) {
+      return `${m[1]} / ${m[2]}`;
+    }
+    if ((m = valNorm.match(/^From\s+(.+)$/))) {
+      return `来自 ${m[1]}`;
+    }
+    if ((m = valNorm.match(/^To\s+(.+)$/))) {
+      return `发给 ${m[1]}`;
+    }
+    if ((m = valNorm.match(/^(.+?)\s*\(you\)$/i))) {
+      return `${m[1]}（你）`;
+    }
+    if ((m = valNorm.match(/^(\d+)\s+posts?$/i))) {
+      return `${m[1]} 条发言`;
+    }
+    if ((m = valNorm.match(/^over\s+(.+)$/i))) {
+      const dur = m[1]
+        .replace(/(\d+)\s*d/gi, '$1天')
+        .replace(/(\d+)\s*h/gi, '$1小时')
+        .replace(/(\d+)\s*m/gi, '$1分')
+        .replace(/(\d+)\s*s/gi, '$1秒');
+      return `历时 ${dur}`;
+    }
+    if ((m = valNorm.match(/^Go to\s+#(\d+)\s+on the Board$/i))) {
+      return `在看板中跳至 #${m[1]}`;
+    }
+    if ((m = valNorm.match(/^Go to\s+#(\d+)(?:\s+\((.+)\))?$/i))) {
+      return `跳至 #${m[1]}${m[2] ? ` (${m[2]})` : ''}`;
+    }
+    if ((m = valNorm.match(/^Latest action:\s*(.+)$/i))) {
+      return `最近操作：${m[1]}`;
+    }
+    if ((m = valNorm.match(/^Thinking:\s*(.+)$/i))) {
+      return `思考中：${m[1]}`;
+    }
+    if ((m = valNorm.match(/^Waiting on\s+(@?\S+)$/i))) {
+      return `等待 ${m[1]}`;
+    }
+    if ((m = valNorm.match(/^Working for\s+(@?\S+)$/i))) {
+      return `为 ${m[1]} 工作中`;
+    }
+    if ((m = valNorm.match(/^last seen\s+(\d+)([mhd])\s+ago$/i))) {
+      const u = m[2].toLowerCase() === 'd' ? '天' : m[2].toLowerCase() === 'h' ? '小时' : '分钟';
+      return `上次活跃于 ${m[1]} ${u}前`;
+    }
+    if ((m = valNorm.match(/^(\d+)\s+waiting on\s+(@?\S+)$/i))) {
+      return `${m[1]} 项等待 ${m[2]}`;
+    }
+    if ((m = valNorm.match(/^(\d+)\s+stuck$/i))) {
+      return `${m[1]} 项停滞`;
+    }
+    if ((m = valNorm.match(/^(\d+)\s+bees?$/i))) {
+      return `${m[1]} 位成员`;
+    }
+    if ((m = valNorm.match(/^Everyone in\s+(#\S+)$/i))) {
+      return `${m[1]} 全体成员`;
+    }
+    if ((m = valNorm.match(/^Posted in\s+(#\S+);\s*click to show only\s+(#\S+)$/i))) {
+      return `发布于 ${m[1]}；点击仅看 ${m[2]}`;
+    }
+    if ((m = valNorm.match(/^Exporting\s+(.+?)(\.\.\.|…)?$/i))) {
+      return `正在导出 ${m[1]}...`;
+    }
+    if ((m = valNorm.match(/^Rendering\s+(.+?)(\.\.\.|…)?$/i))) {
+      return `正在渲染 ${m[1]}...`;
+    }
+    if ((m = valNorm.match(/^Download\s+(.+\.gif)$/i))) {
+      return `下载 ${m[1]}`;
+    }
+    if (/(?:Click to hide from the board|Click to show on the board|Click to open conversation)$/i.test(valNorm)) {
+      return valNorm
+        .replace(/\s*\(you\)/gi, '（你）')
+        .replace(/·\s*worker\b/gi, '· 成员')
+        .replace(/·\s*coordinator\b/gi, '· 协调者')
+        .replace(/·\s*monitor\b/gi, '· 监控器')
+        .replace(/·\s*Active\b/g, '· 活跃')
+        .replace(/·\s*Working\b/g, '· 工作中')
+        .replace(/·\s*Waiting\b/g, '· 待命中')
+        .replace(/·\s*Killed\b/g, '· 已结束')
+        .replace(/·\s*Stopped\b/g, '· 已停止')
+        .replace(/(\d+)\s+posts?\b/gi, '$1 条发言')
+        .replace(/(\d+)\s+steps?\b/gi, '$1 步')
+        .replace(/(\d+)\s+unread\b/gi, '$1 条未读')
+        .replace(/Click to hide from the board$/i, '点击在看板中隐藏')
+        .replace(/Click to show on the board$/i, '点击在看板中显示')
+        .replace(/Click to open conversation$/i, '点击打开对话');
+    }
+  }
+  if ((m = valNorm.match(/^Board\s+(\d+)$/i))) {
+    return `看板 ${m[1]}`;
+  }
+  if ((m = valNorm.match(/^Members\s+(\d+)$/i))) {
+    return `成员 ${m[1]}`;
+  }
   if ((m = valNorm.match(/^Context window about (\d+(?:\.\d+)?%?) full,\s*compacted since the last response$/i))) {
     return `上下文窗口约已用 ${m[1]}，自上次回复后已压缩`;
   }
@@ -466,8 +574,20 @@ function translateDynamicString(valNorm, node) {
     return m[1] + (uMap[m[2].toLowerCase()] || m[2]);
   }
   if (/^just now$/i.test(valNorm)) return '刚刚';
-  if ((m = valNorm.match(/^(Low|Medium|High|Extra|Max)\s*\u00b7\s*(.+)$/i))) {
+  if ((m = valNorm.match(/^(Minimal|Low|Medium|High|Extra High|XHigh|Extra|Max)\s*\u00b7\s*(.+)$/i))) {
     return `${translateSubTerm(m[1])} \u00b7 ${m[2]}`;
+  }
+  if ((m = valNorm.match(/^((?:Gemini|Claude|GPT-OSS)[^()]*?)\s+(\(?(?:Extra High|XHigh|Minimal|Low|Medium|High|Extra|Max)\)?)$/i))) {
+    const rawEffort = m[2];
+    const hasParen = rawEffort.startsWith('(') && rawEffort.endsWith(')');
+    const coreEffort = hasParen ? rawEffort.slice(1, -1) : rawEffort;
+    const effZh = translateSubTerm(coreEffort);
+    if (effZh && effZh !== coreEffort) {
+      return `${m[1]} ${hasParen ? `(${effZh})` : effZh}`;
+    }
+  }
+  if ((m = valNorm.match(/^(\S+)\s+that may offload routine steps to\s+(\S+)\.\s*Same\s+\S+-level quality,\s*fewer tokens used\.$/i))) {
+    return `以 ${m[1]} 为主，可将常规步骤分流至 ${m[2]}；保持 ${m[1]} 同等质量，消耗更少 Token。`;
   }
   if ((m = valNorm.match(/^(\d+)\s+models\s+selected$/i))) return `已选择 ${m[1]} 个模型`;
   if ((m = valNorm.match(/^Select model with\s+(.+)$/i))) return `使用 ${m[1]} 选择模型`;

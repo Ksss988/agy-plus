@@ -15,17 +15,53 @@ const APPEARANCE_DEFAULTS = {
   codeBlockWordWrap: false,
   collapseLongCodeBlocks: false,
   codeBlockActionsEnabled: true,
-  thinScrollbars: true,
   streamerPrivacyMode: false
 };
 
 const RESET_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>`;
 const NATIVE_COMPARE_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>`;
+const UI_ICONS = {
+  info: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
+  refresh: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>`,
+  clean: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>`,
+  folder: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`,
+  chevronDown: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
+  chevronUp: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>`,
+  eye: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`,
+  eyeOff: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`
+};
 
 let agyLogoUidSeq = 0;
-function getAgyPlusLogoSvg(size = 18) {
+function getAgyPlusLogoSvg(size = 18, monochrome = false) {
   const uid = `agyplus-knot-${++agyLogoUidSeq}`;
+  if (monochrome) {
+    return `<svg width="${size}" height="${size}" viewBox="30 30 196 196" fill="none" xmlns="http://www.w3.org/2000/svg" class="shrink-0" style="color:var(--foreground);opacity:0.86;"><defs><clipPath id="${uid}-vo"><rect x="82" y="52" width="46" height="76"/><rect x="128" y="128" width="46" height="76"/></clipPath></defs><rect x="105" y="46" width="46" height="164" rx="23" fill="none" stroke="currentColor" stroke-width="24" opacity="0.58"/><rect x="46" y="105" width="164" height="46" rx="23" fill="none" stroke="currentColor" stroke-width="24" opacity="0.92"/><g clip-path="url(#${uid}-vo)"><rect x="105" y="46" width="46" height="164" rx="23" fill="none" stroke="currentColor" stroke-width="24" opacity="0.92"/></g></svg>`;
+  }
+  if (size <= 16) {
+    // Crisp lightweight vector-gradient knot for 16px sidebar icons (no feGaussianBlur compositing cost or subpixel haze)
+    return `<svg width="${size}" height="${size}" viewBox="30 30 196 196" fill="none" xmlns="http://www.w3.org/2000/svg" class="shrink-0"><defs><linearGradient id="${uid}-vg" x1="128" y1="44" x2="128" y2="212" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#00B95C"/><stop offset="48%" stop-color="#3186FF"/><stop offset="100%" stop-color="#2563EB"/></linearGradient><linearGradient id="${uid}-hg" x1="44" y1="128" x2="212" y2="128" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#3186FF"/><stop offset="52%" stop-color="#FBBC04"/><stop offset="100%" stop-color="#FC413D"/></linearGradient><clipPath id="${uid}-vo"><rect x="82" y="52" width="46" height="76"/><rect x="128" y="128" width="46" height="76"/></clipPath></defs><rect x="105" y="46" width="46" height="164" rx="23" fill="none" stroke="url(#${uid}-vg)" stroke-width="26"/><rect x="46" y="105" width="164" height="46" rx="23" fill="none" stroke="url(#${uid}-hg)" stroke-width="26"/><g clip-path="url(#${uid}-vo)"><rect x="105" y="46" width="46" height="164" rx="23" fill="none" stroke="url(#${uid}-vg)" stroke-width="26"/></g></svg>`;
+  }
   return `<svg width="${size}" height="${size}" viewBox="30 30 196 196" fill="none" xmlns="http://www.w3.org/2000/svg" class="shrink-0" style="filter: drop-shadow(0 1px 2.5px rgba(15, 23, 42, 0.28));"><defs><mask id="${uid}-vm" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><rect width="256" height="256" fill="#000"/><rect x="105" y="46" width="46" height="164" rx="23" fill="none" stroke="#fff" stroke-width="25"/></mask><mask id="${uid}-hm" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><rect width="256" height="256" fill="#000"/><rect x="46" y="105" width="164" height="46" rx="23" fill="none" stroke="#fff" stroke-width="25"/></mask><clipPath id="${uid}-vo"><rect x="82" y="52" width="46" height="76"/><rect x="128" y="128" width="46" height="76"/></clipPath><filter id="${uid}-mb" filterUnits="userSpaceOnUse" x="-24" y="-24" width="304" height="304" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="17"/></filter><filter id="${uid}-oc" filterUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><feGaussianBlur stdDeviation="5"/></filter></defs><g mask="url(#${uid}-vm)"><rect width="256" height="256" fill="#3186FF"/><g filter="url(#${uid}-mb)"><ellipse cx="104" cy="58" rx="36" ry="42" fill="#00B95C"/><ellipse cx="150" cy="56" rx="34" ry="30" fill="#FFE432"/><ellipse cx="156" cy="92" rx="26" ry="26" fill="#FFE432"/><ellipse cx="102" cy="122" rx="28" ry="36" fill="#2584FF"/><ellipse cx="154" cy="148" rx="28" ry="34" fill="#38BDF8"/><ellipse cx="150" cy="204" rx="36" ry="30" fill="#2563EB"/><ellipse cx="104" cy="194" rx="34" ry="38" fill="#749BFF"/></g><polygon points="88,102 120,70 120,151 88,151" fill="#2563EB" opacity="0.78"/><polygon points="136,105 168,105 168,158 136,190" fill="#38BDF8" opacity="0.72"/><g filter="url(#${uid}-oc)" fill="#02050E" opacity="0.72"><rect x="132" y="90" width="38" height="30"/><rect x="86" y="136" width="38" height="30"/></g></g><g mask="url(#${uid}-hm)"><rect width="256" height="256" fill="#3186FF"/><g filter="url(#${uid}-mb)"><ellipse cx="60" cy="128" rx="40" ry="44" fill="#749BFF"/><ellipse cx="108" cy="152" rx="34" ry="24" fill="#3186FF"/><ellipse cx="148" cy="104" rx="38" ry="24" fill="#FBBC04"/><ellipse cx="198" cy="108" rx="32" ry="28" fill="#FF8C24"/><ellipse cx="206" cy="146" rx="34" ry="30" fill="#FC413D"/><ellipse cx="164" cy="154" rx="32" ry="24" fill="#FC413D"/></g><polygon points="105,88 158,88 190,120 105,120" fill="#FBBC04" opacity="0.78"/><polygon points="66,136 151,136 151,168 98,168" fill="#2563EB" opacity="0.78"/><g filter="url(#${uid}-oc)" fill="#02050E" opacity="0.72"><rect x="90" y="86" width="30" height="38"/><rect x="136" y="132" width="30" height="38"/></g></g><g clip-path="url(#${uid}-vo)"><g mask="url(#${uid}-vm)"><rect width="256" height="256" fill="#3186FF"/><g filter="url(#${uid}-mb)"><ellipse cx="104" cy="58" rx="36" ry="42" fill="#00B95C"/><ellipse cx="150" cy="56" rx="34" ry="30" fill="#FFE432"/><ellipse cx="156" cy="92" rx="26" ry="26" fill="#FFE432"/><ellipse cx="102" cy="122" rx="28" ry="36" fill="#2584FF"/><ellipse cx="154" cy="148" rx="28" ry="34" fill="#38BDF8"/><ellipse cx="150" cy="204" rx="36" ry="30" fill="#2563EB"/><ellipse cx="104" cy="194" rx="34" ry="38" fill="#749BFF"/></g><polygon points="88,102 120,70 120,151 88,151" fill="#2563EB" opacity="0.78"/><polygon points="136,105 168,105 168,158 136,190" fill="#38BDF8" opacity="0.72"/></g></g></svg>`;
+}
+
+function isAccentColorActive() {
+  return (ctx.state && ctx.state.colorMode ? ctx.state.colorMode : 'off') !== 'off';
+}
+
+function applyBrandTitleStyle(el, colorful) {
+  if (!el || !el.style) return;
+  if (colorful) {
+    el.style.background =
+      'linear-gradient(90deg, #3186ff 0%, #00b95c 38%, #f59e0b 72%, #fc413d 100%)';
+    el.style.webkitBackgroundClip = 'text';
+    el.style.webkitTextFillColor = 'transparent';
+    el.style.color = '';
+  } else {
+    el.style.background = 'none';
+    el.style.webkitBackgroundClip = '';
+    el.style.webkitTextFillColor = '';
+    el.style.color = 'var(--foreground)';
+  }
 }
 
 // Note: Do NOT add bg-transparent to GROUP_ITEM_CLS or nav items;
@@ -36,22 +72,25 @@ const GROUP_ITEM_CLS =
   'inline-flex items-center justify-center transition-colors text-secondary-foreground outline-none cursor-pointer border-none shrink-0 select-none h-full hover:text-foreground data-[pressed]:bg-secondary data-[pressed]:text-foreground disabled:opacity-50 disabled:pointer-events-none text-xs px-2 rounded-md gap-1.5 tabular-nums';
 
 const VALID_TABS = [
-  'appearance',
+  'general',
   'accounts',
-  'composer',
-  'conversations',
-  'monitor',
+  'workspace',
   'agent',
   'web',
   'labs',
   'system'
 ];
-let activeTab = window.__AGYPLUS_ACTIVE_TAB__ || 'appearance';
-if (activeTab === 'general') activeTab = 'composer';
-if (activeTab === 'efficiency') activeTab = 'monitor';
-if (!VALID_TABS.includes(activeTab)) {
-  activeTab = 'appearance';
+
+function normalizeTabId(rawTab) {
+  const id = String(rawTab || '').trim();
+  if (id === 'appearance') return 'general';
+  if (id === 'composer' || id === 'conversations' || id === 'monitor' || id === 'efficiency') {
+    return 'workspace';
+  }
+  return VALID_TABS.includes(id) ? id : 'general';
 }
+
+let activeTab = normalizeTabId(window.__AGYPLUS_ACTIVE_TAB__ || 'general');
 
 function isZh() {
   return ctx.state.language !== 'en-US';
@@ -75,7 +114,6 @@ function isAppearanceModified() {
     Boolean(s.codeBlockWordWrap) !== APPEARANCE_DEFAULTS.codeBlockWordWrap ||
     Boolean(s.collapseLongCodeBlocks) !== APPEARANCE_DEFAULTS.collapseLongCodeBlocks ||
     (s.codeBlockActionsEnabled !== false) !== APPEARANCE_DEFAULTS.codeBlockActionsEnabled ||
-    (s.thinScrollbars !== false) !== APPEARANCE_DEFAULTS.thinScrollbars ||
     Boolean(s.streamerPrivacyMode) !== APPEARANCE_DEFAULTS.streamerPrivacyMode
   );
 }
@@ -119,13 +157,6 @@ function saveKnownAccount(user) {
   filtered.unshift(entry);
   try {
     localStorage.setItem(KNOWN_ACCOUNTS_KEY, JSON.stringify(filtered.slice(0, 8)));
-  } catch {}
-}
-
-function removeKnownAccount(key) {
-  const list = getKnownAccounts().filter((item) => (item.email || item.name) !== key);
-  try {
-    localStorage.setItem(KNOWN_ACCOUNTS_KEY, JSON.stringify(list));
   } catch {}
 }
 
@@ -293,7 +324,15 @@ ctx.escapeHtml = escapeHtml;
 ctx.sanitizeAvatarUrl = sanitizeAvatarUrl;
 ctx.renderAvatarHtml = renderAvatarHtml;
 
+function cleanupLegacyAccountPopoverKeydown() {
+  if (window.__AGYPLUS_LEGACY_ACC_POP_KEYDOWN__) {
+    window.removeEventListener('keydown', window.__AGYPLUS_LEGACY_ACC_POP_KEYDOWN__, true);
+    delete window.__AGYPLUS_LEGACY_ACC_POP_KEYDOWN__;
+  }
+}
+
 ctx.closeAccountPopover = function closeAccountPopover() {
+  cleanupLegacyAccountPopoverKeydown();
   const pop = document.querySelector(`[data-agyplus-ext="${ACCOUNT_POPOVER_ATTR}"]`);
   if (pop) pop.remove();
 };
@@ -302,6 +341,7 @@ ctx.openLegacyAccountPopover = function openLegacyAccountPopover(anchorEl) {
   ctx.closeAccountPopover();
   const { user, authState, store, authService } = getUserAccountInfo();
   const isSignedIn = Boolean(user && (user.email || user.name)) || authState === 'signedIn';
+  const colorful = isAccentColorActive();
 
   const overlay = document.createElement('div');
   overlay.setAttribute('data-agyplus-ext', ACCOUNT_POPOVER_ATTR);
@@ -313,8 +353,9 @@ ctx.openLegacyAccountPopover = function openLegacyAccountPopover(anchorEl) {
   const card = document.createElement('div');
   card.setAttribute('data-browser-occluder', 'true');
   card.className =
-    'fixed bg-background text-foreground rounded-xl border border-border shadow-2xl overflow-hidden flex flex-col select-none agyplus-animate-modal-scale-in';
+    'fixed bg-background text-foreground rounded-xl border border-border shadow-2xl overflow-hidden flex flex-col select-none animate-modalScaleIn';
   card.style.width = `${legacyWidth}px`;
+  card.style.maxHeight = 'calc(100vh - 24px)';
   card.style.fontSize = '13px';
   card.style.zIndex = '5101';
 
@@ -326,8 +367,9 @@ ctx.openLegacyAccountPopover = function openLegacyAccountPopover(anchorEl) {
 
   const profileSec = document.createElement('div');
   profileSec.className = 'p-3 border-b border-border flex items-center gap-2.5';
-  profileSec.style.background =
-    'linear-gradient(135deg, rgba(49, 134, 255, 0.10) 0%, rgba(139, 92, 246, 0.06) 100%)';
+  profileSec.style.background = colorful
+    ? 'linear-gradient(135deg, color-mix(in srgb, var(--agyplus-accent, #3186ff) 10%, transparent) 0%, color-mix(in srgb, var(--agyplus-purple, #8b5cf6) 6%, transparent) 100%)'
+    : 'color-mix(in srgb, var(--secondary) 28%, transparent)';
 
   const avatarWrap = document.createElement('div');
   avatarWrap.className = 'shrink-0 relative flex items-center justify-center';
@@ -348,8 +390,9 @@ ctx.openLegacyAccountPopover = function openLegacyAccountPopover(anchorEl) {
   if (tierText) {
     const tierBadge = document.createElement('span');
     tierBadge.className = 'text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0';
-    tierBadge.style.background = 'rgba(49, 134, 255, 0.18)';
-    tierBadge.style.color = '#60a5fa';
+    tierBadge.style.background =
+      'color-mix(in srgb, var(--agyplus-accent, var(--primary, #3186ff)) 14%, transparent)';
+    tierBadge.style.color = 'var(--agyplus-accent, var(--primary, #3186ff))';
     tierBadge.textContent = tierText.replace(/^Google AI\s+/i, '');
     nameRow.appendChild(tierBadge);
   }
@@ -399,13 +442,15 @@ ctx.openLegacyAccountPopover = function openLegacyAccountPopover(anchorEl) {
         const row = document.createElement('div');
         row.className =
           'flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-secondary/60 transition-colors cursor-pointer';
-        row.innerHTML = `${renderAvatarHtml(acc, 20)}<div class="min-w-0 flex-1 flex flex-col"><span class="text-xs font-medium text-foreground truncate">${escapeHtml(acc.name || acc.email)}</span>${acc.email ? `<span class="text-[10px] text-muted-foreground truncate">${escapeHtml(acc.email)}</span>` : ''}</div>`;
+        row.innerHTML = `${renderAvatarHtml(acc, 20)}<div class="min-w-0 flex-1 flex flex-col"><span class="text-xs font-medium text-foreground truncate">${escapeHtml(acc.name || acc.email)}</span>${acc.email ? `<span data-agyplus-part="account-email" class="text-[10px] text-muted-foreground truncate">${escapeHtml(acc.email)}</span>` : ''}</div>`;
 
         if (isCurrent) {
           const curBadge = document.createElement('span');
           curBadge.className = 'text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0';
-          curBadge.style.background = 'rgba(0, 185, 92, 0.16)';
-          curBadge.style.color = '#34d399';
+          curBadge.style.background =
+            'color-mix(in srgb, var(--agyplus-success, #10b981) 14%, transparent)';
+          curBadge.style.color =
+            'var(--agyplus-success, color-mix(in srgb, #10b981 84%, var(--foreground)))';
           curBadge.textContent = t('当前', 'Active');
           row.appendChild(curBadge);
         } else {
@@ -441,7 +486,9 @@ ctx.openLegacyAccountPopover = function openLegacyAccountPopover(anchorEl) {
       b.type = 'button';
       b.className =
         'w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs border-none bg-transparent cursor-pointer transition-colors hover:bg-secondary text-left outline-none';
-      b.style.color = danger ? '#fc413d' : 'var(--foreground)';
+      b.style.color = danger
+        ? 'var(--agyplus-danger, color-mix(in srgb, #ef4444 88%, var(--foreground)))'
+        : 'var(--foreground)';
       b.innerHTML = `<span class="shrink-0 flex items-center opacity-85">${iconSvg}</span><span class="truncate flex-1">${label}</span>`;
       b.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -451,8 +498,11 @@ ctx.openLegacyAccountPopover = function openLegacyAccountPopover(anchorEl) {
       actionsWrap.appendChild(b);
     }
 
+    const switchIconStroke = colorful
+      ? 'var(--agyplus-accent, var(--primary, currentColor))'
+      : 'currentColor';
     addMenuBtn(
-      `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>`,
+      `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="${switchIconStroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>`,
       isSignedIn ? t('切换 / 登录其他账号', 'Switch / Add Account') : t('登录账号', 'Sign In'),
       async () => {
         try {
@@ -468,7 +518,7 @@ ctx.openLegacyAccountPopover = function openLegacyAccountPopover(anchorEl) {
 
     if (isSignedIn) {
       addMenuBtn(
-        `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fc413d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>`,
+        `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>`,
         t('退出当前账号', 'Sign Out'),
         async () => {
           try {
@@ -488,8 +538,69 @@ ctx.openLegacyAccountPopover = function openLegacyAccountPopover(anchorEl) {
     if (e.target === overlay) ctx.closeAccountPopover();
   });
   document.body.appendChild(overlay);
+
+  cleanupLegacyAccountPopoverKeydown();
+  window.__AGYPLUS_LEGACY_ACC_POP_KEYDOWN__ = (e) => {
+    if (e.key !== 'Escape') return;
+    if (!overlay.isConnected) {
+      cleanupLegacyAccountPopoverKeydown();
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    ctx.closeAccountPopover();
+  };
+  window.addEventListener('keydown', window.__AGYPLUS_LEGACY_ACC_POP_KEYDOWN__, true);
 };
 ctx.openAccountPopover = ctx.openLegacyAccountPopover;
+
+function ensureEntryRowStyle() {
+  if (typeof document === 'undefined' || !document.head) return;
+  const cssText = `
+    [data-agyplus-ext="entry-row"] {
+      display: flex !important;
+      flex-direction: row !important;
+      align-items: center !important;
+      flex-wrap: nowrap !important;
+      gap: 4px;
+      width: 100%;
+      min-width: 0;
+      container-type: inline-size;
+      container-name: agyplus-entry-row;
+    }
+    [data-agyplus-ext="entry-row"] > [data-agyplus-ext="entry-btn"] {
+      flex: 1 1 auto !important;
+      min-width: 0 !important;
+      width: auto !important;
+    }
+    [data-agyplus-ext="entry-row"] > [data-agyplus-role="account-trigger"] {
+      flex: 0 0 auto !important;
+      max-width: 58%;
+    }
+    @container agyplus-entry-row (max-width: 196px) {
+      [data-agyplus-role="account-trigger"] [data-agyplus-part="account-label"] {
+        max-width: 48px !important;
+      }
+    }
+    @container agyplus-entry-row (max-width: 164px) {
+      [data-agyplus-role="account-trigger"] [data-agyplus-part="account-label"],
+      [data-agyplus-role="account-trigger"] [data-agyplus-part="account-chevron"] {
+        display: none !important;
+      }
+    }
+  `;
+  const existing = document.getElementById('agyplus-entry-row-style');
+  if (existing) {
+    if (existing.textContent !== cssText) existing.textContent = cssText;
+    return;
+  }
+  const st = document.createElement('style');
+  st.id = 'agyplus-entry-row-style';
+  st.setAttribute('data-agyplus-ext', 'entry-row-style');
+  st.textContent = cssText;
+  document.head.appendChild(st);
+}
+
 function buildAccountPillInner(user, authState) {
   const isSignedIn = Boolean(user && (user.email || user.name)) || authState === 'signedIn';
   const rawLabel =
@@ -499,126 +610,149 @@ function buildAccountPillInner(user, authState) {
       ? user?.name || (user?.email ? user.email.split('@')[0] : 'User')
       : t('未登录', 'Sign In');
   const displayName = escapeHtml(rawLabel);
-  return `${renderAvatarHtml(user, 16)}<span class="truncate text-xs text-foreground/90 font-normal" style="max-width:86px;">${displayName}</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 opacity-60"><polyline points="6 9 12 15 18 9"/></svg>`;
+  return `${renderAvatarHtml(user, 16)}<span data-agyplus-part="account-label" class="truncate text-xs text-foreground/85 font-normal" style="max-width:76px;">${displayName}</span><svg data-agyplus-part="account-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 opacity-55"><polyline points="6 9 12 15 18 9"/></svg>`;
 }
 
 function createEntryButtonElement(referenceBtn) {
   const isMac = /mac|iphone|ipad|ipod/i.test(
     (typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || ''
   );
-  const btn = document.createElement('div');
-  btn.setAttribute('role', 'button');
-  btn.tabIndex = 0;
-  btn.setAttribute('data-agyplus-ext', ENTRY_BTN_ATTR);
-  btn.setAttribute('translate', 'no');
-  btn.className =
-    referenceBtn?.className ||
-    'agy-button agy-button-custom inline-flex items-center font-normal transition-colors select-none outline-none cursor-pointer flex-grow w-full justify-start h-8 min-w-0 gap-1.5 px-2 py-1 rounded-lg bg-transparent text-secondary-foreground hover:bg-sidebar-muted hover:text-foreground';
+  const fallbackBtnCls =
+    'agy-button agy-button-custom inline-flex items-center font-normal transition-colors select-none outline-none cursor-pointer justify-start h-8 min-w-0 gap-1.5 px-2 py-1 rounded-lg bg-transparent text-secondary-foreground hover:bg-sidebar-muted hover:text-foreground focus-visible:bg-sidebar-muted focus-visible:text-foreground';
+  const rawRefCls =
+    (referenceBtn && typeof referenceBtn.className === 'string' && referenceBtn.className) ||
+    fallbackBtnCls;
+  const normalizedBtnCls = `${rawRefCls
+    .replace(/\bw-full\b/g, '')
+    .replace(/\bflex-grow\b/g, '')
+    .replace(/\bshrink-0\b/g, '')
+    .replace(/\bbasis-full\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()} flex-1 min-w-0 border-none focus-visible:bg-sidebar-muted focus-visible:text-foreground`;
 
   if (ctx.state.nativePreviewMode) {
     const hk = isMac ? '⌥N' : 'Alt+N';
-    btn.setAttribute('data-agyplus-native-restore', 'true');
-    btn.title = t(
+    const restoreBtn = document.createElement('button');
+    restoreBtn.type = 'button';
+    restoreBtn.setAttribute('data-agyplus-ext', ENTRY_BTN_ATTR);
+    restoreBtn.setAttribute('data-agyplus-native-restore', 'true');
+    restoreBtn.setAttribute('translate', 'no');
+    restoreBtn.className = normalizedBtnCls;
+
+    const restoreTip = t(
       `点击或按 ${hk} 恢复 AGY+`,
       `Click or press ${hk} to restore AGY+`
     );
+    restoreBtn.setAttribute('aria-label', restoreTip);
+    attachTooltip(restoreBtn, restoreTip);
 
     const iconWrap = document.createElement('span');
-    iconWrap.className = 'shrink-0 flex items-center text-amber-400';
+    iconWrap.className = 'shrink-0 flex items-center';
+    iconWrap.style.color = 'var(--agyplus-warning, #d97706)';
     iconWrap.innerHTML = NATIVE_COMPARE_ICON_SVG;
 
     const labelWrap = document.createElement('span');
-    labelWrap.className = 'flex-grow text-start truncate min-w-0 text-sm text-foreground/90 font-normal';
-    labelWrap.textContent = t('原生对比中 · 点击恢复', 'Native UI · Restore');
+    labelWrap.className = 'flex-1 text-start truncate min-w-0 text-sm text-foreground/90 font-normal';
+    labelWrap.textContent = t('恢复 AGY+', 'Restore AGY+');
 
     const hkBadge = document.createElement('span');
     hkBadge.className =
       'inline-flex items-center px-1.5 py-0.5 rounded bg-secondary/55 text-muted-foreground text-[10px] font-mono shrink-0';
     hkBadge.textContent = hk;
 
-    btn.appendChild(iconWrap);
-    btn.appendChild(labelWrap);
-    btn.appendChild(hkBadge);
+    restoreBtn.appendChild(iconWrap);
+    restoreBtn.appendChild(labelWrap);
+    restoreBtn.appendChild(hkBadge);
 
-    btn.addEventListener('click', (e) => {
+    restoreBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
       ctx.setNativePreviewMode(false);
     });
-    return btn;
+    return restoreBtn;
   }
 
+  const frag = document.createDocumentFragment();
   const openHk = isMac ? '⌥P' : 'Alt+P';
   const updCache = window.__AGYPLUS_UPDATE_CACHE__ || null;
   const hasUpd = Boolean(updCache && updCache.hasUpdate);
   const latestTag = hasUpd && updCache.latestVersion ? String(updCache.latestVersion) : '';
-  btn.title = hasUpd
+  const entryTip = hasUpd
     ? t(
         `AGY+ 设置 (${openHk}) · 发现新版本 ${latestTag}`,
         `AGY+ Settings (${openHk}) · Update ${latestTag} available`
       )
     : t(`AGY+ 设置 (${openHk})`, `AGY+ Settings (${openHk})`);
 
+  const settingsTriggerBtn = document.createElement('button');
+  settingsTriggerBtn.type = 'button';
+  settingsTriggerBtn.setAttribute('data-agyplus-ext', ENTRY_BTN_ATTR);
+  settingsTriggerBtn.setAttribute('translate', 'no');
+  settingsTriggerBtn.setAttribute('aria-label', entryTip);
+  settingsTriggerBtn.className = normalizedBtnCls;
+  attachTooltip(settingsTriggerBtn, entryTip);
+
+  const colorful = isAccentColorActive();
   const iconWrap = document.createElement('span');
   iconWrap.className = 'shrink-0 flex items-center';
-  iconWrap.innerHTML = getAgyPlusLogoSvg(16);
+  iconWrap.innerHTML = getAgyPlusLogoSvg(16, !colorful);
 
   const labelGroup = document.createElement('span');
-  labelGroup.className = 'flex-grow inline-flex items-center gap-1.5 min-w-0';
+  labelGroup.className = 'flex-1 inline-flex items-center gap-1.5 min-w-0';
 
   const labelWrap = document.createElement('span');
-  labelWrap.className = 'text-start truncate min-w-0 text-sm font-medium';
-  labelWrap.style.background =
-    'linear-gradient(90deg, #3186ff 0%, #00b95c 38%, #f59e0b 72%, #fc413d 100%)';
-  labelWrap.style.webkitBackgroundClip = 'text';
-  labelWrap.style.webkitTextFillColor = 'transparent';
+  labelWrap.className = 'text-start truncate min-w-0 text-sm font-normal';
+  applyBrandTitleStyle(labelWrap, colorful);
   labelWrap.textContent = 'AGY+';
   labelGroup.appendChild(labelWrap);
 
   const updDot = document.createElement('span');
   updDot.setAttribute('data-agyplus-role', 'entry-update-dot');
-  updDot.style.cssText = `width:6px;height:6px;border-radius:9999px;background:#3186ff;box-shadow:0 0 6px rgba(49,134,255,0.85);flex-shrink:0;display:${
+  updDot.style.cssText = `width:6px;height:6px;border-radius:9999px;background:#3186ff;flex-shrink:0;display:${
     hasUpd ? 'inline-block' : 'none'
   };`;
   labelGroup.appendChild(updDot);
 
-  const accountPill = document.createElement('span');
-  accountPill.setAttribute('data-agyplus-role', 'account-trigger');
-  accountPill.className =
-    'inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md bg-secondary/45 hover:bg-secondary text-secondary-foreground hover:text-foreground transition-colors shrink-0 cursor-pointer';
-  accountPill.title =
+  settingsTriggerBtn.appendChild(iconWrap);
+  settingsTriggerBtn.appendChild(labelGroup);
+  settingsTriggerBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    ctx.toggleModal();
+  });
+
+  const accountBtn = document.createElement('button');
+  accountBtn.type = 'button';
+  accountBtn.setAttribute('data-agyplus-role', 'account-trigger');
+  accountBtn.setAttribute('translate', 'no');
+  accountBtn.setAttribute('aria-haspopup', 'dialog');
+  accountBtn.className =
+    'inline-flex items-center gap-1.5 h-8 px-1.5 rounded-lg border-none bg-transparent hover:bg-sidebar-muted focus-visible:bg-sidebar-muted text-secondary-foreground hover:text-foreground focus-visible:text-foreground transition-colors shrink-0 cursor-pointer outline-none select-none';
+  const accountTip =
     ctx.hostMode === 'web'
       ? t('查看当前账号与配额', 'View account & quota')
       : t('切换或管理账号', 'Switch or manage accounts');
+  accountBtn.setAttribute('aria-label', accountTip);
+  attachTooltip(accountBtn, accountTip);
 
   const { user, authState } = getUserAccountInfo();
-  accountPill.innerHTML = buildAccountPillInner(user, authState);
+  accountBtn.innerHTML = buildAccountPillInner(user, authState);
 
-  accountPill.addEventListener('click', (e) => {
+  accountBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
     const existing = document.querySelector(`[data-agyplus-ext="${ACCOUNT_POPOVER_ATTR}"]`);
     if (existing) {
       ctx.closeAccountPopover();
     } else {
-      ctx.openAccountPopover(btn);
+      const anchor = accountBtn.closest('[data-agyplus-ext="entry-row"]') || accountBtn;
+      ctx.openAccountPopover(anchor);
     }
   });
 
-  btn.appendChild(iconWrap);
-  btn.appendChild(labelGroup);
-  btn.appendChild(accountPill);
-
-  btn.addEventListener('click', (e) => {
-    if (e.target && e.target.closest && e.target.closest('[data-agyplus-role="account-trigger"]')) {
-      return;
-    }
-    e.preventDefault();
-    e.stopPropagation();
-    ctx.toggleModal();
-  });
-
-  return btn;
+  frag.appendChild(settingsTriggerBtn);
+  frag.appendChild(accountBtn);
+  return frag;
 }
 
 ctx.syncAccountTriggerPill = function syncAccountTriggerPill() {
@@ -642,13 +776,6 @@ ctx.refreshEntryButton = function refreshEntryButton() {
   const existingRow = document.querySelector('[data-agyplus-ext="entry-row"]');
   if (existingRow) existingRow.remove();
   ctx.ensureEntryButton();
-};
-
-ctx.ensureNativeRestorePill = function ensureNativeRestorePill() {
-  document
-    .querySelectorAll('[data-agyplus-ext="native-restore-pill"]')
-    .forEach((el) => el.remove());
-  return ctx.ensureEntryButton();
 };
 
 ctx.setNativePreviewMode = function setNativePreviewMode(enabled) {
@@ -676,7 +803,7 @@ ctx.setNativePreviewMode = function setNativePreviewMode(enabled) {
     ctx.ensureEntryButton();
   } else {
     document
-      .querySelectorAll('[data-agyplus-ext="native-restore-pill"], [data-agyplus-ext="entry-row"]')
+      .querySelectorAll('[data-agyplus-ext="entry-row"]')
       .forEach((el) => el.remove());
     ctx.applyTypographyStyles();
     if (typeof ctx.applySidebarConvoLimit === 'function') {
@@ -716,13 +843,11 @@ ctx.setNativePreviewMode = function setNativePreviewMode(enabled) {
 window.__AGYPLUS_SET_NATIVE_PREVIEW__ = ctx.setNativePreviewMode;
 
 ctx.ensureEntryButton = function ensureEntryButton() {
-  document
-    .querySelectorAll('[data-agyplus-ext="native-restore-pill"]')
-    .forEach((el) => el.remove());
   const existingBtn = document.querySelector(`[data-agyplus-ext="${ENTRY_BTN_ATTR}"]`);
   if (existingBtn) {
     const isRestoreBtn = existingBtn.getAttribute('data-agyplus-native-restore') === 'true';
     if (isRestoreBtn === Boolean(ctx.state.nativePreviewMode)) {
+      if (!ctx.state.nativePreviewMode) ensureEntryRowStyle();
       return true;
     }
     const oldRow = existingBtn.closest('[data-agyplus-ext="entry-row"]');
@@ -733,9 +858,19 @@ ctx.ensureEntryButton = function ensureEntryButton() {
   if (!settingsBtn) return false;
   const rowContainer = settingsBtn.parentElement;
   if (!rowContainer || !rowContainer.parentElement) return false;
+  if (!ctx.state.nativePreviewMode) {
+    ensureEntryRowStyle();
+  }
   const entryRow = document.createElement('div');
   entryRow.setAttribute('data-agyplus-ext', 'entry-row');
-  entryRow.className = rowContainer.className || 'flex items-center gap-1 min-w-0';
+  const rawRowCls = String(rowContainer.className || '');
+  const cleanedRowCls = rawRowCls
+    .replace(/\b(?:flex-col(?:-reverse)?|flex-wrap(?:-reverse)?|grid|block|inline-flex|inline-block)\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  entryRow.className = `${cleanedRowCls ? `${cleanedRowCls} ` : ''}flex flex-row flex-nowrap items-center gap-1 min-w-0 w-full`;
+  entryRow.style.cssText =
+    'display:flex;flex-direction:row;align-items:center;flex-wrap:nowrap;gap:4px;width:100%;min-width:0;';
   entryRow.appendChild(createEntryButtonElement(settingsBtn));
   rowContainer.parentElement.insertBefore(entryRow, rowContainer);
   if (
@@ -775,6 +910,103 @@ function createSection(titleText, rightActionEl) {
   return { sec, card };
 }
 
+function hideFloatingTooltip() {
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+  const tip = document.querySelector('[data-agyplus-ext="floating-tooltip"]');
+  if (tip) {
+    tip.style.opacity = '0';
+    tip.style.visibility = 'hidden';
+  }
+}
+
+function showFloatingTooltip(anchorEl, text) {
+  if (!anchorEl || !text || typeof document === 'undefined' || !document.body) return;
+  if (typeof anchorEl.getBoundingClientRect !== 'function') return;
+  let tip =
+    typeof document.querySelector === 'function'
+      ? document.querySelector('[data-agyplus-ext="floating-tooltip"]')
+      : null;
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.setAttribute('data-agyplus-ext', 'floating-tooltip');
+    tip.setAttribute('role', 'tooltip');
+    tip.setAttribute('translate', 'no');
+    tip.className = 'agyplus-tooltip-bubble';
+    tip.style.cssText =
+      'position:fixed;z-index:5200;pointer-events:none;max-width:260px;padding:6px 9px;border-radius:7px;font-size:11.5px;line-height:1.45;background:var(--popover,var(--background));color:var(--popover-foreground,var(--foreground));border:1px solid var(--border);box-shadow:0 8px 22px rgba(0,0,0,0.28);opacity:0;visibility:hidden;transition:opacity 120ms ease;word-break:break-word;';
+    document.body.appendChild(tip);
+  }
+  tip.textContent = String(text);
+  tip.style.visibility = 'hidden';
+  tip.style.opacity = '0';
+  tip.style.left = '0px';
+  tip.style.top = '0px';
+
+  const rect = anchorEl.getBoundingClientRect();
+  const tipRect =
+    typeof tip.getBoundingClientRect === 'function'
+      ? tip.getBoundingClientRect()
+      : { width: 200, height: 32 };
+  const vw = window.innerWidth || 1024;
+  const vh = window.innerHeight || 768;
+  const pad = 8;
+  let left = rect.left + rect.width / 2 - tipRect.width / 2;
+  left = Math.max(pad, Math.min(vw - tipRect.width - pad, left));
+  let top = rect.top - tipRect.height - 7;
+  if (top < pad) {
+    top = Math.min(vh - tipRect.height - pad, rect.bottom + 7);
+  }
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+  tip.style.visibility = 'visible';
+  tip.style.opacity = '1';
+}
+
+function attachTooltip(el, textOrGetter) {
+  if (!el) return el;
+  const resolveTip = () =>
+    typeof el._agyplusTipSource === 'function'
+      ? String(el._agyplusTipSource() || '')
+      : String(el._agyplusTipSource || '');
+  el._agyplusTipSource = textOrGetter ?? '';
+  const initialText = resolveTip();
+  if (typeof el.setAttribute === 'function') {
+    el.setAttribute('data-agyplus-tip', initialText);
+  }
+  if (typeof el.removeAttribute === 'function' && (!el.hasAttribute || el.hasAttribute('title'))) {
+    el.removeAttribute('title');
+  }
+  if (!el._agyplusTipBound && typeof el.addEventListener === 'function') {
+    el._agyplusTipBound = true;
+    const openTip = () => {
+      const txt = resolveTip();
+      if (typeof el.setAttribute === 'function') {
+        el.setAttribute('data-agyplus-tip', txt);
+      }
+      if (txt) showFloatingTooltip(el, txt);
+      else hideFloatingTooltip();
+    };
+    el.addEventListener('mouseenter', openTip);
+    el.addEventListener('mouseleave', hideFloatingTooltip);
+    el.addEventListener('focus', openTip);
+    el.addEventListener('blur', hideFloatingTooltip);
+    el.addEventListener('pointerdown', hideFloatingTooltip);
+  }
+  return el;
+}
+
+function createInfoIcon(tooltipText) {
+  const infoIcon = document.createElement('span');
+  infoIcon.setAttribute('data-agyplus-role', 'info-tooltip-trigger');
+  infoIcon.setAttribute('aria-label', String(tooltipText || ''));
+  infoIcon.tabIndex = 0;
+  infoIcon.className =
+    'agyplus-info-tip cursor-pointer inline-flex items-center text-muted-foreground hover:text-foreground focus-visible:text-foreground shrink-0 outline-none';
+  infoIcon.innerHTML = UI_ICONS.info;
+  attachTooltip(infoIcon, tooltipText);
+  return infoIcon;
+}
+
 function createRow(label, controlEl, tooltipText) {
   const row = document.createElement('div');
   row.className = 'py-2.5 px-3 w-full bg-transparent flex justify-between gap-4 items-center';
@@ -788,11 +1020,7 @@ function createRow(label, controlEl, tooltipText) {
   left.appendChild(titleEl);
 
   if (tooltipText) {
-    const infoIcon = document.createElement('span');
-    infoIcon.className = 'cursor-pointer inline-flex items-center text-muted-foreground hover:text-foreground shrink-0';
-    infoIcon.title = tooltipText;
-    infoIcon.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
-    left.appendChild(infoIcon);
+    left.appendChild(createInfoIcon(tooltipText));
   }
 
   const right = document.createElement('div');
@@ -827,23 +1055,28 @@ function createResetIconBtn(tooltip, isVisible, onClick, roleAttr) {
 }
 
 function createSwitch(checked, onChange) {
+  let isChecked = Boolean(checked);
+  const baseCls =
+    'relative inline-flex items-center rounded-full transition-colors duration-200 ease-in-out shrink-0 h-6 w-11 cursor-pointer border-none outline-none';
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.setAttribute('role', 'switch');
-  btn.setAttribute('aria-checked', String(checked));
-  btn.className = `relative inline-flex items-center rounded-full transition-colors duration-200 ease-in-out shrink-0 h-6 w-11 cursor-pointer border-none outline-none ${
-    checked ? 'bg-primary' : 'bg-secondary'
-  }`;
+  btn.setAttribute('aria-checked', String(isChecked));
+  btn.className = `${baseCls} ${isChecked ? 'bg-primary' : 'bg-secondary'}`;
 
   const thumb = document.createElement('span');
   thumb.className =
     'inline-block rounded-full bg-white transition-transform duration-200 ease-in-out shadow-sm h-4 w-4 pointer-events-none';
-  thumb.style.transform = checked ? 'translateX(24px)' : 'translateX(4px)';
+  thumb.style.transform = isChecked ? 'translateX(24px)' : 'translateX(4px)';
   btn.appendChild(thumb);
 
   btn.addEventListener('click', (e) => {
     e.preventDefault();
-    onChange(!checked);
+    isChecked = !isChecked;
+    btn.setAttribute('aria-checked', String(isChecked));
+    btn.className = `${baseCls} ${isChecked ? 'bg-primary' : 'bg-secondary'}`;
+    thumb.style.transform = isChecked ? 'translateX(24px)' : 'translateX(4px)';
+    onChange(isChecked);
   });
 
   return btn;
@@ -1166,13 +1399,19 @@ function createPageShell(titleText, rightAction) {
   return { outer, sections };
 }
 
-function createActionButton(label, onClick) {
+function createActionButton(label, onClick, iconSvg = '') {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className =
-    'agy-button agy-button-sm inline-flex items-center justify-center h-7 px-2.5 text-xs font-medium rounded-lg border border-border bg-secondary/40 text-foreground hover:bg-secondary cursor-pointer transition-colors shrink-0 whitespace-nowrap';
+    'agy-button agy-button-sm inline-flex items-center justify-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded-lg border border-border bg-secondary/40 text-foreground hover:bg-secondary cursor-pointer transition-colors shrink-0 whitespace-nowrap';
   btn.style.whiteSpace = 'nowrap';
-  btn.textContent = label;
+  if (iconSvg) {
+    btn.innerHTML = `<span class="shrink-0 inline-flex items-center">${iconSvg}</span>${
+      label ? `<span>${escapeHtml(label)}</span>` : ''
+    }`;
+  } else {
+    btn.textContent = label;
+  }
   btn.addEventListener('click', onClick);
   return btn;
 }
@@ -1194,6 +1433,9 @@ ctx.panelUi = {
   createPageShell,
   createSection,
   createRow,
+  createInfoIcon,
+  attachTooltip,
+  hideFloatingTooltip,
   createSwitch,
   createToggleGroup,
   createActionButton,
@@ -1219,7 +1461,44 @@ function createCompactInput({ value, placeholder, type = 'text', widthPx = 220, 
   return inp;
 }
 
-function renderAppearanceTab(container) {
+function createPasswordInput({ value, placeholder, widthPx = 236, onSave }) {
+  const wrap = document.createElement('div');
+  wrap.className = 'relative inline-flex items-center';
+  wrap.style.width = `${widthPx}px`;
+
+  const inp = createCompactInput({
+    value,
+    placeholder,
+    type: 'password',
+    widthPx,
+    onSave
+  });
+  inp.style.paddingRight = '30px';
+
+  let visible = false;
+  const toggleBtn = document.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.setAttribute('data-agyplus-role', 'password-visibility-toggle');
+  toggleBtn.setAttribute('aria-label', t('显示密钥', 'Show key'));
+  toggleBtn.className =
+    'inline-flex items-center justify-center border-none bg-transparent text-muted-foreground hover:text-foreground cursor-pointer outline-none transition-colors';
+  toggleBtn.style.cssText =
+    'position:absolute;right:4px;top:50%;transform:translateY(-50%);width:22px;height:22px;padding:0;border-radius:4px;';
+  toggleBtn.innerHTML = UI_ICONS.eye;
+  toggleBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    visible = !visible;
+    inp.type = visible ? 'text' : 'password';
+    toggleBtn.innerHTML = visible ? UI_ICONS.eyeOff : UI_ICONS.eye;
+    toggleBtn.setAttribute('aria-label', visible ? t('隐藏密钥', 'Hide key') : t('显示密钥', 'Show key'));
+  });
+
+  wrap.appendChild(inp);
+  wrap.appendChild(toggleBtn);
+  return wrap;
+}
+
+function renderGeneralTab(container) {
   const headerResetBtn = createResetIconBtn(
     t('还原默认外观设置', 'Reset appearance to defaults'),
     isAppearanceModified(),
@@ -1229,9 +1508,82 @@ function renderAppearanceTab(container) {
     'appearance-reset-all'
   );
 
-  const { outer, sections } = createPageShell(t('外观显示', 'Appearance'), headerResetBtn);
+  const { outer, sections } = createPageShell(
+    t('通用与外观', 'General & Appearance'),
+    headerResetBtn
+  );
 
-  const fontSec = createSection(t('字号与排版', 'Typography & Spacing'));
+  const generalSec = createSection(t('通用与隐私', 'General & Privacy'));
+  generalSec.card.appendChild(
+    createRow(
+      t('界面语言', 'Display Language'),
+      createToggleGroup(
+        [
+          { value: 'zh-CN', label: '简体中文' },
+          { value: 'en-US', label: 'English' }
+        ],
+        ctx.state.language,
+        (next) => ctx.setLanguage(next, true)
+      )
+    )
+  );
+  if (ctx.hostMode === 'web' || Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__)) {
+    generalSec.card.appendChild(
+      createRow(
+        t('开机静默自启伴随服务', 'Launch Companion at Login'),
+        createHostControlledBadge(),
+        t(
+          '登录系统后后台静默驻留，打开客户端自动启用',
+          'Start companion silently at login for automatic attachment'
+        )
+      )
+    );
+  } else {
+    const autoStartEnabled = Boolean(
+      window.__AGYPLUS_AUTOSTART_STATUS__ && window.__AGYPLUS_AUTOSTART_STATUS__.enabled
+    );
+    generalSec.card.appendChild(
+      createRow(
+        t('开机静默自启伴随服务', 'Launch Companion at Login'),
+        createSwitch(
+          autoStartEnabled,
+          async (next) => {
+            window.__AGYPLUS_AUTOSTART_STATUS__ = {
+              ...(window.__AGYPLUS_AUTOSTART_STATUS__ || {}),
+              enabled: next
+            };
+            const res = await callAutoStartToggle(next);
+            if (res && res.autoStart) {
+              window.__AGYPLUS_AUTOSTART_STATUS__ = res.autoStart;
+              ctx.refreshModalControls();
+            }
+          }
+        ),
+        t(
+          '登录系统后后台静默驻留，打开客户端自动启用',
+          'Start companion silently at login for automatic attachment'
+        )
+      )
+    );
+    if (!window.__AGYPLUS_AUTOSTART_CHECKED__) {
+      window.__AGYPLUS_AUTOSTART_CHECKED__ = true;
+      refreshBridgeRuntimeStatus();
+    }
+  }
+  generalSec.card.appendChild(
+    createRow(
+      t('录屏与分享隐私防窥模糊', 'Streamer Privacy Blur'),
+      createSwitch(Boolean(ctx.state.streamerPrivacyMode), (next) =>
+        ctx.updateSetting({ streamerPrivacyMode: next })
+      ),
+      t(
+        '模糊邮箱、非当前会话与路径，悬停临时显示',
+        'Blur email, inactive chats & paths until hovered'
+      )
+    )
+  );
+
+  const fontSec = createSection(t('字号与排版', 'Typography & Layout'));
   fontSec.card.appendChild(
     createRow(
       t('界面字号', 'UI Font Size'),
@@ -1276,82 +1628,22 @@ function renderAppearanceTab(container) {
       createSwitch(ctx.state.compactMode, (next) => ctx.updateSetting({ compactMode: next }))
     )
   );
-
-  const colorOffSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg>`;
-  const colorSubtleSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>`;
-  const colorVibrantSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f472b6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="#fbbc04"/><circle cx="17.5" cy="10.5" r=".5" fill="#fc413d"/><circle cx="8.5" cy="7.5" r=".5" fill="#00b95c"/><circle cx="6.5" cy="12.5" r=".5" fill="#3186ff"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-5-4.5-9.6-10-9.6z"/></svg>`;
-
-  const themeSec = createSection(t('主题与视觉', 'Theme & Visuals'));
-  themeSec.card.appendChild(
-    createRow(
-      t('彩色点缀模式', 'Accent Color Mode'),
-      createToggleGroup(
-        [
-          { value: 'off', label: t('无彩色', 'Off'), iconSvg: colorOffSvg },
-          { value: 'subtle', label: t('微彩', 'Subtle'), iconSvg: colorSubtleSvg },
-          { value: 'vibrant', label: t('炫彩', 'Vibrant'), iconSvg: colorVibrantSvg }
-        ],
-        ctx.state.colorMode || 'off',
-        (next) => ctx.updateSetting({ colorMode: next }),
-        APPEARANCE_DEFAULTS.colorMode
-      )
-    )
-  );
-  themeSec.card.appendChild(
-    createRow(
-      t('代码块语法配色', 'Code Syntax Theme'),
-      createToggleGroup(
-        [
-          { value: 'default', label: t('默认', 'Default') },
-          { value: 'one-dark', label: 'One Dark' },
-          { value: 'github', label: 'GitHub' },
-          { value: 'dracula', label: 'Dracula' }
-        ],
-        ctx.state.codeSyntaxTheme || 'default',
-        (next) => ctx.updateSetting({ codeSyntaxTheme: next }),
-        APPEARANCE_DEFAULTS.codeSyntaxTheme
-      )
-    )
-  );
-  themeSec.card.appendChild(
-    createRow(
-      t('极细滚动条', 'Thin Scrollbars'),
-      createSwitch(ctx.state.thinScrollbars !== false, (next) =>
-        ctx.updateSetting({ thinScrollbars: next })
-      )
-    )
-  );
-  themeSec.card.appendChild(
-    createRow(
-      t('录屏与分享隐私防窥模糊', 'Streamer Privacy Blur'),
-      createSwitch(Boolean(ctx.state.streamerPrivacyMode), (next) =>
-        ctx.updateSetting({ streamerPrivacyMode: next })
-      ),
-      t(
-        '模糊邮箱、非当前会话与路径，悬停临时显示',
-        'Blur email, inactive chats & paths until hovered'
-      )
-    )
-  );
-
-  const layoutSec = createSection(t('对话版式与代码块', 'Layout & Code Blocks'));
-  // Overlap vs 2.32.1 native "Conversation Width" (presets + Markdown Artifact Width via --max-conversation-width):
-  // Keep both switches independent. AGY+ provides continuous 680-1600px override and cleanly yields to native presets when off.
-  layoutSec.card.appendChild(
+  // Overlap vs native Conversation Width presets: keep independent, continuous 680-1600px override when enabled.
+  fontSec.card.appendChild(
     createRow(
       t('自定义对话宽度', 'Custom Conversation Width'),
       createSwitch(ctx.state.customChatWidthEnabled, (next) =>
         ctx.updateSetting({ customChatWidthEnabled: next })
       ),
       t(
-        '680–1600px 连续像素调节；开启时覆盖官方固定档位，关闭后恢复官方档位',
-        '680–1600px continuous px override; falls back to native preset when off'
+        '在 680–1600px 范围内自由调节对话内容区宽度',
+        'Adjust conversation width continuously between 680 and 1600px'
       )
     )
   );
 
   if (ctx.state.customChatWidthEnabled) {
-    layoutSec.card.appendChild(
+    fontSec.card.appendChild(
       createRow(
         t('对话最大宽度', 'Max Conversation Width'),
         createStepperControl({
@@ -1370,7 +1662,49 @@ function renderAppearanceTab(container) {
     );
   }
 
-  layoutSec.card.appendChild(
+  const colorOffSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg>`;
+  const colorSubtleSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>`;
+  const colorVibrantSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f472b6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="#fbbc04"/><circle cx="17.5" cy="10.5" r=".5" fill="#fc413d"/><circle cx="8.5" cy="7.5" r=".5" fill="#00b95c"/><circle cx="6.5" cy="12.5" r=".5" fill="#3186ff"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-5-4.5-9.6-10-9.6z"/></svg>`;
+
+  const themeSec = createSection(t('主题与视觉', 'Theme & Visuals'));
+  themeSec.card.appendChild(
+    createRow(
+      t('彩色点缀模式', 'Accent Color Mode'),
+      createToggleGroup(
+        [
+          { value: 'off', label: t('无彩色', 'Off'), iconSvg: colorOffSvg },
+          { value: 'subtle', label: t('微彩', 'Subtle'), iconSvg: colorSubtleSvg },
+          { value: 'vibrant', label: t('炫彩', 'Vibrant'), iconSvg: colorVibrantSvg }
+        ],
+        ctx.state.colorMode || 'off',
+        (next) => ctx.updateSetting({ colorMode: next }),
+        APPEARANCE_DEFAULTS.colorMode
+      ),
+      t(
+        '无彩色保持宿主原生黑白灰风格，开启微彩或炫彩点亮主题色与品牌渐变',
+        'Off keeps native neutral monochrome; Subtle/Vibrant enables accent highlights and brand gradient'
+      )
+    )
+  );
+
+  const codeSec = createSection(t('代码块', 'Code Blocks'));
+  codeSec.card.appendChild(
+    createRow(
+      t('代码块语法配色', 'Code Syntax Theme'),
+      createToggleGroup(
+        [
+          { value: 'default', label: t('默认', 'Default') },
+          { value: 'one-dark', label: 'One Dark' },
+          { value: 'github', label: 'GitHub' },
+          { value: 'dracula', label: 'Dracula' }
+        ],
+        ctx.state.codeSyntaxTheme || 'default',
+        (next) => ctx.updateSetting({ codeSyntaxTheme: next }),
+        APPEARANCE_DEFAULTS.codeSyntaxTheme
+      )
+    )
+  );
+  codeSec.card.appendChild(
     createRow(
       t('代码块顶栏吸顶', 'Sticky Code Block Header'),
       createSwitch(
@@ -1383,7 +1717,7 @@ function renderAppearanceTab(container) {
       )
     )
   );
-  layoutSec.card.appendChild(
+  codeSec.card.appendChild(
     createRow(
       t('代码块自动折行', 'Code Block Word Wrap'),
       createSwitch(ctx.state.codeBlockWordWrap, (next) =>
@@ -1391,7 +1725,7 @@ function renderAppearanceTab(container) {
       )
     )
   );
-  layoutSec.card.appendChild(
+  codeSec.card.appendChild(
     createRow(
       t('长代码块限高滚动', 'Collapse Long Code Blocks'),
       createSwitch(ctx.state.collapseLongCodeBlocks, (next) =>
@@ -1399,7 +1733,7 @@ function renderAppearanceTab(container) {
       )
     )
   );
-  layoutSec.card.appendChild(
+  codeSec.card.appendChild(
     createRow(
       t('代码块快捷操作与行数徽标', 'Code Block Actions & Line Count'),
       createSwitch(ctx.state.codeBlockActionsEnabled !== false, (next) =>
@@ -1412,9 +1746,10 @@ function renderAppearanceTab(container) {
     )
   );
 
+  sections.appendChild(generalSec.sec);
   sections.appendChild(fontSec.sec);
   sections.appendChild(themeSec.sec);
-  sections.appendChild(layoutSec.sec);
+  sections.appendChild(codeSec.sec);
   container.appendChild(outer);
 }
 
@@ -1441,8 +1776,8 @@ const OPTIMIZER_API_PRESETS = {
   }
 };
 
-function renderComposerTab(container) {
-  const { outer, sections } = createPageShell(t('输入增强', 'Composer'));
+function renderWorkspaceTab(container) {
+  const { outer, sections } = createPageShell(t('对话与效率', 'Chat & Efficiency'));
   const isMac = /mac|iphone|ipad|ipod/i.test(
     (typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || ''
   );
@@ -1484,8 +1819,8 @@ function renderComposerTab(container) {
         (next) => ctx.updateSetting({ promptOptimizerEnabled: next })
       ),
       t(
-        '输入框底栏显示 ✨ 润色按钮 (Alt+O)',
-        'Show ✨ Prompt Optimizer in composer (Alt+O)'
+        '输入框底栏显示润色按钮 (Alt+O)',
+        'Show Prompt Optimizer button in composer (Alt+O)'
       )
     )
   );
@@ -1578,10 +1913,9 @@ function renderComposerTab(container) {
           'API Key',
           isHostManagedApi
             ? createHostControlledBadge()
-            : createCompactInput({
+            : createPasswordInput({
                 value: ctx.state.promptOptimizerApiKey,
                 placeholder: curPreset.keyPlaceholder,
-                type: 'password',
                 widthPx: 236,
                 onSave: (val, sync) => ctx.persistState({ promptOptimizerApiKey: val.trim() }, sync)
               })
@@ -1612,13 +1946,12 @@ function renderComposerTab(container) {
         (next) => ctx.updateSetting({ promptSnippetsEnabled: next })
       ),
       t(
-        '输入框显示 ⚡ 快捷模板与草稿收藏 (Alt+S)',
-        'Show ⚡ quick templates & saved drafts (Alt+S)'
+        '输入框底栏显示快捷模板与草稿收藏 (Alt+S)',
+        'Show quick templates & saved drafts in composer (Alt+S)'
       )
     )
   );
-  // Overlap vs 2.32.1 native "Queued Messages" (Queue/Send Immediately server policy):
-  // Keep both independent. AGY+ Alt+Q stages multiple local Lexical drafts without sending RPC or interrupting the turn.
+  // Overlap vs native Queued Messages: keep independent; Alt+Q stages local drafts without interrupting the turn.
   assistSec.card.appendChild(
     createRow(
       t('运行中待发指令队列', 'Follow-up Draft Queue'),
@@ -1627,14 +1960,191 @@ function renderComposerTab(container) {
         (next) => ctx.updateSetting({ draftQueueEnabled: next })
       ),
       t(
-        '本地暂存多条草稿 (Alt+Q) 且不打断当前推理，可与官方服务端队列策略并存',
-        'Local multi-draft staging (Alt+Q) without interrupting active turn; coexists with native queue mode'
+        '本地暂存多条待发草稿 (Alt+Q)，不打断当前推理',
+        'Stage multiple follow-up drafts locally (Alt+Q) without interrupting active turns'
+      )
+    )
+  );
+
+  const convoSec = createSection(t('会话管理与浏览', 'Conversations & Navigation'));
+  convoSec.card.appendChild(
+    createRow(
+      t('单项目默认展开会话数', 'Conversations per Project'),
+      createStepperControl({
+        value: ctx.state.sidebarProjectMaxConvos ?? 6,
+        defaultValue: 6,
+        min: 1,
+        max: 10,
+        step: 1,
+        unit: '',
+        onChange: (next) => {
+          ctx.persistState({ sidebarProjectMaxConvos: next }, true);
+          ctx.applySidebarConvoLimit();
+        }
+      }),
+      t(
+        '单项目默认显示条数（右键置顶项不计入上限）',
+        'Default visible items per project (excludes pinned)'
+      )
+    )
+  );
+  convoSec.card.appendChild(
+    createRow(
+      t('项目会话分批展开', 'Stepwise Project Expand'),
+      createSwitch(
+        ctx.state.projectStepwiseExpandEnabled !== false,
+        (next) => ctx.updateSetting({ projectStepwiseExpandEnabled: next })
+      ),
+      t(
+        '按默认条数分批展开，关闭则直接展开全部',
+        'Expand project chats in batches instead of all at once'
+      )
+    )
+  );
+  convoSec.card.appendChild(
+    createRow(
+      t('侧边栏顶部运行中与未读监控栏', 'Sidebar Running & Unread Monitor Bar'),
+      createSwitch(
+        ctx.state.sidebarMonitorBarEnabled !== false,
+        (next) => ctx.updateSetting({ sidebarMonitorBarEnabled: next })
+      ),
+      t(
+        '显示运行中与未读计数，点击可快速跳转',
+        'Show running & unread counts with quick jump'
+      )
+    )
+  );
+  convoSec.card.appendChild(
+    createRow(
+      t('独立未读会话自动置顶至项目上方', 'Pin Standalone Unread Above Projects'),
+      createSwitch(
+        ctx.state.unreadSectionTopEnabled !== false,
+        (next) => ctx.updateSetting({ unreadSectionTopEnabled: next })
+      ),
+      t(
+        '仅将未归属项目的未读会话提至项目上方',
+        'Pin standalone unread chats above Projects'
+      )
+    )
+  );
+
+  const pinnedIds = Array.isArray(ctx.state.projectPinnedCascadeIds)
+    ? ctx.state.projectPinnedCascadeIds
+    : [];
+  if (pinnedIds.length > 0) {
+    const pinCtrlWrap = document.createElement('div');
+    pinCtrlWrap.className = 'flex items-center gap-2';
+    const countBadge = document.createElement('span');
+    countBadge.className = 'text-xs text-muted-foreground font-mono tabular-nums';
+    countBadge.textContent = t(`${pinnedIds.length} 项`, `${pinnedIds.length} pinned`);
+    pinCtrlWrap.appendChild(countBadge);
+    pinCtrlWrap.appendChild(
+      createActionButton(t('清空置顶', 'Clear All'), () => {
+        ctx.persistState({ projectPinnedCascadeIds: [] }, true);
+        ctx.applySidebarConvoLimit();
+        if (typeof ctx.syncProjectPinRowIndicators === 'function') {
+          ctx.syncProjectPinRowIndicators();
+        }
+        ctx.refreshModalControls();
+      })
+    );
+    convoSec.card.appendChild(
+      createRow(
+        t('已项目置顶会话', 'Pinned in Projects'),
+        pinCtrlWrap,
+        t(
+          '在会话右键或「...」菜单中可将任意会话置顶',
+          'Pin chats via right-click or "..." menu'
+        )
+      )
+    );
+  }
+
+  convoSec.card.appendChild(
+    createRow(
+      t('对话右上角快捷工具条', 'Conversation Quick Toolbar'),
+      createSwitch(
+        ctx.state.convoQuickToolsEnabled !== false,
+        (next) => ctx.updateSetting({ convoQuickToolsEnabled: next })
+      ),
+      t(
+        '右上角提供大纲、跳顶/底与 Markdown 导出',
+        'Top-right outline, jump & Markdown export bar'
+      )
+    )
+  );
+  convoSec.card.appendChild(
+    createRow(
+      t('流式输出防强制滚底', 'Smart Scroll Lock on Stream'),
+      createSwitch(
+        ctx.state.smartScrollLock !== false,
+        (next) => ctx.updateSetting({ smartScrollLock: next })
+      ),
+      t(
+        '向上翻阅历史时锁定滚动，防止流式拉回底部',
+        'Lock scroll position when reading up during stream'
+      )
+    )
+  );
+  if (typeof ctx.getHostPref === 'function' && typeof ctx.setHostPref === 'function') {
+    const verboseOn = Boolean(ctx.getHostPref('verboseConversationSteps', false));
+    convoSec.card.appendChild(
+      createRow(
+        t('默认展开完整执行步骤', 'Expand Verbose Conversation Steps'),
+        createSwitch(verboseOn, (next) => {
+          ctx.setHostPref('verboseConversationSteps', next);
+          ctx.refreshModalControls();
+        })
+      )
+    );
+  }
+
+  const monitorSec = createSection(t('状态栏与对话监测', 'Status Bar & Turn Indicators'));
+  // Overlap vs native Context/Quota indicator: keep independent; AGY+ mounts left-side always-on pills.
+  monitorSec.card.appendChild(
+    createRow(
+      t('模型配额余量胶囊', 'Live Model Quota Pill'),
+      createSwitch(
+        ctx.state.quotaMonitorEnabled !== false,
+        (next) => ctx.updateSetting({ quotaMonitorEnabled: next })
+      ),
+      t(
+        '输入框左侧常驻 5h / 周限额倒计时、耗尽预测与低额切号',
+        'Always-on 5h/weekly quota countdowns, depletion forecast & quick switch'
+      )
+    )
+  );
+  monitorSec.card.appendChild(
+    createRow(
+      t('上下文圆环与 Token 遥测胶囊', 'Context Ring & Token Telemetry Pill'),
+      createSwitch(
+        ctx.state.telemetryPillEnabled !== false,
+        (next) => ctx.updateSetting({ telemetryPillEnabled: next })
+      ),
+      t(
+        '输入框左侧显示上下文占用圆环、Token 构成与 /compact 快捷填入',
+        'Context usage ring, 3-part token breakdown & /compact quick-fill'
+      )
+    )
+  );
+  monitorSec.card.appendChild(
+    createRow(
+      t('每轮对话底部 Token 与耗时监测条', 'Inline Per-Turn Token & Duration Badge'),
+      createSwitch(
+        ctx.state.turnTelemetryBadgeEnabled !== false,
+        (next) => ctx.updateSetting({ turnTelemetryBadgeEnabled: next })
+      ),
+      t(
+        '每轮末尾显示速率、Token 与耗时，点击查看明细',
+        'Show speed, tokens & duration per turn; click for details'
       )
     )
   );
 
   sections.appendChild(sendSec.sec);
   sections.appendChild(assistSec.sec);
+  sections.appendChild(convoSec.sec);
+  sections.appendChild(monitorSec.sec);
   container.appendChild(outer);
 }
 
@@ -1729,8 +2239,8 @@ async function triggerCacheStorageClean(mode, targetTaskId = '') {
       if (data.scan) cacheUiState.scan = data.scan;
       cacheUiState.feedbackTone = 'ok';
       cacheUiState.feedbackText = t(
-        `✓ 已安全释放 ${formatCacheBytes(data.freedBytes)}（清理 ${data.deletedFiles || 0} 个缓存文件）`,
-        `✓ Safely freed ${formatCacheBytes(data.freedBytes)} (${data.deletedFiles || 0} cache files removed)`
+        `已安全释放 ${formatCacheBytes(data.freedBytes)}（清理 ${data.deletedFiles || 0} 个缓存文件）`,
+        `Safely freed ${formatCacheBytes(data.freedBytes)} (${data.deletedFiles || 0} cache files removed)`
       );
     } else {
       cacheUiState.feedbackTone = 'err';
@@ -1758,8 +2268,9 @@ function renderCacheStorageCardBody(slot) {
       ? t('正在扫描本地缓存目录...', 'Scanning local cache directories...')
       : t('尚未扫描本地缓存体积', 'Cache storage not scanned yet');
     const scanBtn = createActionButton(
-      cacheUiState.loading ? t('扫描中...', 'Scanning...') : t('↻ 立即扫描', '↻ Scan Now'),
-      () => refreshCacheStorageScan(slot)
+      cacheUiState.loading ? t('扫描中...', 'Scanning...') : t('立即扫描', 'Scan Now'),
+      () => refreshCacheStorageScan(slot),
+      cacheUiState.loading ? '' : UI_ICONS.refresh
     );
     emptyRow.appendChild(scanBtn);
     slot.appendChild(emptyRow);
@@ -1782,7 +2293,7 @@ function renderCacheStorageCardBody(slot) {
         t('可安全释放', 'Reclaimable')
       )}</span>
       <span data-agyplus-role="cache-reclaimable-val" style="font-size:15px;font-weight:600;font-family:var(--font-mono,monospace);color:${
-        reclaimBytes > 50 * 1024 * 1024 ? '#f59e0b' : '#34d399'
+        reclaimBytes > 50 * 1024 * 1024 ? 'var(--agyplus-warning)' : 'var(--agyplus-success)'
       };">${escapeHtml(formatCacheBytes(reclaimBytes))}</span>
     </div>
     <div style="display:flex;align-items:baseline;gap:5px;">
@@ -1802,16 +2313,18 @@ function renderCacheStorageCardBody(slot) {
   btnGroup.style.cssText = 'display:flex;align-items:center;gap:6px;flex-shrink:0;';
 
   const rescanBtn = createActionButton(
-    cacheUiState.loading ? t('扫描中...', 'Scanning...') : t('↻ 扫描', '↻ Scan'),
-    () => refreshCacheStorageScan(slot)
+    cacheUiState.loading ? t('扫描中...', 'Scanning...') : t('扫描', 'Scan'),
+    () => refreshCacheStorageScan(slot),
+    cacheUiState.loading ? '' : UI_ICONS.refresh
   );
   rescanBtn.setAttribute('data-agyplus-role', 'cache-scan-btn');
 
   const cleanBtn = createActionButton(
     cacheUiState.cleaning && !cacheUiState.cleaningTaskId
       ? t('清理中...', 'Cleaning...')
-      : t('🧹 一键安全瘦身', '🧹 Smart Clean'),
-    () => triggerCacheStorageClean('smart', '')
+      : t('一键安全瘦身', 'Smart Clean'),
+    () => triggerCacheStorageClean('smart', ''),
+    cacheUiState.cleaning && !cacheUiState.cleaningTaskId ? '' : UI_ICONS.clean
   );
   cleanBtn.setAttribute('data-agyplus-role', 'cache-smart-clean-btn');
   cleanBtn.title = t(
@@ -1822,8 +2335,8 @@ function renderCacheStorageCardBody(slot) {
     cleanBtn.disabled = true;
     cleanBtn.style.opacity = '0.5';
   } else {
-    cleanBtn.style.borderColor = 'rgba(49, 134, 255, 0.45)';
-    cleanBtn.style.color = '#60a5fa';
+    cleanBtn.style.borderColor = 'color-mix(in srgb, var(--agyplus-accent) 45%, transparent)';
+    cleanBtn.style.color = 'var(--agyplus-accent)';
   }
 
   btnGroup.appendChild(rescanBtn);
@@ -1856,7 +2369,7 @@ function renderCacheStorageCardBody(slot) {
   for (const item of items) {
     const cell = document.createElement('div');
     cell.style.cssText =
-      'padding:6px 8px;border-radius:7px;border:1px solid var(--border);background:rgba(148,163,184,0.04);display:flex;flex-direction:column;gap:2px;';
+      'padding:6px 8px;border-radius:7px;border:1px solid var(--border);background:color-mix(in srgb,var(--secondary) 30%,transparent);display:flex;flex-direction:column;gap:2px;';
     cell.innerHTML = `
       <span style="font-size:11px;color:var(--muted-foreground);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(
         item.label
@@ -1873,8 +2386,12 @@ function renderCacheStorageCardBody(slot) {
     const fb = document.createElement('div');
     const isOk = cacheUiState.feedbackTone === 'ok';
     fb.style.cssText = `font-size:11.5px;padding:5px 8px;border-radius:6px;margin-bottom:8px;color:${
-      isOk ? '#34d399' : '#f87171'
-    };background:${isOk ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)'};`;
+      isOk ? 'var(--agyplus-success)' : 'var(--agyplus-danger)'
+    };background:${
+      isOk
+        ? 'color-mix(in srgb,var(--agyplus-success) 12%,transparent)'
+        : 'color-mix(in srgb,var(--agyplus-danger) 12%,transparent)'
+    };`;
     fb.textContent = cacheUiState.feedbackText;
     slot.appendChild(fb);
   }
@@ -1886,9 +2403,13 @@ function renderCacheStorageCardBody(slot) {
     toggleBtn.setAttribute('data-agyplus-role', 'cache-details-toggle');
     toggleBtn.style.cssText =
       'display:inline-flex;align-items:center;gap:4px;background:transparent;border:none;padding:2px 0;font-size:11.5px;color:var(--muted-foreground);cursor:pointer;';
-    toggleBtn.textContent = cacheUiState.detailsOpen
-      ? t(`▴ 收起大体积会话缓存明细 (${topTasks.length})`, `▴ Hide Bulky Session Caches (${topTasks.length})`)
-      : t(`▾ 查看大体积会话缓存明细 (${topTasks.length})`, `▾ View Bulky Session Caches (${topTasks.length})`);
+    toggleBtn.innerHTML = `<span class="shrink-0 inline-flex items-center">${
+      cacheUiState.detailsOpen ? UI_ICONS.chevronUp : UI_ICONS.chevronDown
+    }</span><span>${escapeHtml(
+      cacheUiState.detailsOpen
+        ? t(`收起大体积会话缓存明细 (${topTasks.length})`, `Hide Bulky Session Caches (${topTasks.length})`)
+        : t(`查看大体积会话缓存明细 (${topTasks.length})`, `View Bulky Session Caches (${topTasks.length})`)
+    )}</span>`;
     toggleBtn.addEventListener('click', () => {
       cacheUiState.detailsOpen = !cacheUiState.detailsOpen;
       renderCacheStorageCardBody(slot);
@@ -1899,20 +2420,20 @@ function renderCacheStorageCardBody(slot) {
       const listWrap = document.createElement('div');
       listWrap.setAttribute('data-agyplus-role', 'cache-tasks-list');
       listWrap.style.cssText =
-        'margin-top:6px;max-height:196px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;padding:4px;border-radius:8px;border:1px solid var(--border);background:rgba(148,163,184,0.03);';
+        'margin-top:6px;max-height:196px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;padding:4px;border-radius:8px;border:1px solid var(--border);background:color-mix(in srgb,var(--secondary) 20%,transparent);';
       for (const task of topTasks) {
         const row = document.createElement('div');
         row.style.cssText =
-          'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 7px;border-radius:6px;background:var(--background);border:1px solid rgba(148,163,184,0.1);';
+          'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 7px;border-radius:6px;background:var(--background);border:1px solid var(--border);';
         const titleStr = resolveBrainConversationTitle(task.id);
         const left = document.createElement('div');
         left.style.cssText = 'min-width:0;flex:1;display:flex;flex-direction:column;gap:1px;';
         const badgeHtml = task.isProtected
-          ? `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:rgba(49,134,255,0.15);color:#60a5fa;flex-shrink:0;">${escapeHtml(
+          ? `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:color-mix(in srgb,var(--agyplus-accent) 14%,transparent);color:var(--agyplus-accent);flex-shrink:0;">${escapeHtml(
               task.isActive ? t('当前活跃', 'Active') : t('近期保护', 'Recent')
             )}</span>`
           : task.reclaimableBytes > 0
-            ? `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:rgba(245,158,11,0.14);color:#fbbf24;flex-shrink:0;">${escapeHtml(
+            ? `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:color-mix(in srgb,var(--agyplus-warning) 14%,transparent);color:var(--agyplus-warning);flex-shrink:0;">${escapeHtml(
                 t(`可省 ${formatCacheBytes(task.reclaimableBytes)}`, `Save ${formatCacheBytes(task.reclaimableBytes)}`)
               )}</span>`
             : '';
@@ -1931,16 +2452,21 @@ function renderCacheStorageCardBody(slot) {
         const actions = document.createElement('div');
         actions.style.cssText = 'display:flex;align-items:center;gap:4px;flex-shrink:0;';
 
-        const openDirBtn = createActionButton('📂', () => {
-          ctx
-            .bridgeFetch('/api/cache/reveal', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ targetTaskId: task.id })
-            })
-            .catch(() => {});
-        });
+        const openDirBtn = createActionButton(
+          '',
+          () => {
+            ctx
+              .bridgeFetch('/api/cache/reveal', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ targetTaskId: task.id })
+              })
+              .catch(() => {});
+          },
+          UI_ICONS.folder
+        );
         openDirBtn.title = t('在资源管理器中打开目录', 'Reveal folder in file manager');
+        openDirBtn.setAttribute('aria-label', t('打开目录', 'Open folder'));
         openDirBtn.style.padding = '0 6px';
         openDirBtn.style.height = '24px';
         actions.appendChild(openDirBtn);
@@ -1967,229 +2493,13 @@ function renderCacheStorageCardBody(slot) {
   }
 }
 
-function renderConversationsTab(container) {
-  const { outer, sections } = createPageShell(t('会话管理', 'Conversations'));
-
-  const sidebarSec = createSection(t('侧边栏项目列表', 'Sidebar Projects'));
-  sidebarSec.card.appendChild(
-    createRow(
-      t('单项目默认展开会话数', 'Conversations per Project'),
-      createStepperControl({
-        value: ctx.state.sidebarProjectMaxConvos ?? 6,
-        defaultValue: 6,
-        min: 1,
-        max: 10,
-        step: 1,
-        unit: '',
-        onChange: (next) => {
-          ctx.persistState({ sidebarProjectMaxConvos: next }, true);
-          ctx.applySidebarConvoLimit();
-        }
-      }),
-      t(
-        '单项目默认显示条数（右键置顶项不计入上限）',
-        'Default visible items per project (excludes pinned)'
-      )
-    )
-  );
-
-  sidebarSec.card.appendChild(
-    createRow(
-      t('项目会话分批展开', 'Stepwise Project Expand'),
-      createSwitch(
-        ctx.state.projectStepwiseExpandEnabled !== false,
-        (next) => ctx.updateSetting({ projectStepwiseExpandEnabled: next })
-      ),
-      t(
-        '按默认条数分批展开，关闭则直接展开全部',
-        'Expand project chats in batches instead of all'
-      )
-    )
-  );
-
-  sidebarSec.card.appendChild(
-    createRow(
-      t('侧边栏顶部运行中与未读监控栏', 'Sidebar Running & Unread Monitor Bar'),
-      createSwitch(
-        ctx.state.sidebarMonitorBarEnabled !== false,
-        (next) => ctx.updateSetting({ sidebarMonitorBarEnabled: next })
-      ),
-      t(
-        '显示运行中与未读计数，点击可快速跳转',
-        'Show running & unread counts with quick jump'
-      )
-    )
-  );
-
-  sidebarSec.card.appendChild(
-    createRow(
-      t('独立未读会话自动置顶至项目上方', 'Pin Standalone Unread Above Projects'),
-      createSwitch(
-        ctx.state.unreadSectionTopEnabled !== false,
-        (next) => ctx.updateSetting({ unreadSectionTopEnabled: next })
-      ),
-      t(
-        '仅将未归属项目的未读会话提至项目上方',
-        'Pin standalone unread chats above Projects'
-      )
-    )
-  );
-
-  const pinnedIds = Array.isArray(ctx.state.projectPinnedCascadeIds)
-    ? ctx.state.projectPinnedCascadeIds
-    : [];
-  const pinCtrlWrap = document.createElement('div');
-  pinCtrlWrap.className = 'flex items-center gap-2';
-  const countBadge = document.createElement('span');
-  countBadge.className = 'text-xs text-muted-foreground font-mono tabular-nums';
-  countBadge.textContent = t(`${pinnedIds.length} 项`, `${pinnedIds.length} pinned`);
-  pinCtrlWrap.appendChild(countBadge);
-  if (pinnedIds.length > 0) {
-    pinCtrlWrap.appendChild(
-      createActionButton(t('清空置顶', 'Clear All'), () => {
-        ctx.persistState({ projectPinnedCascadeIds: [] }, true);
-        ctx.applySidebarConvoLimit();
-        if (typeof ctx.syncProjectPinRowIndicators === 'function') {
-          ctx.syncProjectPinRowIndicators();
-        }
-        ctx.refreshModalControls();
-      })
-    );
-  }
-  sidebarSec.card.appendChild(
-    createRow(
-      t('已项目置顶会话', 'Pinned in Projects'),
-      pinCtrlWrap,
-      t(
-        '在会话右键或「...」菜单中可将任意会话置顶',
-        'Pin chats via right-click or "..." menu'
-      )
-    )
-  );
-
-  const navSec = createSection(t('对话浏览与导出', 'Navigation & Export'));
-  navSec.card.appendChild(
-    createRow(
-      t('对话右上角快捷工具条', 'Conversation Quick Toolbar'),
-      createSwitch(
-        ctx.state.convoQuickToolsEnabled !== false,
-        (next) => ctx.updateSetting({ convoQuickToolsEnabled: next })
-      ),
-      t(
-        '右上角提供大纲、跳顶/底与 Markdown 导出',
-        'Top-right outline, jump & Markdown export bar'
-      )
-    )
-  );
-  navSec.card.appendChild(
-    createRow(
-      t('流式输出防强制滚底', 'Smart Scroll Lock on Stream'),
-      createSwitch(
-        ctx.state.smartScrollLock !== false,
-        (next) => ctx.updateSetting({ smartScrollLock: next })
-      ),
-      t(
-        '向上翻阅历史时锁定滚动，防止流式拉回底部',
-        'Lock scroll position when reading up during stream'
-      )
-    )
-  );
-  if (typeof ctx.getHostPref === 'function' && typeof ctx.setHostPref === 'function') {
-    const verboseOn = Boolean(ctx.getHostPref('verboseConversationSteps', false));
-    navSec.card.appendChild(
-      createRow(
-        t('默认展开完整执行步骤', 'Expand Verbose Conversation Steps'),
-        createSwitch(verboseOn, (next) => {
-          ctx.setHostPref('verboseConversationSteps', next);
-          ctx.refreshModalControls();
-        })
-      )
-    );
-  }
-
-  sections.appendChild(sidebarSec.sec);
-  sections.appendChild(navSec.sec);
-  container.appendChild(outer);
-}
-
-function renderMonitorTab(container) {
-  const { outer, sections } = createPageShell(t('状态监测', 'Status Monitor'));
-
-  const switchSec = createSection(t('状态栏与对话监测组件', 'Status Bar & Turn Indicators'));
-  // Overlap vs 2.32.1 native "Context and Quota Indicator" (right-side click-to-view single pill):
-  // Keep both independent. AGY+ mounts on leftGroup with always-on 5h/Weekly dual-pool countdowns, AI Credits,
-  // 3-segment context breakdown, /compact quick-fill, and the full Live Session Telemetry Monitor modal.
-  switchSec.card.appendChild(
-    createRow(
-      t('模型配额余量胶囊', 'Live Model Quota Pill'),
-      createSwitch(
-        ctx.state.quotaMonitorEnabled !== false,
-        (next) => ctx.updateSetting({ quotaMonitorEnabled: next })
-      ),
-      t(
-        '左侧常驻双池 5h/周限额倒计时、耗尽预测与低额切号；可与官方右侧指示器自由双开',
-        'Left-side always-on 5h/weekly countdowns, forecast & quick switch; coexists with native indicator'
-      )
-    )
-  );
-  switchSec.card.appendChild(
-    createRow(
-      t('上下文圆环与 Token 遥测胶囊', 'Context Ring & Token Telemetry Pill'),
-      createSwitch(
-        ctx.state.telemetryPillEnabled !== false,
-        (next) => ctx.updateSetting({ telemetryPillEnabled: next })
-      ),
-      t(
-        '左侧显示上下文圆环、三色构成条与 /compact 快捷填入；可与官方右侧指示器自由双开',
-        'Left-side context ring, 3-part breakdown & /compact fill; coexists with native indicator'
-      )
-    )
-  );
-  switchSec.card.appendChild(
-    createRow(
-      t('每轮对话底部 Token 与耗时监测条', 'Inline Per-Turn Token & Duration Badge'),
-      createSwitch(
-        ctx.state.turnTelemetryBadgeEnabled !== false,
-        (next) => ctx.updateSetting({ turnTelemetryBadgeEnabled: next })
-      ),
-      t(
-        '每轮末尾显示速率、Token 与耗时，点击看明细',
-        'Show speed, tokens & time per turn; click for details'
-      )
-    )
-  );
-
-  const boardSec = createSection(t('独立遥测数据面板', 'Dedicated Telemetry Panel'));
-  boardSec.card.appendChild(
-    createRow(
-      t('会话实时状态监测面板', 'Live Session Telemetry Monitor'),
-      createActionButton(t('打开实时监测面板', 'Open Live Monitor'), () => {
-        ctx.closeModal();
-        if (typeof ctx.openTelemetryMonitorModal === 'function') {
-          ctx.openTelemetryMonitorModal();
-        }
-      }),
-      t(
-        '独立窗口查看实时速率、分轮 Token 明细与耗时',
-        'Modal for live tok/s, per-turn tokens & duration'
-      )
-    )
-  );
-
-  sections.appendChild(switchSec.sec);
-  sections.appendChild(boardSec.sec);
-  container.appendChild(outer);
-}
-
 function renderAgentTab(container) {
   const { outer, sections } = createPageShell(t('智能值守', 'Autopilot & Alerts'));
   const isWebHost = ctx.hostMode === 'web';
   const isGatewayClient = Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__);
 
   const guardSec = createSection(t('无人值守与安全护栏', 'Autopilot & Guardrails'));
-  // Overlap vs 2.32.1 native "Terminal Command Auto Execution" (next-message server policy, terminal only):
-  // Keep both independent. AGY+ evaluates live in-flight approvals across file/tool/terminal cards immediately
-  // with AST compound-command splitting and destructive command blocking.
+  // Overlap vs native Terminal Command Auto Execution: keep independent; AGY+ evaluates live in-flight cards with AST guardrails.
   guardSec.card.appendChild(
     createRow(
       t('安全权限自动放行', 'Safe Permission Auto-Approve'),
@@ -2200,8 +2510,8 @@ function renderAgentTab(container) {
             (next) => ctx.updateSetting({ autoAcceptSafe: next })
           ),
       t(
-        '对当前回合即时生效、覆盖文件/工具/终端审批并拦截复合高危命令（官方仅对新消息终端生效）',
-        'Applies immediately to active turns across file/tool/terminal cards with compound guardrail'
+        '对当前回合即时生效，自动放行安全文件/工具/终端审批并拦截高危命令',
+        'Applies immediately to active turns across file/tool/terminal cards with destructive command blocking'
       )
     )
   );
@@ -2239,13 +2549,14 @@ function renderAgentTab(container) {
   }
 
   const soundSec = createSection(t('完成提醒与音效', 'Completion Alerts & Sound'));
+  const notifyEnabled = Boolean(ctx.state.taskCompleteNotify);
   soundSec.card.appendChild(
     createRow(
       isWebHost
         ? t('长任务完成提示音与通知', 'Task Completion Chime & Alert')
         : t('长任务完成提示音与桌面通知', 'Task Completion Chime & Alert'),
       createSwitch(
-        Boolean(ctx.state.taskCompleteNotify),
+        notifyEnabled,
         (next) => ctx.updateSetting({ taskCompleteNotify: next })
       ),
       isWebHost
@@ -2260,32 +2571,34 @@ function renderAgentTab(container) {
     )
   );
 
-  const soundPresetWrap = document.createElement('div');
-  soundPresetWrap.className = 'flex items-center gap-2';
-  soundPresetWrap.appendChild(
-    createToggleGroup(
-      [
-        { value: 'harmonic', label: t('柔和和弦', 'Harmonic') },
-        { value: 'crystal', label: t('清脆水晶', 'Crystal') },
-        { value: 'terminal', label: t('极客蜂鸣', 'Terminal') }
-      ],
-      ctx.state.chimeSoundPreset || 'harmonic',
-      (next) => {
-        ctx.updateSetting({ chimeSoundPreset: next });
-        if (typeof ctx.playCompletionChime === 'function') {
-          ctx.playCompletionChime(next);
+  if (notifyEnabled) {
+    const soundPresetWrap = document.createElement('div');
+    soundPresetWrap.className = 'flex items-center gap-2';
+    soundPresetWrap.appendChild(
+      createToggleGroup(
+        [
+          { value: 'harmonic', label: t('柔和和弦', 'Harmonic') },
+          { value: 'crystal', label: t('清脆水晶', 'Crystal') },
+          { value: 'terminal', label: t('极客蜂鸣', 'Terminal') }
+        ],
+        ctx.state.chimeSoundPreset || 'harmonic',
+        (next) => {
+          ctx.updateSetting({ chimeSoundPreset: next });
+          if (typeof ctx.playCompletionChime === 'function') {
+            ctx.playCompletionChime(next);
+          }
         }
-      }
-    )
-  );
-  soundPresetWrap.appendChild(
-    createActionButton(t('试听', 'Test'), () => {
-      if (typeof ctx.playCompletionChime === 'function') {
-        ctx.playCompletionChime();
-      }
-    })
-  );
-  soundSec.card.appendChild(createRow(t('提示音音色', 'Sound Preset'), soundPresetWrap));
+      )
+    );
+    soundPresetWrap.appendChild(
+      createActionButton(t('试听', 'Test'), () => {
+        if (typeof ctx.playCompletionChime === 'function') {
+          ctx.playCompletionChime();
+        }
+      })
+    );
+    soundSec.card.appendChild(createRow(t('提示音音色', 'Sound Preset'), soundPresetWrap));
+  }
 
   sections.appendChild(guardSec.sec);
   sections.appendChild(soundSec.sec);
@@ -2459,8 +2772,10 @@ function flashActionButtonState(btn, text, origLabel, isError = false, ms = 2000
   if (!btn) return;
   btn.disabled = false;
   btn.textContent = text;
-  btn.style.borderColor = isError ? 'rgba(252, 65, 61, 0.5)' : 'rgba(52, 211, 153, 0.48)';
-  btn.style.color = isError ? '#fc413d' : '#34d399';
+  btn.style.borderColor = isError
+    ? 'color-mix(in srgb, var(--agyplus-danger) 55%, transparent)'
+    : 'color-mix(in srgb, var(--agyplus-success) 52%, transparent)';
+  btn.style.color = isError ? 'var(--agyplus-danger)' : 'var(--agyplus-success)';
   setTimeout(() => {
     if (!btn.isConnected) return;
     btn.textContent = origLabel;
@@ -2476,7 +2791,7 @@ function copyTextWithFeedback(text, btn, origLabel) {
       navigator.clipboard.writeText(text).catch(() => {});
     }
   } catch {}
-  flashActionButtonState(btn, t('已复制 ✓', 'Copied ✓'), origLabel, false, 1500);
+  flashActionButtonState(btn, t('已复制', 'Copied'), origLabel, false, 1500);
 }
 
 async function openUrlInForeground(targetUrl) {
@@ -2536,7 +2851,7 @@ async function downloadBinaryArtifact(opts, btn, origLabel, doneLabel) {
     setTimeout(() => URL.revokeObjectURL(blobUrl), 3000);
     flashActionButtonState(btn, doneLabel, origLabel, false, 2200);
   } catch {
-    flashActionButtonState(btn, t('下载失败 ✕', 'Failed ✕'), origLabel, true, 2200);
+    flashActionButtonState(btn, t('下载失败', 'Failed'), origLabel, true, 2200);
   }
 }
 
@@ -2586,7 +2901,7 @@ function refreshBridgeRuntimeStatus() {
       if (d.autoStart) {
         const prev = Boolean(window.__AGYPLUS_AUTOSTART_STATUS__ && window.__AGYPLUS_AUTOSTART_STATUS__.enabled);
         window.__AGYPLUS_AUTOSTART_STATUS__ = d.autoStart;
-        if (prev !== Boolean(d.autoStart.enabled) && activeTab === 'system') {
+        if (prev !== Boolean(d.autoStart.enabled) && activeTab === 'general') {
           shouldRefresh = true;
         }
       }
@@ -2638,17 +2953,8 @@ function renderWebMobileTab(container) {
       ? `${lanOrigin}/install/${encGwToken}/agy-plus.user.js`
       : `${lanOrigin}/install/agy-plus.user.js`
     : localUserscriptFallback;
-  const extDir = bootGw.extensionDir || 'dist/chrome-extension';
 
   const { outer, sections } = createPageShell(t('跨端连接', 'Web & Mobile'));
-
-  function makeInfoTipIcon(tipText) {
-    const icon = document.createElement('span');
-    icon.className = 'cursor-pointer inline-flex items-center text-muted-foreground hover:text-foreground shrink-0';
-    icon.title = tipText;
-    icon.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
-    return icon;
-  }
 
   const gwSec = createSection(t('局域网免插件直连（手机 / 平板 / 浏览器）', 'LAN Direct Gateway'));
 
@@ -2675,8 +2981,7 @@ function renderWebMobileTab(container) {
           (next) => {
             ctx.persistState({ lanGatewayEnabled: next }, true);
             ctx.refreshModalControls();
-          },
-          false
+          }
         ),
         t(
           '启动密钥保护网关，同一 Wi-Fi 扫码即连',
@@ -2725,7 +3030,7 @@ function renderWebMobileTab(container) {
     urlTitle.textContent = t('手机 / 浏览器直连地址', 'Mobile & Browser Access');
     urlTitleWrap.appendChild(urlTitle);
     urlTitleWrap.appendChild(
-      makeInfoTipIcon(
+      createInfoIcon(
         t(
           '免密链接含访问密钥；更换密钥会立即下线旧设备',
           'Login link embeds key; resetting signs out old devices'
@@ -2735,7 +3040,7 @@ function renderWebMobileTab(container) {
     const openLanLabel = t('本机打开', 'Open');
     const openLanBtn = createActionButton(openLanLabel, async () => {
       const ok = await openUrlInForeground(activeLanUrl);
-      if (ok) flashActionButtonState(openLanBtn, t('已打开 ✓', 'Opened ✓'), openLanLabel, false, 1600);
+      if (ok) flashActionButtonState(openLanBtn, t('已打开', 'Opened'), openLanLabel, false, 1600);
     });
     urlTop.appendChild(urlTitleWrap);
     urlTop.appendChild(openLanBtn);
@@ -2743,7 +3048,7 @@ function renderWebMobileTab(container) {
 
     const addrBar = document.createElement('div');
     addrBar.style.cssText =
-      'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:rgba(148,163,184,0.08);min-width:0;';
+      'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:color-mix(in srgb,var(--secondary) 35%,transparent);min-width:0;';
     const urlCode = document.createElement('code');
     urlCode.setAttribute('data-agyplus-part', 'gateway-secret');
     urlCode.style.cssText =
@@ -2788,11 +3093,45 @@ function renderWebMobileTab(container) {
     urlActions.appendChild(copyLanBtn);
 
     const justReset = Date.now() < (Number(window.__AGYPLUS_KEY_RESET_UNTIL__) || 0);
+    const isConfirmingRotate =
+      !justReset && Date.now() < (Number(window.__AGYPLUS_KEY_RESET_CONFIRM_UNTIL__) || 0);
+    const rotateBaseLabel = t('更换访问密钥', 'Reset Access Key');
+    const rotateConfirmLabel = t('确认更换并下线旧设备?', 'Confirm Key Reset?');
     const rotateBtn = createActionButton(
       justReset
-        ? t('已更换并下线旧设备 ✓', 'Key Reset & Signed Out ✓')
-        : t('更换访问密钥', 'Reset Access Key'),
+        ? t('已更换并下线旧设备', 'Key Reset & Signed Out')
+        : isConfirmingRotate
+        ? rotateConfirmLabel
+        : rotateBaseLabel,
       async () => {
+        if (Date.now() < (Number(window.__AGYPLUS_KEY_RESET_UNTIL__) || 0)) return;
+        if (Date.now() >= (Number(window.__AGYPLUS_KEY_RESET_CONFIRM_UNTIL__) || 0)) {
+          if (window.__AGYPLUS_KEY_RESET_CONFIRM_TIMER__) {
+            clearTimeout(window.__AGYPLUS_KEY_RESET_CONFIRM_TIMER__);
+          }
+          window.__AGYPLUS_KEY_RESET_CONFIRM_UNTIL__ = Date.now() + 4000;
+          rotateBtn.textContent = rotateConfirmLabel;
+          rotateBtn.style.borderColor = 'color-mix(in srgb, var(--agyplus-danger) 55%, transparent)';
+          rotateBtn.style.color = 'var(--agyplus-danger)';
+          rotateBtn.style.background = 'color-mix(in srgb, var(--agyplus-danger) 10%, transparent)';
+          window.__AGYPLUS_KEY_RESET_CONFIRM_TIMER__ = setTimeout(() => {
+            window.__AGYPLUS_KEY_RESET_CONFIRM_UNTIL__ = 0;
+            window.__AGYPLUS_KEY_RESET_CONFIRM_TIMER__ = null;
+            if (rotateBtn.isConnected) {
+              rotateBtn.textContent = rotateBaseLabel;
+              rotateBtn.style.borderColor = '';
+              rotateBtn.style.color = '';
+              rotateBtn.style.background = '';
+            }
+          }, 4000);
+          return;
+        }
+        if (window.__AGYPLUS_KEY_RESET_CONFIRM_TIMER__) {
+          clearTimeout(window.__AGYPLUS_KEY_RESET_CONFIRM_TIMER__);
+          window.__AGYPLUS_KEY_RESET_CONFIRM_TIMER__ = null;
+        }
+        window.__AGYPLUS_KEY_RESET_CONFIRM_UNTIL__ = 0;
+        rotateBtn.disabled = true;
         rotateBtn.textContent = t('正在更换...', 'Resetting...');
         const res = await callWebBundleAction({ action: 'rotate-gateway-token' });
         if (res && res.gateway) {
@@ -2804,12 +3143,19 @@ function renderWebMobileTab(container) {
               ctx.refreshModalControls();
             }
           }, 2450);
+        } else {
+          flashActionButtonState(rotateBtn, t('更换失败', 'Failed'), rotateBaseLabel, true, 2000);
         }
       }
     );
+    rotateBtn.setAttribute('data-agyplus-role', 'gateway-rotate-key-btn');
     if (justReset) {
-      rotateBtn.style.borderColor = 'rgba(52, 211, 153, 0.48)';
-      rotateBtn.style.color = '#34d399';
+      rotateBtn.style.borderColor = 'color-mix(in srgb, var(--agyplus-success) 52%, transparent)';
+      rotateBtn.style.color = 'var(--agyplus-success)';
+    } else if (isConfirmingRotate) {
+      rotateBtn.style.borderColor = 'color-mix(in srgb, var(--agyplus-danger) 55%, transparent)';
+      rotateBtn.style.color = 'var(--agyplus-danger)';
+      rotateBtn.style.background = 'color-mix(in srgb, var(--agyplus-danger) 10%, transparent)';
     }
     urlActions.appendChild(rotateBtn);
 
@@ -2819,7 +3165,7 @@ function renderWebMobileTab(container) {
     if (window.__AGYPLUS_QR_MODE__ === 'lan') {
       const qrBox = document.createElement('div');
       qrBox.className = 'py-3 px-4 border-t border-border flex items-center justify-center flex-wrap gap-4 bg-secondary/10';
-      qrBox.innerHTML = `${encodeQrSvg(activeLanUrl, 132)}<div class="flex flex-col gap-1 min-w-0"><span class="text-xs font-medium text-foreground">${t('手机扫码免密直连', 'Scan QR to Connect')}</span><span class="text-xs font-mono text-muted-foreground select-all">${escapeHtml(displayLanBaseUrl)}</span></div>`;
+      qrBox.innerHTML = `<div data-agyplus-part="gateway-qr" class="shrink-0">${encodeQrSvg(activeLanUrl, 132)}</div><div class="flex flex-col gap-1 min-w-0"><span class="text-xs font-medium text-foreground">${t('手机扫码免密直连', 'Scan QR to Connect')}</span><span class="text-xs font-mono text-muted-foreground select-all">${escapeHtml(displayLanBaseUrl)}</span></div>`;
       gwSec.card.appendChild(qrBox);
     }
   }
@@ -2833,9 +3179,9 @@ function renderWebMobileTab(container) {
     }
   );
   if (!guideOpen) {
-    guideToggleBtn.style.borderColor = 'rgba(49, 134, 255, 0.45)';
-    guideToggleBtn.style.background = 'rgba(49, 134, 255, 0.14)';
-    guideToggleBtn.style.color = '#60a5fa';
+    guideToggleBtn.style.borderColor = 'color-mix(in srgb, var(--agyplus-accent) 45%, transparent)';
+    guideToggleBtn.style.background = 'color-mix(in srgb, var(--agyplus-accent) 12%, transparent)';
+    guideToggleBtn.style.color = 'var(--agyplus-accent)';
   }
   const webSec = createSection(
     t('官方远程网页端 AGY+ 增强', 'Official Remote Web AGY+'),
@@ -2847,7 +3193,7 @@ function renderWebMobileTab(container) {
     const guideBox = document.createElement('div');
     guideBox.setAttribute('data-agyplus-role', 'web-guide-box');
     guideBox.style.cssText =
-      'padding:11px 12px;width:100%;display:flex;flex-direction:column;gap:8px;background:rgba(49,134,255,0.05);';
+      'padding:11px 12px;width:100%;display:flex;flex-direction:column;gap:8px;background:color-mix(in srgb,var(--agyplus-accent) 6%,transparent);';
 
     const gTabs = createToggleGroup(
       [
@@ -2872,8 +3218,8 @@ function renderWebMobileTab(container) {
     gBody.style.cssText = 'font-size:12px;line-height:1.65;color:var(--secondary-foreground);';
     if (gTab === 'why') {
       gBody.innerHTML = isZh()
-        ? `<div style="display:flex;flex-direction:column;gap:4px;"><div>• <strong style="color:var(--foreground);">本区「官方远程网页端 AGY+ 增强」</strong>：异地/外网通过浏览器访问官方 <code>antigravity.google.com</code> 远程连接电脑会话时，原版网页无汉化与增强；任选下方<strong>方式 1</strong> 或<strong>方式 2</strong> 安装后，即可为官方网页端开启 <strong>AGY+ 汉化、排版、配额监控与提示词优化</strong>。</div><div>• <strong style="color:var(--foreground);">下方「局域网免插件直连」</strong>：手机/平板与电脑处在同一网络时，免装任何插件扫码即连（自带完整 AGY+）。</div></div>`
-        : `<div style="display:flex;flex-direction:column;gap:4px;"><div>• <strong style="color:var(--foreground);">Official Remote Web AGY+ (Here)</strong>: Injects AGY+ localization, typography, quota monitor & prompt optimizer into <code>antigravity.google.com</code> via Method 1 or Method 2.</div><div>• <strong style="color:var(--foreground);">LAN Gateway (Below)</strong>: Zero-install mobile access on the same network.</div></div>`;
+        ? `<div style="display:flex;flex-direction:column;gap:4px;"><div>• <strong style="color:var(--foreground);">上方「局域网免插件直连」</strong>：手机/平板与电脑处在同一网络时，免装任何插件扫码即连（自带完整 AGY+）。</div><div>• <strong style="color:var(--foreground);">本区「官方远程网页端 AGY+ 增强」</strong>：异地/外网通过浏览器访问官方 <code>antigravity.google.com</code> 远程连接电脑会话时，任选下方<strong>方式 1</strong> 或<strong>方式 2</strong> 安装后，即可为官方网页端开启 <strong>AGY+ 汉化、排版、配额监控与提示词优化</strong>。</div></div>`
+        : `<div style="display:flex;flex-direction:column;gap:4px;"><div>• <strong style="color:var(--foreground);">LAN Gateway (Above)</strong>: Zero-install mobile access on the same network.</div><div>• <strong style="color:var(--foreground);">Official Remote Web AGY+ (Here)</strong>: Injects AGY+ localization, typography, quota monitor & prompt optimizer into <code>antigravity.google.com</code> via Method 1 or Method 2.</div></div>`;
     } else if (gTab === 'ext') {
       gBody.innerHTML = isZh()
         ? `<div>1. 点击下方<strong>「打开扩展目录」</strong>（其他电脑点「下载 .zip 包」并解压到固定文件夹）；<br>2. 浏览器地址栏输入 <code>chrome://extensions</code>（Edge 输入 <code>edge://extensions</code>）回车，开启右上角<strong>「开发者模式」</strong>；<br>3. 点击左上角<strong>「加载已解压的扩展程序」</strong>，选中该 <code>chrome-extension</code> 文件夹即生效。</div>`
@@ -2899,7 +3245,7 @@ function renderWebMobileTab(container) {
   );
   extHeader.appendChild(extTitle);
   extHeader.appendChild(
-    makeInfoTipIcon(
+    createInfoIcon(
       t(
         '打开目录后在浏览器扩展页开启开发者模式并加载',
         'Open chrome://extensions -> Dev Mode -> Load Unpacked'
@@ -2934,7 +3280,7 @@ function renderWebMobileTab(container) {
         }
         flashActionButtonState(
           revealExtBtn,
-          t('已打开目录 ✓', 'Opened ✓'),
+          t('已打开目录', 'Opened'),
           revealExtLabel,
           false,
           2000
@@ -2942,7 +3288,7 @@ function renderWebMobileTab(container) {
       } else {
         flashActionButtonState(
           revealExtBtn,
-          t('打开失败 ✕', 'Failed ✕'),
+          t('打开失败', 'Failed'),
           revealExtLabel,
           true,
           2200
@@ -2950,12 +3296,6 @@ function renderWebMobileTab(container) {
       }
     });
     extRight.appendChild(revealExtBtn);
-
-    const copyPathLabel = t('复制目录路径', 'Copy Path');
-    const copyExtPathBtn = createActionButton(copyPathLabel, () => {
-      copyTextWithFeedback(extDir, copyExtPathBtn, copyPathLabel);
-    });
-    extRight.appendChild(copyExtPathBtn);
   }
 
   if (isDesktopHost || isGatewayWeb) {
@@ -2970,51 +3310,18 @@ function renderWebMobileTab(container) {
         },
         dlZipBtn,
         dlZipLabel,
-        t('已下载 .zip ✓', 'Downloaded ✓')
+        t('已下载 .zip', 'Downloaded')
       );
     });
     extRight.appendChild(dlZipBtn);
   }
 
-  if (isDesktopHost) {
-    const syncExtLabel = t('更新扩展文件', 'Sync Files');
-    const rebuildBtn = createActionButton(syncExtLabel, async () => {
-      rebuildBtn.disabled = true;
-      rebuildBtn.textContent = t('正在生成...', 'Building...');
-      const res = await callWebBundleAction({ action: 'rebuild' });
-      if (res && res.ok) {
-        if (res.gateway) window.__AGYPLUS_GATEWAY_INFO__ = res.gateway;
-        const revTag = res.revision ? String(res.revision).slice(0, 6) : '';
-        flashActionButtonState(
-          rebuildBtn,
-          revTag ? t(`已更新 (${revTag}) ✓`, `Updated (${revTag}) ✓`) : t('已更新 ✓', 'Updated ✓'),
-          syncExtLabel,
-          false,
-          2500
-        );
-      } else {
-        flashActionButtonState(
-          rebuildBtn,
-          t('生成失败 ✕', 'Failed ✕'),
-          syncExtLabel,
-          true,
-          2200
-        );
-      }
-    });
-    rebuildBtn.title = t(
-      '重新生成本地扩展目录与 .user.js 脚本文件',
-      'Regenerate local extension folder & .user.js file'
-    );
-    extRight.appendChild(rebuildBtn);
-  }
-
   if (!isDesktopHost && !isGatewayWeb) {
     const activeWebNote = document.createElement('span');
-    activeWebNote.style.cssText = 'font-size:12px;color:#34d399;';
+    activeWebNote.style.cssText = 'font-size:12px;color:var(--agyplus-success);';
     activeWebNote.textContent = t(
-      '✓ 当前网页版已激活 AGY+ 增强插件',
-      '✓ AGY+ web enhancement is active on this page'
+      '当前网页版已激活 AGY+ 增强插件',
+      'AGY+ web enhancement is active on this page'
     );
     extRight.appendChild(activeWebNote);
   }
@@ -3034,7 +3341,7 @@ function renderWebMobileTab(container) {
   );
   usHeader.appendChild(usTitle);
   usHeader.appendChild(
-    makeInfoTipIcon(
+    createInfoIcon(
       t(
         '请先装油猴或 Stay 扩展，再导入脚本',
         'Install Tampermonkey or Stay first, then add script'
@@ -3053,7 +3360,7 @@ function renderWebMobileTab(container) {
       if (ok) {
         flashActionButtonState(
           guideBtn,
-          t('已打开向导 ✓', 'Opened ✓'),
+          t('已打开向导', 'Opened'),
           guideBtnLabel,
           false,
           1800
@@ -3091,7 +3398,7 @@ function renderWebMobileTab(container) {
     const qrBox = document.createElement('div');
     qrBox.className = 'py-3 px-4 border-t border-border flex items-center justify-center flex-wrap gap-4 bg-secondary/10';
     if (gwEnabled) {
-      qrBox.innerHTML = `${encodeQrSvg(lanGuideUrl, 132)}<div class="flex flex-col gap-1 min-w-0"><span class="text-xs font-medium text-foreground">${t('手机浏览器扫码打开安装向导', 'Scan for Mobile Install Guide')}</span><span class="text-xs text-muted-foreground">${t('先装 Stay (iOS) 或 Tampermonkey，再点安装', 'Install Stay / Tampermonkey first, then tap Install')}</span><span class="text-xs font-mono text-muted-foreground select-all">${escapeHtml(`${lanOrigin}/guide`)}</span></div>`;
+      qrBox.innerHTML = `<div data-agyplus-part="gateway-qr" class="shrink-0">${encodeQrSvg(lanGuideUrl, 132)}</div><div class="flex flex-col gap-1 min-w-0"><span class="text-xs font-medium text-foreground">${t('手机浏览器扫码打开安装向导', 'Scan for Mobile Install Guide')}</span><span class="text-xs text-muted-foreground">${t('先装 Stay (iOS) 或 Tampermonkey，再点安装', 'Install Stay / Tampermonkey first, then tap Install')}</span><span class="text-xs font-mono text-muted-foreground select-all">${escapeHtml(`${lanOrigin}/guide`)}</span></div>`;
     } else {
       const tipSpan = document.createElement('span');
       tipSpan.className = 'text-xs text-muted-foreground';
@@ -3110,8 +3417,8 @@ function renderWebMobileTab(container) {
     webSec.card.appendChild(qrBox);
   }
 
-  sections.appendChild(webSec.sec);
   sections.appendChild(gwSec.sec);
+  sections.appendChild(webSec.sec);
   container.appendChild(outer);
 
   if ((!bootGw.lanIps || (gwEnabled && !bootGw.token)) && ctx.hostMode !== 'web') {
@@ -3137,22 +3444,20 @@ function syncEntryUpdateDot() {
     );
     const openHk = isMac ? '⌥P' : 'Alt+P';
     const latestTag = hasUpd && updCache.latestVersion ? String(updCache.latestVersion) : '';
-    btn.title = hasUpd
+    const nextTip = hasUpd
       ? t(
           `AGY+ 设置 (${openHk}) · 发现新版本 ${latestTag}`,
           `AGY+ Settings (${openHk}) · Update ${latestTag} available`
         )
       : t(`AGY+ 设置 (${openHk})`, `AGY+ Settings (${openHk})`);
+    btn.setAttribute('aria-label', nextTip);
+    attachTooltip(btn, nextTip);
   }
 }
 
 function refreshSystemUpdateSlotIfOpen() {
   const modal = document.querySelector(`[data-agyplus-ext="${MODAL_ATTR}"]`);
-  if (!modal || (window.__AGYPLUS_ACTIVE_TAB__ || activeTab) !== 'system') return;
-  const activeEl = document.activeElement;
-  if (activeEl && activeEl.getAttribute && activeEl.getAttribute('data-agyplus-role') === 'github-repo-input') {
-    return;
-  }
+  if (!modal || normalizeTabId(window.__AGYPLUS_ACTIVE_TAB__ || activeTab) !== 'system') return;
   const slot = modal.querySelector('[data-agyplus-role="software-update-slot"]');
   if (slot) {
     renderSoftwareUpdateCardRows(slot);
@@ -3348,7 +3653,7 @@ function renderSoftwareUpdateCardRows(cardEl) {
 
   const verBadge = document.createElement('code');
   verBadge.style.cssText =
-    'font-size:11.5px;line-height:18px;padding:1px 7px;border-radius:5px;border:1px solid var(--border);background:rgba(148,163,184,0.10);color:var(--foreground);';
+    'font-size:11.5px;line-height:18px;padding:1px 7px;border-radius:5px;border:1px solid var(--border);background:color-mix(in srgb,var(--secondary) 35%,transparent);color:var(--foreground);';
   verBadge.textContent = `v${rawCurVer}`;
   verRight.appendChild(verBadge);
 
@@ -3356,25 +3661,20 @@ function renderSoftwareUpdateCardRows(cardEl) {
   let statusColor = 'var(--muted-foreground)';
   if (isApplying) {
     statusText = t('正在应用更新…', 'Applying update…');
-    statusColor = '#60a5fa';
+    statusColor = 'var(--agyplus-accent)';
   } else if (updCache.applyDone) {
-    statusText = t('已更新，正在热重载…', 'Updated, reloading…');
-    statusColor = '#34d399';
+    statusText = t('已更新，正在重载…', 'Updated, reloading…');
+    statusColor = 'var(--agyplus-success)';
   } else if (updCache.feedbackError) {
     statusText = String(updCache.feedbackError);
-    statusColor = '#fc413d';
+    statusColor = 'var(--agyplus-danger)';
   } else if (isChecking) {
-    statusText = t('正在检查…', 'Checking…');
-    statusColor = '#60a5fa';
-  } else if (hasUpd && latestVer) {
-    statusText = t(`发现 v${latestVer}`, `v${latestVer} available`);
-    statusColor = '#38bdf8';
-  } else if (updCache.configured === false) {
-    statusText = t('待发布或未绑仓', 'Awaiting release');
-  } else if (updCache.checkedAt && updCache.ok !== false) {
+    statusText = t('检查中…', 'Checking…');
+    statusColor = 'var(--agyplus-accent)';
+  } else if (!hasUpd && updCache.checkedAt && updCache.ok !== false) {
     statusText = t('已是最新', 'Up to date');
-    statusColor = '#34d399';
-  } else if (updCache.message) {
+    statusColor = 'var(--agyplus-success)';
+  } else if (!hasUpd && updCache.message) {
     statusText = String(updCache.message);
   }
 
@@ -3401,93 +3701,10 @@ function renderSoftwareUpdateCardRows(cardEl) {
     verRight.appendChild(checkBtn);
   }
 
-  const modeHint = updCache.installMode ? ` [${String(updCache.installMode)}]` : '';
   cardEl.appendChild(
     createRow(
       t('当前版本', 'Current Version'),
-      verRight,
-      t(
-        `便携模式支持原地备份热更新与守护进程平滑接管${modeHint}`,
-        `Supports atomic in-place hot update with automatic rollback${modeHint}`
-      )
-    )
-  );
-
-  let repoCtrl;
-  let repoRowTip = t(
-    '填写 owner/repo 以绑定或覆盖 GitHub Releases 更新源',
-    'Bind or override GitHub Releases source (owner/repo)'
-  );
-  if (isRemoteHost) {
-    repoCtrl = createHostControlledBadge();
-  } else if (updCache.officialRepoLocked) {
-    const repoBadge = document.createElement('code');
-    repoBadge.setAttribute('data-agyplus-role', 'github-repo-badge');
-    repoBadge.style.cssText =
-      'font-size:11.5px;line-height:18px;padding:1px 7px;border-radius:5px;border:1px solid var(--border);background:rgba(148,163,184,0.10);color:var(--foreground);';
-    repoBadge.textContent = String(
-      updCache.repo || (updCache.channel === 'npm' ? t('npm 官方源', 'npm Registry') : '')
-    );
-    repoCtrl = repoBadge;
-    repoRowTip = t('官方仓库已锁定为内置源', 'Locked to official package repository');
-  } else {
-    const repoWrap = document.createElement('div');
-    repoWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;';
-    if (updCache.channel === 'npm' && !updCache.repo) {
-      const npmBadge = document.createElement('code');
-      npmBadge.setAttribute('data-agyplus-role', 'npm-channel-badge');
-      npmBadge.style.cssText =
-        'font-size:11px;line-height:18px;padding:1px 6px;border-radius:5px;border:1px solid var(--border);background:rgba(148,163,184,0.10);color:var(--muted-foreground);white-space:nowrap;';
-      npmBadge.textContent = t('npm 官方源', 'npm Registry');
-      repoWrap.appendChild(npmBadge);
-    }
-    const repoInp = document.createElement('input');
-    repoInp.type = 'text';
-    repoInp.setAttribute('data-agyplus-role', 'github-repo-input');
-    repoInp.value = String(ctx.state.githubRepo || updCache.repo || '');
-    repoInp.placeholder = 'owner/repo';
-    repoInp.spellcheck = false;
-    repoInp.autocomplete = 'off';
-    repoInp.className =
-      'rounded-md border border-border bg-secondary/40 text-foreground outline-none focus:border-primary transition-colors font-mono';
-    repoInp.style.cssText = 'width:188px;height:28px;padding:0 8px;font-size:11.5px;';
-
-    const commitRepo = () => {
-      const normFn =
-        typeof ctx.normalizeGithubRepo === 'function'
-          ? ctx.normalizeGithubRepo
-          : (v) => String(v || '').trim();
-      const raw = repoInp.value.trim();
-      const cleaned = normFn(raw);
-      repoInp.value = cleaned;
-      if (cleaned !== String(ctx.state.githubRepo || '')) {
-        ctx.persistState({ githubRepo: cleaned }, true);
-        window.__AGYPLUS_UPDATE_CACHE__ = {
-          ...(window.__AGYPLUS_UPDATE_CACHE__ || {}),
-          repo: cleaned,
-          configured: Boolean(cleaned),
-          feedbackError: ''
-        };
-        refreshSystemUpdateSlotIfOpen();
-      }
-    };
-    repoInp.addEventListener('blur', commitRepo);
-    repoInp.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        commitRepo();
-        repoInp.blur();
-      }
-    });
-    repoWrap.appendChild(repoInp);
-    repoCtrl = repoWrap;
-  }
-
-  cardEl.appendChild(
-    createRow(
-      t('GitHub 仓库', 'GitHub Repository'),
-      repoCtrl,
-      repoRowTip
+      verRight
     )
   );
 
@@ -3497,23 +3714,45 @@ function renderSoftwareUpdateCardRows(cardEl) {
         (window.__AGYPLUS_BOOTSTRAP__ && window.__AGYPLUS_BOOTSTRAP__.installMode) ||
         'portable'
     );
-    cardEl.appendChild(
-      createRow(
-        t('自动检查更新', 'Auto-Check Updates'),
-        createSwitch(ctx.state.autoCheckUpdate !== false, (next) => {
-          ctx.updateSetting({ autoCheckUpdate: next });
-        }),
-        t('启动时及每 6 小时静默检测新版本', 'Silently check for updates on launch and every 6h')
-      )
-    );
     if (installMode === 'portable') {
+      const autoCheckOn = ctx.state.autoCheckUpdate !== false;
+      const autoInstallOn = Boolean(ctx.state.autoInstallUpdate);
+      const policyVal = !autoCheckOn ? 'manual' : autoInstallOn ? 'auto' : 'notify';
       cardEl.appendChild(
         createRow(
-          t('后台静默更新', 'Auto-Install Updates'),
-          createSwitch(Boolean(ctx.state.autoInstallUpdate), (next) => {
-            ctx.updateSetting({ autoInstallUpdate: next });
+          t('更新策略', 'Update Policy'),
+          createToggleGroup(
+            [
+              { value: 'manual', label: t('手动', 'Manual') },
+              { value: 'notify', label: t('仅提醒', 'Notify') },
+              { value: 'auto', label: t('自动更新', 'Auto Update') }
+            ],
+            policyVal,
+            (next) => {
+              if (next === 'manual') {
+                ctx.updateSetting({ autoCheckUpdate: false, autoInstallUpdate: false });
+              } else if (next === 'auto') {
+                ctx.updateSetting({ autoCheckUpdate: true, autoInstallUpdate: true });
+              } else {
+                ctx.updateSetting({ autoCheckUpdate: true, autoInstallUpdate: false });
+              }
+            },
+            'notify'
+          ),
+          t(
+            '手动检查、自动检测并提醒，或后台静默完成更新',
+            'Check manually, notify when available, or update automatically in background'
+          )
+        )
+      );
+    } else {
+      cardEl.appendChild(
+        createRow(
+          t('自动检查更新', 'Auto-Check Updates'),
+          createSwitch(ctx.state.autoCheckUpdate !== false, (next) => {
+            ctx.updateSetting({ autoCheckUpdate: next });
           }),
-          t('发现新版本时自动在后台下载并应用更新', 'Automatically download and apply updates in background')
+          t('启动时及每 6 小时静默检测新版本', 'Silently check for updates on launch and every 6h')
         )
       );
     }
@@ -3525,7 +3764,7 @@ function renderSoftwareUpdateCardRows(cardEl) {
 
     const relUrl = String(updCache.releaseUrl || '').trim();
     if (/^https:\/\//i.test(relUrl)) {
-      const notesBtn = createActionButton(t('查看发行说明', 'Release Notes'), () => {
+      const notesBtn = createActionButton(t('发行说明', 'Release Notes'), () => {
         openUrlInForeground(relUrl);
       });
       notesBtn.setAttribute('data-agyplus-role', 'update-release-notes-btn');
@@ -3547,7 +3786,7 @@ function renderSoftwareUpdateCardRows(cardEl) {
       applyBtn.type = 'button';
       applyBtn.disabled = isApplying;
       applyBtn.setAttribute('data-agyplus-role', 'update-apply-btn');
-      applyBtn.style.cssText = `height:28px;padding:0 12px;border-radius:8px;border:1px solid rgba(49,134,255,0.62);background:#3186ff;color:#ffffff;font-size:12px;font-weight:600;cursor:${
+      applyBtn.style.cssText = `height:28px;padding:0 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--agyplus-accent) 65%,transparent);background:var(--agyplus-accent);color:#ffffff;font-size:12px;font-weight:600;cursor:${
         isApplying ? 'default' : 'pointer'
       };opacity:${isApplying ? '0.72' : '1'};white-space:nowrap;`;
       applyBtn.textContent = isApplying ? t('正在更新…', 'Updating…') : t('立即更新', 'Update Now');
@@ -3558,7 +3797,7 @@ function renderSoftwareUpdateCardRows(cardEl) {
     }
 
     const relLabel = latestVer
-      ? `${t('可用新版本', 'New Release')} v${latestVer}`
+      ? t(`发现新版本 v${latestVer}`, `New version v${latestVer}`)
       : t('软件更新操作', 'Update Actions');
     const pubTip = updCache.publishedAt
       ? `${t('发布时间', 'Published')}: ${String(updCache.publishedAt).slice(0, 10)}`
@@ -3572,7 +3811,7 @@ function renderSoftwareUpdateCardRows(cardEl) {
     const notesBox = document.createElement('div');
     notesBox.setAttribute('data-agyplus-role', 'update-release-notes-preview');
     notesBox.style.cssText =
-      'padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:rgba(148,163,184,0.06);font-size:11.5px;line-height:1.5;color:var(--muted-foreground);white-space:pre-wrap;word-break:break-word;max-height:108px;overflow-y:auto;';
+      'padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:color-mix(in srgb,var(--secondary) 25%,transparent);font-size:11.5px;line-height:1.5;color:var(--muted-foreground);white-space:pre-wrap;word-break:break-word;max-height:108px;overflow-y:auto;';
     notesBox.textContent = String(updCache.releaseNotes).trim();
     notesRow.appendChild(notesBox);
     cardEl.appendChild(notesRow);
@@ -3602,16 +3841,7 @@ function renderLabsTab(container) {
     })
   );
   actionWrap.appendChild(
-    createActionButton(t('全部开启实验项', 'Enable All Labs'), () => {
-      const allOn = { ...(ctx.state.labs || {}) };
-      for (const item of visibleLabFeatures) allOn[item.id] = true;
-      ctx.persistState({ labs: allOn }, true);
-      ctx.applyLabs(ctx.state.labs);
-      ctx.refreshModalControls();
-    })
-  );
-  actionWrap.appendChild(
-    createActionButton(t('重置实验项', 'Reset Labs'), () => {
+    createActionButton(t('重置', 'Reset'), () => {
       ctx.persistState({ labs: { ...ctx.DEFAULT_LABS } }, true);
       ctx.applyLabs(ctx.state.labs);
       ctx.refreshModalControls();
@@ -3628,8 +3858,7 @@ function renderLabsTab(container) {
         isZh() ? item.zhTitle : item.enTitle,
         createSwitch(
           enabled,
-          (next) => ctx.toggleLabFeature(item.id, next),
-          Boolean(ctx.DEFAULT_LABS[item.id])
+          (next) => ctx.toggleLabFeature(item.id, next)
         ),
         isZh() ? item.zhTip : item.enTip
       )
@@ -3676,9 +3905,9 @@ function syncBackupDiagStatusDom(targetEl) {
   el.title = backupDiagUiState.statusText || '';
   el.style.color =
     backupDiagUiState.statusTone === 'err'
-      ? '#fc413d'
+      ? 'var(--agyplus-danger)'
       : backupDiagUiState.statusTone === 'ok'
-        ? '#34d399'
+        ? 'var(--agyplus-success)'
         : 'var(--muted-foreground)';
 }
 
@@ -3832,11 +4061,11 @@ function buildBackupDiagnosticsSection(isRemoteHost) {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(blobUrl), 3000);
       setBackupDiagStatus(t(`已导出 ${filename}`, `Exported ${filename}`), 'ok');
-      flashActionButtonState(exportBtn, t('已导出 ✓', 'Exported ✓'), exportLabel, false, 1800);
+      flashActionButtonState(exportBtn, t('已导出', 'Exported'), exportLabel, false, 1800);
     } catch (err) {
       const msg = (err && err.message) || String(err);
       setBackupDiagStatus(t(`导出失败: ${msg}`, `Export failed: ${msg}`), 'err');
-      flashActionButtonState(exportBtn, t('导出失败 ✕', 'Failed ✕'), exportLabel, true, 2000);
+      flashActionButtonState(exportBtn, t('导出失败', 'Failed'), exportLabel, true, 2000);
     } finally {
       backupDiagUiState.busy = false;
       if (exportBtn.isConnected) exportBtn.disabled = false;
@@ -3908,7 +4137,7 @@ function buildBackupDiagnosticsSection(isRemoteHost) {
     } catch (err) {
       const msg = (err && err.message) || String(err);
       setBackupDiagStatus(t(`恢复失败: ${msg}`, `Restore failed: ${msg}`), 'err');
-      flashActionButtonState(restoreBtn, t('恢复失败 ✕', 'Failed ✕'), restoreLabel, true, 2200);
+      flashActionButtonState(restoreBtn, t('恢复失败', 'Failed'), restoreLabel, true, 2200);
     } finally {
       backupDiagUiState.busy = false;
       if (restoreBtn.isConnected) restoreBtn.disabled = false;
@@ -3924,9 +4153,9 @@ function buildBackupDiagnosticsSection(isRemoteHost) {
       clearResetConfirmState();
       backupDiagUiState.confirmResetUntil = Date.now() + 4000;
       resetBtn.textContent = confirmResetLabel;
-      resetBtn.style.borderColor = 'rgba(252, 65, 61, 0.55)';
-      resetBtn.style.color = '#fc413d';
-      resetBtn.style.background = 'rgba(252, 65, 61, 0.10)';
+      resetBtn.style.borderColor = 'color-mix(in srgb, var(--agyplus-danger) 55%, transparent)';
+      resetBtn.style.color = 'var(--agyplus-danger)';
+      resetBtn.style.background = 'color-mix(in srgb, var(--agyplus-danger) 10%, transparent)';
       backupDiagUiState.confirmResetTimer = setTimeout(() => {
         clearResetConfirmState();
         if (resetBtn.isConnected) {
@@ -3962,7 +4191,7 @@ function buildBackupDiagnosticsSection(isRemoteHost) {
     } catch (err) {
       const msg = (err && err.message) || String(err);
       setBackupDiagStatus(t(`重置失败: ${msg}`, `Reset failed: ${msg}`), 'err');
-      flashActionButtonState(resetBtn, t('重置失败 ✕', 'Failed ✕'), resetLabel, true, 2200);
+      flashActionButtonState(resetBtn, t('重置失败', 'Failed'), resetLabel, true, 2200);
     } finally {
       backupDiagUiState.busy = false;
       if (resetBtn.isConnected) {
@@ -3975,9 +4204,9 @@ function buildBackupDiagnosticsSection(isRemoteHost) {
   });
   resetBtn.setAttribute('data-agyplus-role', 'config-reset-btn');
   if (isConfirming) {
-    resetBtn.style.borderColor = 'rgba(252, 65, 61, 0.55)';
-    resetBtn.style.color = '#fc413d';
-    resetBtn.style.background = 'rgba(252, 65, 61, 0.10)';
+    resetBtn.style.borderColor = 'color-mix(in srgb, var(--agyplus-danger) 55%, transparent)';
+    resetBtn.style.color = 'var(--agyplus-danger)';
+    resetBtn.style.background = 'color-mix(in srgb, var(--agyplus-danger) 10%, transparent)';
   }
 
   cfgRight.appendChild(exportBtn);
@@ -4009,11 +4238,11 @@ function buildBackupDiagnosticsSection(isRemoteHost) {
       const copied = await copyTextWithFallback(md);
       if (!copied) throw new Error(t('剪贴板写入被拒绝', 'Clipboard write denied'));
       setBackupDiagStatus(t('已复制脱敏诊断报告', 'Copied redacted diagnostics'), 'ok');
-      flashActionButtonState(diagBtn, t('已复制 ✓', 'Copied ✓'), diagLabel, false, 1800);
+      flashActionButtonState(diagBtn, t('已复制', 'Copied'), diagLabel, false, 1800);
     } catch (err) {
       const msg = (err && err.message) || String(err);
       setBackupDiagStatus(t(`诊断失败: ${msg}`, `Diagnostics failed: ${msg}`), 'err');
-      flashActionButtonState(diagBtn, t('复制失败 ✕', 'Failed ✕'), diagLabel, true, 2000);
+      flashActionButtonState(diagBtn, t('复制失败', 'Failed'), diagLabel, true, 2000);
     } finally {
       backupDiagUiState.busy = false;
       if (diagBtn.isConnected) diagBtn.disabled = false;
@@ -4038,78 +4267,7 @@ function renderSystemTab(container) {
   );
   const nativeHk = isMac ? '⌥N' : 'Alt+N';
 
-  const { outer, sections } = createPageShell(t('系统与更新', 'System & Updates'));
-
-  const sysSec = createSection(t('通用与启动', 'General & Startup'));
-  sysSec.card.appendChild(
-    createRow(
-      t('界面语言', 'Display Language'),
-      createToggleGroup(
-        [
-          { value: 'zh-CN', label: '简体中文' },
-          { value: 'en-US', label: 'English' }
-        ],
-        ctx.state.language,
-        (next) => ctx.setLanguage(next, true)
-      )
-    )
-  );
-  if (ctx.hostMode === 'web' || Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__)) {
-    sysSec.card.appendChild(
-      createRow(
-        t('开机静默自启伴随服务', 'Launch Companion at Login'),
-        createHostControlledBadge(),
-        t(
-          '登录系统后后台静默驻留，打开客户端自动注入',
-          'Start daemon silently at login for auto-injection'
-        )
-      )
-    );
-  } else {
-    const autoStartEnabled = Boolean(
-      window.__AGYPLUS_AUTOSTART_STATUS__ && window.__AGYPLUS_AUTOSTART_STATUS__.enabled
-    );
-    sysSec.card.appendChild(
-      createRow(
-        t('开机静默自启伴随服务', 'Launch Companion at Login'),
-        createSwitch(
-          autoStartEnabled,
-          async (next) => {
-            window.__AGYPLUS_AUTOSTART_STATUS__ = {
-              ...(window.__AGYPLUS_AUTOSTART_STATUS__ || {}),
-              enabled: next
-            };
-            const res = await callAutoStartToggle(next);
-            if (res && res.autoStart) {
-              window.__AGYPLUS_AUTOSTART_STATUS__ = res.autoStart;
-              ctx.refreshModalControls();
-            }
-          },
-          false
-        ),
-        t(
-          '登录系统后后台静默驻留，打开客户端自动注入',
-          'Start daemon silently at login for auto-injection'
-        )
-      )
-    );
-    if (!window.__AGYPLUS_AUTOSTART_CHECKED__) {
-      window.__AGYPLUS_AUTOSTART_CHECKED__ = true;
-      refreshBridgeRuntimeStatus();
-    }
-  }
-  sysSec.card.appendChild(
-    createRow(
-      t('原生界面对比模式', 'Native UI Comparison'),
-      createActionButton(t(`切换至原生界面 (${nativeHk})`, `Switch to Native UI (${nativeHk})`), () => {
-        ctx.setNativePreviewMode(true);
-      }),
-      t(
-        '暂挂所有增强功能对比原版，可按快捷键随时恢复',
-        'Pause AGY+ to compare native UI; restore anytime'
-      )
-    )
-  );
+  const { outer, sections } = createPageShell(t('系统与维护', 'System & Maintenance'));
 
   const cacheSec = createSection(t('本地缓存与存储空间', 'Local Cache & Storage'));
   const isWebOrGw = ctx.hostMode === 'web' || Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__);
@@ -4134,10 +4292,28 @@ function renderSystemTab(container) {
 
   const backupSecEl = buildBackupDiagnosticsSection(isWebOrGw);
 
-  sections.appendChild(sysSec.sec);
+  const compareSec = createSection(t('原生界面对比', 'Native UI Comparison'));
+  compareSec.card.appendChild(
+    createRow(
+      t('原生界面对比模式', 'Native UI Comparison'),
+      createActionButton(
+        t(`切换至原生界面 (${nativeHk})`, `Switch to Native UI (${nativeHk})`),
+        () => {
+          ctx.setNativePreviewMode(true);
+        },
+        NATIVE_COMPARE_ICON_SVG
+      ),
+      t(
+        '暂挂所有增强功能对比原版，可按快捷键随时恢复',
+        'Pause AGY+ to compare native UI; restore anytime'
+      )
+    )
+  );
+
   sections.appendChild(cacheSec.sec);
   sections.appendChild(updSec.sec);
   sections.appendChild(backupSecEl);
+  sections.appendChild(compareSec.sec);
 
   const disclaimerEl = document.createElement('div');
   disclaimerEl.setAttribute('data-agyplus-role', 'unofficial-disclaimer');
@@ -4153,11 +4329,9 @@ function renderSystemTab(container) {
 }
 
 const NAV_TAB_ICONS = {
-  appearance: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-5-4.5-9.6-10-9.6z"/></svg>`,
+  general: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-5-4.5-9.6-10-9.6z"/></svg>`,
   accounts: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
-  composer: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>`,
-  conversations: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
-  monitor: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
+  workspace: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
   agent: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
   web: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>`,
   labs: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v7.31"/><path d="M14 9.3V1.99"/><path d="M8.5 2h7"/><path d="M14 9.3a6.5 6.5 0 1 1-4 0"/><path d="M5.52 16h12.96"/></svg>`,
@@ -4165,10 +4339,14 @@ const NAV_TAB_ICONS = {
 };
 
 ctx.refreshModalControls = function refreshModalControls() {
-  if (window.__AGYPLUS_ACTIVE_TAB__ && VALID_TABS.includes(window.__AGYPLUS_ACTIVE_TAB__)) {
-    activeTab = window.__AGYPLUS_ACTIVE_TAB__;
+  if (window.__AGYPLUS_ACTIVE_TAB__) {
+    activeTab = normalizeTabId(window.__AGYPLUS_ACTIVE_TAB__);
+    window.__AGYPLUS_ACTIVE_TAB__ = activeTab;
+  } else {
+    activeTab = normalizeTabId(activeTab);
   }
   ctx.refreshEntryButton();
+  hideFloatingTooltip();
   const modal = document.querySelector(`[data-agyplus-ext="${MODAL_ATTR}"]`);
   if (!modal) return;
 
@@ -4176,27 +4354,28 @@ ctx.refreshModalControls = function refreshModalControls() {
   const bodyCol = modal.querySelector('[data-agyplus-role="body"]');
   if (!navCol || !bodyCol) return;
 
-  const footerBtnLabel = modal.querySelector(
-    '[data-agyplus-role="native-preview-btn"] span.truncate > span:last-child'
-  );
-  if (footerBtnLabel) {
-    footerBtnLabel.textContent = t('原生界面对比', 'Native UI');
+  const colorful = isAccentColorActive();
+  const brandLogo = modal.querySelector('[data-agyplus-role="modal-brand-logo"]');
+  if (brandLogo) {
+    brandLogo.innerHTML = getAgyPlusLogoSvg(18, !colorful);
+  }
+  const brandTitle = modal.querySelector('[data-agyplus-role="modal-brand-title"]');
+  if (brandTitle) {
+    applyBrandTitleStyle(brandTitle, colorful);
   }
 
   const tabs = [
-    { id: 'appearance', label: t('外观显示', 'Appearance') },
-    { id: 'accounts', label: t('账号管理', 'Accounts') },
-    { id: 'composer', label: t('输入增强', 'Composer') },
-    { id: 'conversations', label: t('会话管理', 'Conversations') },
-    { id: 'monitor', label: t('状态监测', 'Status Monitor') },
+    { id: 'general', label: t('通用与外观', 'General & Appearance') },
+    { id: 'accounts', label: t('账号与配额', 'Accounts & Quota') },
+    { id: 'workspace', label: t('对话与效率', 'Chat & Efficiency') },
     { id: 'agent', label: t('智能值守', 'Autopilot') },
     { id: 'web', label: t('跨端连接', 'Web & Mobile') },
     { id: 'labs', label: t('实验特性', 'Labs') },
-    { id: 'system', label: t('系统与更新', 'System & Updates') }
+    { id: 'system', label: t('系统与维护', 'System & Maintenance') }
   ];
   if (!tabs.some((it) => it.id === activeTab)) {
-    activeTab = 'appearance';
-    window.__AGYPLUS_ACTIVE_TAB__ = 'appearance';
+    activeTab = 'general';
+    window.__AGYPLUS_ACTIVE_TAB__ = 'general';
   }
 
   navCol.innerHTML = '';
@@ -4231,7 +4410,7 @@ ctx.refreshModalControls = function refreshModalControls() {
       const hasUpd = Boolean(updCache && updCache.hasUpdate);
       const navDot = document.createElement('span');
       navDot.setAttribute('data-agyplus-role', 'nav-update-dot');
-      navDot.style.cssText = `width:6px;height:6px;border-radius:9999px;background:#38bdf8;box-shadow:0 0 6px rgba(56,189,248,0.85);flex-shrink:0;display:${
+      navDot.style.cssText = `width:6px;height:6px;border-radius:9999px;background:var(--agyplus-accent);box-shadow:0 0 6px color-mix(in srgb,var(--agyplus-accent) 75%,transparent);flex-shrink:0;display:${
         hasUpd ? 'inline-block' : 'none'
       };`;
       btn.appendChild(navDot);
@@ -4246,19 +4425,19 @@ ctx.refreshModalControls = function refreshModalControls() {
     navCol.appendChild(itemWrap);
   }
 
+  const prevTab = bodyCol.getAttribute('data-agyplus-rendered-tab') || '';
+  const prevScrollTop = prevTab === activeTab ? bodyCol.scrollTop : 0;
+  bodyCol.setAttribute('data-agyplus-rendered-tab', activeTab);
+
   bodyCol.innerHTML = '';
-  if (activeTab === 'appearance') {
-    renderAppearanceTab(bodyCol);
+  if (activeTab === 'general') {
+    renderGeneralTab(bodyCol);
   } else if (activeTab === 'accounts') {
     if (typeof ctx.renderAccountsTab === 'function') {
       ctx.renderAccountsTab(bodyCol);
     }
-  } else if (activeTab === 'composer') {
-    renderComposerTab(bodyCol);
-  } else if (activeTab === 'conversations') {
-    renderConversationsTab(bodyCol);
-  } else if (activeTab === 'monitor') {
-    renderMonitorTab(bodyCol);
+  } else if (activeTab === 'workspace') {
+    renderWorkspaceTab(bodyCol);
   } else if (activeTab === 'agent') {
     renderAgentTab(bodyCol);
   } else if (activeTab === 'web') {
@@ -4268,9 +4447,10 @@ ctx.refreshModalControls = function refreshModalControls() {
   } else {
     renderSystemTab(bodyCol);
   }
+  bodyCol.scrollTop = prevScrollTop;
 };
 
-const COMPACT_MODAL_W = 712;
+const COMPACT_MODAL_W = 768;
 const COMPACT_MODAL_H = 702;
 const COMPACT_SIDEBAR_W = 200;
 
@@ -4339,10 +4519,7 @@ ctx.openModal = function openModal() {
   splitWrap.className = 'flex-1 overflow-hidden min-h-0 flex w-full h-full relative';
 
   // Fixed-width navigation sidebar (never shifts with label length)
-  const isMac = /mac|iphone|ipad|ipod/i.test(
-    (typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || ''
-  );
-  const nativeHk = isMac ? '⌥N' : 'Alt+N';
+  const colorful = isAccentColorActive();
   const sidebar = document.createElement('div');
   sidebar.setAttribute('data-agyplus-role', 'modal-sidebar');
   sidebar.className = 'h-full shrink-0 flex flex-col bg-sidebar select-none overflow-hidden';
@@ -4350,15 +4527,12 @@ ctx.openModal = function openModal() {
   sidebar.style.minWidth = `${COMPACT_SIDEBAR_W}px`;
   sidebar.style.maxWidth = `${COMPACT_SIDEBAR_W}px`;
   sidebar.style.flex = `0 0 ${COMPACT_SIDEBAR_W}px`;
-  sidebar.innerHTML = `<div class="flex-1 flex flex-col gap-1.5 py-3 overflow-y-auto"><div class="px-4 py-1 flex items-center gap-2">${getAgyPlusLogoSvg(18)}<h1 class="m-0 text-sm font-semibold select-none" style="background:linear-gradient(90deg,#3186ff 0%,#00b95c 38%,#f59e0b 72%,#fc413d 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">AGY+</h1></div><div data-agyplus-role="nav-items" class="flex flex-col gap-0.5"></div><div class="mt-auto px-2 pt-2 border-t border-border"><button type="button" data-agyplus-role="native-preview-btn" class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-secondary-foreground hover:text-foreground hover:bg-sidebar-muted transition-colors cursor-pointer border-none bg-transparent outline-none" title="${t(`暂挂 AGY+ 对比原生界面 (${nativeHk})`, `Compare with native UI (${nativeHk})`)}"><span class="inline-flex items-center gap-2 min-w-0 truncate"><span class="shrink-0 flex items-center text-muted-foreground">${NATIVE_COMPARE_ICON_SVG}</span><span class="truncate">${t('原生界面对比', 'Native UI')}</span></span><span class="px-1.5 py-0.5 rounded bg-secondary/50 text-muted-foreground font-mono text-[10px] shrink-0">${nativeHk}</span></button></div></div>`;
-  const nativePreviewBtn = sidebar.querySelector('[data-agyplus-role="native-preview-btn"]');
-  if (nativePreviewBtn) {
-    nativePreviewBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      ctx.setNativePreviewMode(true);
-    });
-  }
+  sidebar.innerHTML = `<div class="flex-1 flex flex-col gap-1.5 py-3 overflow-y-auto"><div class="px-4 py-1 flex items-center gap-2"><span data-agyplus-role="modal-brand-logo" class="shrink-0 inline-flex items-center">${getAgyPlusLogoSvg(
+    18,
+    !colorful
+  )}</span><h1 data-agyplus-role="modal-brand-title" class="m-0 text-sm font-semibold select-none">AGY+</h1></div><div data-agyplus-role="nav-items" class="flex flex-col gap-0.5"></div></div>`;
+  const modalBrandTitle = sidebar.querySelector('[data-agyplus-role="modal-brand-title"]');
+  applyBrandTitleStyle(modalBrandTitle, colorful);
 
   const sash = document.createElement('div');
   sash.className = 'bg-border flex-shrink-0 relative z-30 h-full';
@@ -4374,6 +4548,7 @@ ctx.openModal = function openModal() {
   const scrollWrap = document.createElement('div');
   scrollWrap.setAttribute('data-agyplus-role', 'body');
   scrollWrap.className = 'w-full bg-transparent h-full overflow-y-auto';
+  scrollWrap.addEventListener('scroll', hideFloatingTooltip, { passive: true });
 
   rightPane.appendChild(scrollWrap);
   splitWrap.appendChild(sidebar);
@@ -4457,7 +4632,13 @@ ctx.openModal = function openModal() {
       to { opacity: 1; transform: scale(1); }
     }
     .agyplus-animate-modal-scale-in { animation: agyplus-modal-scale-in 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-    [data-agyplus-ext="settings-modal"] { font-size: 14px !important; }
+    [data-agyplus-ext="settings-modal"] {
+      font-size: 14px !important;
+      --agyplus-accent: var(--primary, #3186ff);
+      --agyplus-success: color-mix(in srgb, #10b981 84%, var(--foreground));
+      --agyplus-warning: color-mix(in srgb, #f59e0b 84%, var(--foreground));
+      --agyplus-danger: color-mix(in srgb, #ef4444 88%, var(--foreground));
+    }
     [data-agyplus-ext="settings-modal"] [role="dialog"][data-agyplus-dragging="true"],
     [data-agyplus-ext="settings-modal"] [role="dialog"][data-agyplus-dragging="true"] * {
       cursor: default !important;
@@ -4543,19 +4724,40 @@ ctx.openModal = function openModal() {
   if (window.__AGYPLUS_MODAL_RESIZE__) {
     window.removeEventListener('resize', window.__AGYPLUS_MODAL_RESIZE__);
   }
-  window.__AGYPLUS_MODAL_RESIZE__ = () => syncFloatingDialogPosition(dialog);
+  window.__AGYPLUS_MODAL_RESIZE__ = () => {
+    hideFloatingTooltip();
+    syncFloatingDialogPosition(dialog);
+  };
   window.addEventListener('resize', window.__AGYPLUS_MODAL_RESIZE__);
+
+  if (window.__AGYPLUS_MODAL_KEYDOWN__) {
+    window.removeEventListener('keydown', window.__AGYPLUS_MODAL_KEYDOWN__, true);
+  }
+  window.__AGYPLUS_MODAL_KEYDOWN__ = (e) => {
+    if (e.key !== 'Escape') return;
+    const openModalEl = document.querySelector(`[data-agyplus-ext="${MODAL_ATTR}"]`);
+    if (!openModalEl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    ctx.closeModal();
+  };
+  window.addEventListener('keydown', window.__AGYPLUS_MODAL_KEYDOWN__, true);
 
   ctx.refreshModalControls();
 };
 
 ctx.closeModal = function closeModal() {
+  hideFloatingTooltip();
   if (typeof ctx.closeAccountPopover === 'function') {
     ctx.closeAccountPopover();
   }
   if (window.__AGYPLUS_MODAL_RESIZE__) {
     window.removeEventListener('resize', window.__AGYPLUS_MODAL_RESIZE__);
     delete window.__AGYPLUS_MODAL_RESIZE__;
+  }
+  if (window.__AGYPLUS_MODAL_KEYDOWN__) {
+    window.removeEventListener('keydown', window.__AGYPLUS_MODAL_KEYDOWN__, true);
+    delete window.__AGYPLUS_MODAL_KEYDOWN__;
   }
   const modal = document.querySelector(`[data-agyplus-ext="${MODAL_ATTR}"]`);
   if (modal) modal.remove();
@@ -4568,6 +4770,16 @@ ctx.toggleModal = function toggleModal() {
   } else {
     ctx.openModal();
   }
+};
+
+ctx.openSettingsTab = function openSettingsTab(tabId) {
+  const nextTab = normalizeTabId(tabId);
+  if (typeof ctx.closeAccountPopover === 'function') {
+    ctx.closeAccountPopover();
+  }
+  activeTab = nextTab;
+  window.__AGYPLUS_ACTIVE_TAB__ = nextTab;
+  ctx.openModal();
 };
 
 ctx.openAccountsCenter = function openAccountsCenter(opts = {}) {

@@ -77,8 +77,8 @@ ctx.boot = function boot() {
     }
 
     if (ctx.state.nativePreviewMode) {
-      if (typeof ctx.ensureNativeRestorePill === 'function') {
-        safeCall('ensureNativeRestorePill', () => ctx.ensureNativeRestorePill());
+      if (typeof ctx.ensureEntryButton === 'function') {
+        safeCall('ensureEntryButton', () => ctx.ensureEntryButton());
       }
       return;
     }
@@ -265,13 +265,53 @@ ctx.boot = function boot() {
       }
     }
     if (e.key === 'Escape') {
-      if (typeof ctx.closeQuotaPopover === 'function') ctx.closeQuotaPopover();
-      if (typeof ctx.closeConvoOutlinePopover === 'function') ctx.closeConvoOutlinePopover();
-      if (typeof ctx.closeTelemetryPopover === 'function') ctx.closeTelemetryPopover();
-      if (typeof ctx.closeSnippetsPopover === 'function') ctx.closeSnippetsPopover();
-      const monPop = document.querySelector('[data-agyplus-ext="sidebar-convo-monitor-popover"]');
-      if (monPop) monPop.remove();
-      if (typeof ctx.closeModal === 'function') ctx.closeModal();
+      // Layer 1: Topmost confirmation/guard modal
+      if (document.querySelector('[data-agyplus-ext="switch-guard-modal"]')) {
+        if (typeof ctx.closeSwitchGuardModal === 'function') {
+          safeCall('closeSwitchGuardModal', () => ctx.closeSwitchGuardModal());
+        } else {
+          document.querySelectorAll('[data-agyplus-ext="switch-guard-modal"]').forEach((el) => el.remove());
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+
+      // Layer 2: Floating popovers (prefer dedicated close* functions to clean up listeners)
+      const popoverClosers = [
+        ['[data-agyplus-ext="account-popover"]', 'closeAccountPopover'],
+        ['[data-agyplus-ext="quota-popover"]', 'closeQuotaPopover'],
+        ['[data-agyplus-ext="telemetry-popover"]', 'closeTelemetryPopover'],
+        ['[data-agyplus-ext="snippets-popover"]', 'closeSnippetsPopover'],
+        ['[data-agyplus-ext="convo-outline-popover"]', 'closeConvoOutlinePopover'],
+        ['[data-agyplus-ext="sidebar-convo-monitor-popover"]', 'closeSidebarMonitorPopover']
+      ];
+      let closedAnyPopover = false;
+      for (const [sel, fnName] of popoverClosers) {
+        if (document.querySelector(sel)) {
+          closedAnyPopover = true;
+          if (typeof ctx[fnName] === 'function') {
+            safeCall(fnName, () => ctx[fnName]());
+          } else {
+            document.querySelectorAll(sel).forEach((el) => el.remove());
+          }
+        }
+      }
+      if (closedAnyPopover) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+
+      // Layer 3: Main AGY+ settings modal
+      if (
+        document.querySelector('[data-agyplus-ext="settings-modal"]') &&
+        typeof ctx.closeModal === 'function'
+      ) {
+        safeCall('closeModal', () => ctx.closeModal());
+        e.preventDefault();
+        e.stopPropagation();
+      }
     }
   };
 

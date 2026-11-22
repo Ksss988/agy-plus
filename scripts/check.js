@@ -550,20 +550,49 @@ async function checkAccountVaultPrimitives() {
     'Low-quota smart account switch banner and code block actions must be wired'
   );
   assert.ok(
-    panelSrc.includes('function renderLabsTab(') &&
+    panelSrc.includes('function renderGeneralTab(') &&
+      panelSrc.includes('function renderWorkspaceTab(') &&
+      panelSrc.includes('function renderAgentTab(') &&
+      panelSrc.includes('function renderWebMobileTab(') &&
+      panelSrc.includes('function renderLabsTab(') &&
       panelSrc.includes('function renderSystemTab(') &&
+      panelSrc.includes('function normalizeTabId(') &&
+      panelSrc.includes("label: t('通用与外观', 'General & Appearance')") &&
+      panelSrc.includes("label: t('对话与效率', 'Chat & Efficiency')") &&
       panelSrc.includes("label: t('实验特性', 'Labs')") &&
-      panelSrc.includes("label: t('系统与更新', 'System & Updates')") &&
+      panelSrc.includes("label: t('系统与维护', 'System & Maintenance')") &&
       !panelSrc.includes("if (activeTab === 'labs') activeTab = 'system'") &&
       panelSrc.includes('streamerPrivacyMode: false') &&
       accUiSrc.includes('quotaSwitchBannerEnabled') &&
       accUiSrc.includes('配额不足时推荐切换最佳账号'),
-    '05-panel.js and 10-account-manager.js must implement 9-tab Labs/System split and feature relocations'
+    '05-panel.js and 10-account-manager.js must implement 7-tab architecture, legacy tab aliases, and feature relocations'
   );
   assert.strictEqual(
     (panelSrc.match(/打开实时监测面板/g) || []).length,
-    1,
-    '05-panel.js renderMonitorTab must render only one Open Live Monitor button without redundant header duplicate'
+    0,
+    '05-panel.js must remove the redundant Open Live Monitor jump button from settings'
+  );
+  assert.ok(
+    !panelSrc.includes('github-repo-input') &&
+      !panelSrc.includes('github-repo-badge') &&
+      !panelSrc.includes('Sync Files') &&
+      !panelSrc.includes('全部开启实验项') &&
+      !panelSrc.includes('[portable]') &&
+      !panelSrc.includes('[npm-global]') &&
+      panelSrc.includes('const COMPACT_MODAL_W = 768') &&
+      panelSrc.includes('function createInfoIcon(') &&
+      panelSrc.includes('applyBrandTitleStyle') &&
+      panelSrc.includes('bodyCol.scrollTop = prevScrollTop') &&
+      panelSrc.includes("e.key !== 'Escape'") &&
+      panelSrc.includes('gateway-rotate-key-btn'),
+    '05-panel.js must enforce professionalized UI invariants (no GitHub repo/Sync Files/Enable-All-Labs/[portable], 768px width, custom tooltip, brand colorMode sync, scrollTop preservation, Esc close, 2-step rotate key)'
+  );
+  assert.ok(
+    accUiSrc.includes('createPageShell') &&
+      accUiSrc.includes('createInfoIcon') &&
+      accUiSrc.includes('粘贴回调链接、令牌或 JSON 备份') &&
+      !accUiSrc.includes('回调 URL / 4/... / 1//... / JSON'),
+    '10-account-manager.js must reuse panelUi pageShell/infoIcon and remove developer jargon from placeholders'
   );
   assert.ok(
     !panelSrc.includes('drag-pill') &&
@@ -942,8 +971,11 @@ function checkUpdaterAndVaultEnhancements() {
   const {
     resolveOAuthClient,
     sanitizeHttpsAppealUrl,
+    isLikelyAppealOrValidationUrl,
     classifyUpstreamForbiddenError,
+    isLegacyMisclassifiedTosRecord,
     isAccountTosDisabled,
+    toPublicAccountView,
     computeSmartRecommendation,
     encryptTokenBundle
   } = require('../src/core/account-vault');
@@ -980,6 +1012,100 @@ function checkUpdaterAndVaultEnhancements() {
   assert.strictEqual(classified.reason, 'TOS_VIOLATION');
   assert.strictEqual(classified.appealUrl, 'https://support.google.com/legal/troubleshooter/1114905');
   assert.strictEqual(isAccountTosDisabled({ healthStatus: 'tos_disabled' }), true);
+  assert.strictEqual(
+    isLikelyAppealOrValidationUrl('https://cloud.google.com/gemini/docs/codeassist/request-license'),
+    false,
+    'Generic Cloud Docs request-license link must not be treated as an appeal URL'
+  );
+  assert.strictEqual(
+    isLikelyAppealOrValidationUrl('https://support.google.com/legal/troubleshooter/1114905'),
+    true
+  );
+
+  const license3501 = classifyUpstreamForbiddenError(
+    {
+      error: {
+        code: 403,
+        status: 'PERMISSION_DENIED',
+        message:
+          'You do not have a valid license of this product. Please contact your administrator to request a license. (#3501)',
+        details: [
+          {
+            '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+            reason: 'SUBSCRIPTION_REQUIRED',
+            domain: 'cloudaicompanion.googleapis.com'
+          },
+          {
+            '@type': 'type.googleapis.com/google.rpc.Help',
+            links: [
+              {
+                description: 'Learn more',
+                url: 'https://cloud.google.com/gemini/docs/codeassist/request-license'
+              }
+            ]
+          }
+        ]
+      }
+    },
+    403
+  );
+  assert.strictEqual(license3501.isTosDisabled, false, '#3501 SUBSCRIPTION_REQUIRED must not be misclassified as tos_disabled');
+  assert.strictEqual(license3501.healthStatus, 'forbidden');
+  assert.strictEqual(license3501.reason, 'SUBSCRIPTION_REQUIRED');
+  assert.strictEqual(license3501.appealUrl, '');
+
+  const validation403 = classifyUpstreamForbiddenError(
+    {
+      error: {
+        code: 403,
+        status: 'PERMISSION_DENIED',
+        message: 'Account validation required',
+        details: [
+          {
+            reason: 'VALIDATION_REQUIRED',
+            metadata: { validation_url: 'https://accounts.google.com/v3/signin/challenge' }
+          }
+        ]
+      }
+    },
+    403
+  );
+  assert.strictEqual(validation403.isTosDisabled, false);
+  assert.strictEqual(validation403.healthStatus, 'validation_blocked');
+  assert.strictEqual(validation403.reason, 'VALIDATION_REQUIRED');
+  assert.strictEqual(validation403.appealUrl, 'https://accounts.google.com/v3/signin/challenge');
+
+  const legacyFalseTos = {
+    id: 'legacy-3501',
+    email: 'free@example.com',
+    tier: 'FREE',
+    healthStatus: 'tos_disabled',
+    appealUrl: 'https://cloud.google.com/gemini/docs/codeassist/request-license',
+    statusMessage: 'You do not have a valid license of this product. (#3501)',
+    quota: {
+      status: 'tos_disabled',
+      healthStatus: 'tos_disabled',
+      reason: 'APPEAL_REQUIRED',
+      appealUrl: 'https://cloud.google.com/gemini/docs/codeassist/request-license',
+      statusMessage: 'You do not have a valid license of this product. (#3501)'
+    }
+  };
+  assert.strictEqual(isLegacyMisclassifiedTosRecord(legacyFalseTos), true);
+  assert.strictEqual(isAccountTosDisabled(legacyFalseTos), false);
+  const publicLegacy = toPublicAccountView(legacyFalseTos, {});
+  assert.strictEqual(publicLegacy.healthStatus, 'forbidden');
+  assert.strictEqual(publicLegacy.appealUrl, '');
+  assert.strictEqual(publicLegacy.quota.status, 'forbidden');
+  assert.strictEqual(publicLegacy.quota.reason, 'SUBSCRIPTION_REQUIRED');
+
+  assert.strictEqual(
+    isLegacyMisclassifiedTosRecord({
+      healthStatus: 'tos_disabled',
+      appealUrl: 'https://support.google.com/legal/troubleshooter/1114905',
+      quota: { status: 'tos_disabled', reason: 'TOS_VIOLATION' }
+    }),
+    false
+  );
 
   const encSample = encryptTokenBundle({ accessToken: 'ya29.x', refreshToken: '1//y', expiryMs: Date.now() + 60000 });
   const tosPool = [
@@ -1393,38 +1519,46 @@ function checkI18nAndCompoundGuardrailPrimitives() {
   const monoNormalUnreadDot = effCtx.createNativeStatusIcon('unread', true, 13, false);
   assert.ok(
     !monoNormalUnreadDot.children[1].style.cssText.includes('#fbbc04') &&
+      !monoNormalUnreadDot.children[1].style.cssText.includes('--agyplus-warning') &&
       monoNormalUnreadDot.children[1].className.includes('bg-primary'),
-    'Normal unread dot in colorMode="off" must stay blue/primary when no action-required session exists'
+    'Normal unread dot in colorMode="off" must stay primary when no action-required session exists'
   );
   const monoPendingUnreadDot = effCtx.createNativeStatusIcon('unread', true, 13, true);
   assert.ok(
     monoPendingUnreadDot.getAttribute('data-agyplus-unread-dot-state') === 'pending' &&
-      monoPendingUnreadDot.children[1].style.cssText.includes('#fbbc04'),
-    'Unread button dot must switch to golden-yellow (#fbbc04) when action-required session exists (colorMode="off")'
+      !monoPendingUnreadDot.children[1].style.cssText.includes('#fbbc04') &&
+      monoPendingUnreadDot.children[1].style.cssText.includes('var(--foreground'),
+    'Pending unread dot in colorMode="off" must stay monochrome foreground without neon #fbbc04 leak'
   );
 
   const monoPendingIcon = effCtx.createPendingActionIcon('terminal', 14);
   assert.ok(
     !monoPendingIcon.children[0].style.cssText.includes('#fbbc04') &&
-      monoPendingIcon.children[1].style.cssText.includes('#fbbc04'),
-    'Pending action icon must use monochrome foreground SVG + golden-yellow attention dot when colorMode === "off"'
+      !monoPendingIcon.children[1].style.cssText.includes('#fbbc04') &&
+      monoPendingIcon.children[0].style.cssText.includes('var(--foreground') &&
+      monoPendingIcon.children[1].style.cssText.includes('var(--foreground'),
+    'Pending action icon in colorMode="off" must use monochrome foreground SVG and attention dot'
   );
   effCtx.state.colorMode = 'vibrant';
   const colorNormalUnreadDot = effCtx.createNativeStatusIcon('unread', true, 13, false);
   assert.ok(
-    colorNormalUnreadDot.children[1].style.cssText.includes('#38bdf8'),
-    'Normal unread dot in colorful mode must stay blue (#38bdf8) when no action-required session exists'
+    colorNormalUnreadDot.children[1].style.cssText.includes('--agyplus-accent') &&
+      !colorNormalUnreadDot.children[1].style.cssText.includes('#38bdf8'),
+    'Normal unread dot in colorful mode must use theme-adaptive --agyplus-accent'
   );
   const colorPendingUnreadDot = effCtx.createNativeStatusIcon('unread', true, 13, true);
   assert.ok(
-    colorPendingUnreadDot.children[1].style.cssText.includes('#fbbc04'),
-    'Unread button dot in colorful mode must switch from blue (#38bdf8) to golden-yellow (#fbbc04) when action-required session exists'
+    colorPendingUnreadDot.getAttribute('data-agyplus-unread-dot-state') === 'pending' &&
+      colorPendingUnreadDot.children[1].style.cssText.includes('--agyplus-warning') &&
+      !colorPendingUnreadDot.children[1].style.cssText.includes('#fbbc04'),
+    'Pending unread dot in colorful mode must switch to theme-adaptive --agyplus-warning'
   );
   const colorPendingIcon = effCtx.createPendingActionIcon('terminal', 14);
   assert.ok(
-    colorPendingIcon.children[0].style.cssText.includes('#fbbc04') &&
-      colorPendingIcon.children[1].style.cssText.includes('#fbbc04'),
-    'Pending action icon must use #fbbc04 amber accent when colorMode !== "off"'
+    colorPendingIcon.children[0].style.cssText.includes('--agyplus-warning') &&
+      colorPendingIcon.children[1].style.cssText.includes('--agyplus-warning') &&
+      !colorPendingIcon.children[0].style.cssText.includes('#fbbc04'),
+    'Pending action icon in colorful mode must use theme-adaptive --agyplus-warning'
   );
 }
 
@@ -1693,24 +1827,45 @@ async function checkHotSwitchAndProxyResilience() {
   const offBg = effCtx.createNativeStatusIcon('bgtask', true, 13).dump();
   const offUnread = effCtx.createNativeStatusIcon('unread', true, 13).dump();
   assert.ok(
-    !offRunning.includes('#3186ff') && !offRunning.includes('#fc413d') && offRunning.includes('background:currentColor'),
-    'Running monitor icon must use native currentColor without rainbow colors when colorMode is off'
+    !offRunning.includes('--agyplus-accent') &&
+      !offRunning.includes('#3186ff') &&
+      !offRunning.includes('#fc413d') &&
+      offRunning.includes('background:currentColor'),
+    'Running monitor icon must use native currentColor without colorful palette when colorMode is off'
   );
   assert.ok(
-    !offBg.includes('#38bdf8') && !offBg.includes('#34d399') && !offBg.includes('drop-shadow'),
+    !offBg.includes('--agyplus-accent') &&
+      !offBg.includes('#38bdf8') &&
+      !offBg.includes('#34d399') &&
+      !offBg.includes('drop-shadow'),
     'Background task monitor icon must use native stroke=currentColor without glow when colorMode is off'
   );
   assert.ok(
-    !offUnread.includes('#38bdf8') && !offUnread.includes('box-shadow') && offUnread.includes('bg-primary'),
+    !offUnread.includes('--agyplus-accent') &&
+      !offUnread.includes('#38bdf8') &&
+      !offUnread.includes('box-shadow') &&
+      offUnread.includes('bg-primary'),
     'Unread monitor icon must use native bg-primary without neon glow when colorMode is off'
   );
   effCtx.state.colorMode = 'subtle';
   const colorRunning = effCtx.createNativeStatusIcon('running', true, 13).dump();
   const colorBg = effCtx.createNativeStatusIcon('bgtask', true, 13).dump();
   const colorUnread = effCtx.createNativeStatusIcon('unread', true, 13).dump();
-  assert.ok(colorRunning.includes('#3186ff') && colorRunning.includes('#fc413d'), 'Running monitor icon must render rainbow palette when colorMode is subtle/vibrant');
-  assert.ok(colorBg.includes('#38bdf8') && colorBg.includes('#34d399'), 'Background task monitor icon must render cyan/emerald strokes when colorMode is subtle/vibrant');
-  assert.ok(colorUnread.includes('#38bdf8') && colorUnread.includes('box-shadow'), 'Unread monitor icon must render sky-blue glow when colorMode is subtle/vibrant');
+  assert.ok(
+    colorRunning.includes('--agyplus-accent') &&
+      colorRunning.includes('--agyplus-danger') &&
+      colorRunning.includes('--agyplus-success') &&
+      colorRunning.includes('--agyplus-warning'),
+    'Running monitor icon must render theme-adaptive semantic 4-dot palette when colorMode is subtle/vibrant'
+  );
+  assert.ok(
+    colorBg.includes('--agyplus-accent') && colorBg.includes('--agyplus-success'),
+    'Background task monitor icon must render theme-adaptive semantic strokes when colorMode is subtle/vibrant'
+  );
+  assert.ok(
+    colorUnread.includes('--agyplus-accent') && !colorUnread.includes('box-shadow'),
+    'Unread monitor icon must render theme-adaptive --agyplus-accent without harsh neon box-shadow when colorMode is subtle/vibrant'
+  );
 }
 
 function checkPackagingHygiene() {
@@ -2885,23 +3040,39 @@ function checkPreLaunchDefaultsAndUpdaterSuite() {
   vm.runInContext(stateSrc, stateSandbox, { filename: '01-state.js' });
   const defaultCss = stateCtx.compileTypographyStyles();
   assert.ok(
-    !defaultCss.includes('.monaco-editor .view-lines'),
-    'compileTypographyStyles() must omit .monaco-editor .view-lines !important rule at default codeFontSize 13'
+    !defaultCss.includes('.monaco-editor .view-lines') && !defaultCss.includes('.xterm'),
+    'compileTypographyStyles() must never override .monaco-editor or .xterm styles'
   );
   assert.ok(
     !defaultCss.includes('.prose, .markdown-body'),
     'compileTypographyStyles() must omit .prose !important font-size rule at default fontSize 14'
   );
+  assert.ok(
+    defaultCss.includes('--agyplus-accent:') &&
+      defaultCss.includes('--agyplus-success:') &&
+      defaultCss.includes('--agyplus-warning:') &&
+      defaultCss.includes('--agyplus-danger:') &&
+      defaultCss.includes('--agyplus-purple:') &&
+      defaultCss.includes('--agyplus-shadow-pop:') &&
+      defaultCss.includes('--agyplus-shadow-modal:') &&
+      defaultCss.includes('[data-agyplus-ext] .text-sm { font-size: 14px !important;'),
+    'compileTypographyStyles() must define theme-adaptive semantic CSS variables and global [data-agyplus-ext] px isolation'
+  );
   stateCtx.state.fontSize = 16;
   stateCtx.state.codeFontSize = 15;
   const scaledCss = stateCtx.compileTypographyStyles();
   assert.ok(
-    scaledCss.includes('.prose, .markdown-body') && scaledCss.includes('font-size: var(--agyplus-font-size) !important;'),
-    'compileTypographyStyles() must emit .prose !important font-size rule when fontSize != 14'
+    scaledCss.includes('.prose, .markdown-body') &&
+      scaledCss.includes('main p:not([data-agyplus-ext] *)') &&
+      scaledCss.includes('font-size: var(--agyplus-font-size) !important;'),
+    'compileTypographyStyles() must emit .prose !important font-size rule while excluding [data-agyplus-ext] descendants when fontSize != 14'
   );
   assert.ok(
-    scaledCss.includes('.monaco-editor .view-lines') && scaledCss.includes('font-size: var(--agyplus-code-font-size) !important;'),
-    'compileTypographyStyles() must emit .monaco-editor .view-lines !important font-size rule when codeFontSize != 13'
+    !scaledCss.includes('.monaco-editor .view-lines') &&
+      !scaledCss.includes('.xterm') &&
+      scaledCss.includes('[data-testid="planner-response-text"] pre:not([data-agyplus-ext] *)') &&
+      scaledCss.includes('font-size: var(--agyplus-code-font-size) !important;'),
+    'compileTypographyStyles() must apply codeFontSize only to conversation Markdown code blocks without overriding Monaco/xterm'
   );
 
   // 2. 03-labs.js applyLabs() with all-false labs deletes override keys instead of writing false
@@ -5107,6 +5278,143 @@ async function checkHost2321CompatAndBlackScreenGuards() {
   );
 }
 
+function checkFullSiteUiUpgradeSuite() {
+  const readMod = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const stateSrc = readMod('src/injector/modules/01-state.js');
+  const obsSrc = readMod('src/injector/modules/02-observer.js');
+  const panelSrc = readMod('src/injector/modules/05-panel.js');
+  const guideSrc = readMod('src/bridge/install-guide-page.js');
+  const optSrc = readMod('src/injector/modules/06-prompt-optimizer.js');
+  const quotaSrc = readMod('src/injector/modules/07-quota-monitor.js');
+  const effSrc = readMod('src/injector/modules/08-efficiency-suite.js');
+  const telSrc = readMod('src/injector/modules/09-telemetry-and-autopilot.js');
+  const accSrc = readMod('src/injector/modules/10-account-manager.js');
+
+  // 1. 01-state.js & 02-observer.js: privacy blur, Chinese/English project pin, layered Escape close
+  assert.ok(
+    stateSrc.includes('[data-active="true"]') &&
+      stateSrc.includes('[data-selected="true"]') &&
+      stateSrc.includes('[data-testid="project-header"]') &&
+      stateSrc.includes('[data-agyplus-part="gateway-qr"]') &&
+      stateSrc.includes('取消置顶') &&
+      stateSrc.includes('overflow-wrap: anywhere !important'),
+    '01-state.js must include updated privacy blur selectors, bilingual project-pin mutual exclusion, and safe code word-wrap'
+  );
+  assert.ok(
+    obsSrc.includes('closeSwitchGuardModal') &&
+      obsSrc.includes('closeAccountPopover') &&
+      obsSrc.includes('closeQuotaPopover') &&
+      obsSrc.includes('closeTelemetryPopover') &&
+      obsSrc.includes('closeSnippetsPopover') &&
+      obsSrc.includes('closeConvoOutlinePopover') &&
+      obsSrc.includes('closeSidebarMonitorPopover') &&
+      !obsSrc.includes('ensureNativeRestorePill'),
+    '02-observer.js must layer Escape cleanup across all popovers/modals and drop deprecated ensureNativeRestorePill'
+  );
+
+  // 2. 05-panel.js & install-guide-page.js: public APIs, sibling entry buttons, legacy popover, adaptive guide page
+  const legacyPopoverMatch = panelSrc.match(/function openLegacyAccountPopover[\s\S]*?^function /m);
+  assert.ok(legacyPopoverMatch, '05-panel.js must define openLegacyAccountPopover');
+  assert.ok(
+    panelSrc.includes('ctx.openSettingsTab =') &&
+      panelSrc.includes('attachTooltip') &&
+      panelSrc.includes('data-agyplus-part="gateway-qr"') &&
+      legacyPopoverMatch[0].includes('animate-modalScaleIn') &&
+      !legacyPopoverMatch[0].includes('agyplus-animate-modal-scale-in') &&
+      !panelSrc.includes('ensureNativeRestorePill') &&
+      !panelSrc.includes('native-restore-pill') &&
+      !panelSrc.includes('removeKnownAccount'),
+    '05-panel.js must expose openSettingsTab/attachTooltip, mark gateway-qr, fix legacy popover animation, and clean dead code'
+  );
+  const { renderInstallGuideHtml } = require('../src/bridge/install-guide-page');
+  const guideEn = renderInstallGuideHtml({
+    scriptUrl: 'http://127.0.0.1:47835/install/abc/agy-plus.user.js',
+    downloadScriptUrl: 'http://127.0.0.1:47835/api/userscript.user.js?token=abc&download=1',
+    zipUrl: 'http://127.0.0.1:47835/api/extension.zip?token=abc',
+    lang: 'en'
+  });
+  assert.ok(
+    guideEn.includes('prefers-color-scheme: light') &&
+      guideEn.includes('role="tab"') &&
+      guideEn.includes('aria-selected') &&
+      guideEn.includes('rel="icon"') &&
+      guideEn.includes('lang="en"') &&
+      guideSrc.includes("ta.setAttribute('readonly'"),
+    'install-guide-page.js must support light theme, bilingual lang, accessible tabs, inline SVG favicon, and iOS-safe readonly copy fallback'
+  );
+
+  // 3. 06-prompt-optimizer.js & 08-efficiency-suite.js: shared composer slot, actionable toast, reflow-free codebar, safe layout
+  assert.ok(
+    optSrc.includes('composer-right-slot') &&
+      optSrc.includes("openSettingsTab('workspace')") &&
+      optSrc.includes('position:fixed') &&
+      optSrc.includes('对话与效率') &&
+      !optSrc.includes('#fecaca'),
+    '06-prompt-optimizer.js must use shared composer-right-slot, fixed actionable toast, updated workspace label, and theme-adaptive danger tone'
+  );
+  const codeBarMatch = effSrc.match(/ctx\.syncCodeBlockActionBars\s*=\s*function[\s\S]*$/);
+  assert.ok(codeBarMatch, '08-efficiency-suite.js must define ctx.syncCodeBlockActionBars');
+  assert.ok(
+    effSrc.includes('composer-right-slot') &&
+      effSrc.includes('ctx.closeSidebarMonitorPopover =') &&
+      effSrc.includes('flex-shrink:0') &&
+      !effSrc.includes(';shrink:0') &&
+      codeBarMatch[0].includes('.textContent') &&
+      !/\.innerText\b/.test(codeBarMatch[0]) &&
+      effSrc.includes('Math.max(8,'),
+    '08-efficiency-suite.js must avoid innerText reflow in syncCodeBlockActionBars, fix flex-shrink typo, clamp popover viewport top, and export closeSidebarMonitorPopover'
+  );
+
+  // 4. 07-quota-monitor.js & 10-account-manager.js: theme-adaptive tones, Esc/viewport guards, zero emoji/dark-only leaks
+  assert.ok(
+    quotaSrc.includes('QUOTA_TONE') &&
+      quotaSrc.includes('clampQuotaPopoverToViewport') &&
+      quotaSrc.includes('ctx.closeQuotaPopover =') &&
+      quotaSrc.includes('switchScope') &&
+      !quotaSrc.includes('⚡'),
+    '07-quota-monitor.js must use QUOTA_TONE, viewport clamping, closeQuotaPopover, dynamic switchScope, and zero emoji'
+  );
+  assert.ok(
+    accSrc.includes('ctx.closeSwitchGuardModal =') &&
+      accSrc.includes('popover-accounts-list') &&
+      accSrc.includes('桌面服务未连接') &&
+      !accSrc.includes('#18181b') &&
+      !accSrc.includes('#fbbc04'),
+    '10-account-manager.js must export closeSwitchGuardModal, preserve popover scrollTop, use friendly offline wording, and remove dark-only hex leaks'
+  );
+
+  // 5. 09-telemetry-and-autopilot.js: decoupled snippets slot, monitor modal entry, full snippet CRUD, zero emoji/grab/negative-margin
+  assert.ok(
+    telSrc.includes('composer-right-slot') &&
+      telSrc.includes('telemetry-open-monitor-btn') &&
+      telSrc.includes('snippet-editor-form') &&
+      telSrc.includes('snippets-undo-bar') &&
+      telSrc.includes('autopilot-cancel-btn') &&
+      telSrc.includes('autoretry-cancel-btn') &&
+      telSrc.includes('autoretry-countdown') &&
+      !telSrc.includes('margin-top:-38px') &&
+      !telSrc.includes('margin-top: -38px') &&
+      !/cursor\s*[:=]\s*['"]?grab/.test(telSrc),
+    '09-telemetry-and-autopilot.js must decouple composer-right-slot, link monitor modal, provide snippet CRUD/undo + autopilot cancel/countdown, and avoid grab cursor/negative margin'
+  );
+
+  // 6. Zero UI Emoji leftovers across all upgraded injector modules & install guide
+  const uiEmojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+  for (const [name, src] of [
+    ['01-state.js', stateSrc],
+    ['02-observer.js', obsSrc],
+    ['05-panel.js', panelSrc],
+    ['install-guide-page.js', guideSrc],
+    ['06-prompt-optimizer.js', optSrc],
+    ['07-quota-monitor.js', quotaSrc],
+    ['08-efficiency-suite.js', effSrc],
+    ['09-telemetry-and-autopilot.js', telSrc],
+    ['10-account-manager.js', accSrc]
+  ]) {
+    assert.strictEqual(uiEmojiRe.test(src), false, `${name} must contain zero system Emoji characters in UI`);
+  }
+}
+
 async function main() {
   const fileCount = checkSyntax();
   checkConfigSchemaParity();
@@ -5124,6 +5432,7 @@ async function main() {
   await checkMockCdpFastHotSwitch();
   await checkRequireCleanCliSwitchGuard();
   await checkHost2321CompatAndBlackScreenGuards();
+  checkFullSiteUiUpgradeSuite();
   const packedCount = checkPackagingHygiene();
   console.log(
     `[check] Verified ${fileCount} source files, config parity, security & account vault primitives, updater/i18n/compound guardrails, workbench/gateway isolation, P0+P1 release readiness suite, and ${packedCount} clean npm tarball files.`

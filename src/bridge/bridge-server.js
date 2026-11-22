@@ -58,7 +58,12 @@ const { listRunningAgyCliProcesses } = require('../core/credential-store');
 const processLauncher = require('../core/process-launcher');
 const { detectInstallMode, checkForUpdates, applyUpdate } = require('../core/updater');
 const { syncUsageLedger, inspectAttachments } = require('../core/usage-ledger');
-const { MODULES_DIR, readModuleBundle, buildRuntimePayload } = require('../injector/runtime-payload');
+const {
+  MODULES_DIR,
+  readModuleBundle,
+  buildRuntimePayload,
+  buildSidecarI18nPayload
+} = require('../injector/runtime-payload');
 const {
   startGatewayServer,
   stopGatewayServer,
@@ -678,11 +683,19 @@ function evaluateWatchdogPageState(snap) {
   return { isErrorOrBlank: false, reason: '' };
 }
 
+let syncInFlightStartedAt = 0;
+
 async function syncRendererTargets(forceUpdate = false) {
-  if (syncInFlight && !forceUpdate) return syncInFlight;
+  if (syncInFlight && !forceUpdate && Date.now() - syncInFlightStartedAt < 15000) {
+    return syncInFlight;
+  }
+  syncInFlightStartedAt = Date.now();
   const run = syncRendererTargetsImpl(forceUpdate);
   syncInFlight = run.finally(() => {
-    if (syncInFlight === run) syncInFlight = null;
+    if (syncInFlight === run) {
+      syncInFlight = null;
+      syncInFlightStartedAt = 0;
+    }
   });
   return syncInFlight;
 }
@@ -733,6 +746,90 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
     }
     const targetKey = `${activePort}:${page.id}`;
     const prevRecord = activeTargets.get(targetKey);
+    if (page.targetKind === 'swarm-sidecar') {
+      const targetLang = config.language === 'en-US' ? 'en-US' : 'zh-CN';
+      let needsSidecarInject = forceUpdate;
+      if (!needsSidecarInject) {
+        try {
+          const sidecarProbe = await executeCdpBatch(
+            page.webSocketDebuggerUrl,
+            [
+              {
+                method: 'Runtime.evaluate',
+                params: {
+                  expression: `(() => ({
+                    ok: Boolean(
+                      window.__AGYPLUS_SIDECAR_I18N__ === true &&
+                      window.__AGYPLUS_REVISION__ === ${JSON.stringify(revision)} &&
+                      window.__AGYPLUS_LANG__ === ${JSON.stringify(targetLang)}
+                    )
+                  }))()`,
+                  returnByValue: true
+                }
+              }
+            ],
+            1000
+          );
+          if (sidecarProbe[1]?.result?.result?.value?.ok) {
+            if (!prevRecord || prevRecord.revision !== revision) {
+              activeTargets.set(targetKey, {
+                revision,
+                scriptId: prevRecord ? prevRecord.scriptId : null
+              });
+            }
+            injectedCount++;
+            continue;
+          }
+          needsSidecarInject = true;
+        } catch {
+          if (prevRecord && prevRecord.revision === revision) {
+            continue;
+          }
+          needsSidecarInject = true;
+        }
+      }
+      if (needsSidecarInject) {
+        try {
+          const sidecarScript = buildSidecarI18nPayload({ language: targetLang, revision });
+          let nextScriptId = prevRecord ? prevRecord.scriptId : null;
+          if (page.type === 'page') {
+            try {
+              const regCommands = [{ method: 'Page.enable' }];
+              if (prevRecord && prevRecord.scriptId) {
+                regCommands.push({
+                  method: 'Page.removeScriptToEvaluateOnNewDocument',
+                  params: { identifier: prevRecord.scriptId }
+                });
+              }
+              regCommands.push({
+                method: 'Page.addScriptToEvaluateOnNewDocument',
+                params: { source: sidecarScript }
+              });
+              const regRes = await executeCdpBatch(page.webSocketDebuggerUrl, regCommands, 2000);
+              const regList = Array.isArray(regRes) ? regRes : Object.values(regRes || {});
+              const addRes = regList.find((item) => item && item.result && item.result.identifier);
+              if (addRes) nextScriptId = addRes.result.identifier;
+            } catch {}
+          }
+          await executeCdpBatch(
+            page.webSocketDebuggerUrl,
+            [
+              {
+                method: 'Runtime.evaluate',
+                params: { expression: sidecarScript, awaitPromise: false }
+              }
+            ],
+            3000
+          );
+          activeTargets.set(targetKey, {
+            revision,
+            scriptId: nextScriptId
+          });
+          injectedCount++;
+        } catch {}
+      }
+      continue;
+    }
     if (forceUpdate) {
       lastFailedBootRev.delete(targetKey);
     }
@@ -2572,8 +2669,10 @@ function startBridgeServer() {
         console.warn('[agy-plus] Gateway start error:', err.message);
       });
     }
-    syncRendererTargets(true);
-    setInterval(() => syncRendererTargets(false), 1000);
+    syncRendererTargets(true).catch(() => {});
+    setInterval(() => {
+      syncRendererTargets(false).catch(() => {});
+    }, 1000);
     const updateCheckTimer = setInterval(() => {
       try {
         const currentCfg = readConfig();

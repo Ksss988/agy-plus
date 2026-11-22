@@ -27,7 +27,12 @@ const {
 const { getAutoStartStatus, setAutoStart } = require('../src/core/autostart');
 const { fetchJson, executeCdpBatch, discoverInspectablePages } = require('../src/core/cdp-client');
 const processLauncher = require('../src/core/process-launcher');
-const { resolveAntigravityBinary, launchAntigravityClient } = processLauncher;
+const {
+  resolveAntigravityBinary,
+  launchAntigravityClient,
+  detectRunningHostWithoutCdp,
+  relaunchHostWithCdp
+} = processLauncher;
 const { checkForUpdates, applyUpdate } = require('../src/core/updater');
 const {
   BRIDGE_PROTOCOL_VERSION,
@@ -203,10 +208,11 @@ Usage:
   agy-plus [command] [options]
 
 Commands:
-  start                 Start background bridge and attach/launch Antigravity (default)
+  start [--relaunch]    Start background bridge and attach/launch Antigravity (default)
   stop                  Stop the running background bridge daemon
   reload                Hot-reload injector modules into active Antigravity windows
   off / on              Pause or restore AGY+ UI (Native Comparison Mode)
+  patch-shortcut        Patch Windows Antigravity shortcuts (.lnk) with --remote-debugging-port
   update [--check]      Check and install updates (npm Registry + GitHub Releases)
   recover               Clean up orphan Antigravity background/sidecar processes
   autostart [on|off]    Enable, disable, or inspect silent OS login auto-start
@@ -216,6 +222,10 @@ Commands:
   spawn-daemon          Ensure background bridge daemon is running and up to date
 
 Options:
+  --relaunch            Gracefully restart running flagless Antigravity with CDP (with 'start')
+  --revert              Remove --remote-debugging-port from shortcuts (with 'patch-shortcut')
+  --dry-run             Preview changes without modifying shortcuts or processes
+  --port=<port>         Override CDP port for 'patch-shortcut' (defaults to config.cdpPort)
   --lang=zh-CN|en-US    Set display language
   --font-size=<12..20>  Set UI & chat font size
   --code-font-size=<px> Set code & terminal font size
@@ -409,6 +419,18 @@ async function runCli() {
     const autoStart = getAutoStartStatus();
     const isPortable = path.resolve(CONFIG_DIR).startsWith(path.resolve(PROJECT_ROOT));
     const logTail = readBridgeLogTail(15);
+    let cdpEndpointStatus;
+    if (discovery.connected) {
+      cdpEndpointStatus = `connected (127.0.0.1:${discovery.activePort}, ${discovery.pages.length} inspectable window(s))`;
+    } else {
+      const hostCheck =
+        typeof detectRunningHostWithoutCdp === 'function'
+          ? detectRunningHostWithoutCdp(binary, config.cdpPort)
+          : { runningWithoutCdp: false, pids: [], commandLines: [] };
+      cdpEndpointStatus = hostCheck.runningWithoutCdp
+        ? 'not connected (client running without --remote-debugging-port; run agy-plus start --relaunch or agy-plus patch-shortcut)'
+        : 'not connected (client not running or starting up)';
+    }
 
     const lines = [
       `AGY+ Doctor Report (v${pkg.version})`,
@@ -422,11 +444,7 @@ async function runCli() {
           ? `online (127.0.0.1:${config.bridgePort}, protocol v${health.protocolVersion || 1})`
           : `offline (127.0.0.1:${config.bridgePort})`
       }`,
-      `CDP Endpoint   : ${
-        discovery.connected
-          ? `connected (127.0.0.1:${discovery.activePort}, ${discovery.pages.length} inspectable window(s))`
-          : 'not connected (client not running or starting up)'
-      }`,
+      `CDP Endpoint   : ${cdpEndpointStatus}`,
       `Login AutoStart: ${autoStart.enabled ? 'enabled' : 'disabled'} (${redactPath(autoStart.target)})`,
       `LAN Gateway    : ${config.lanGatewayEnabled ? 'enabled (authenticated)' : 'disabled (default safe mode)'}`,
       `Bridge Log     : ${redactPath(logTail.path || BRIDGE_LOG_PATH)}${
@@ -511,6 +529,130 @@ async function runCli() {
     return;
   }
 
+  if (subcommand === 'patch-shortcut') {
+    const {
+      findAntigravityShortcuts,
+      patchAntigravityShortcuts,
+      revertAntigravityShortcuts
+    } = require('../src/core/shortcut-patcher');
+    const isRevert = args.includes('--revert');
+    const dryRun = args.includes('--dry-run');
+    const isList =
+      args.includes('--list') ||
+      String(positional[1] || '').toLowerCase() === 'list' ||
+      String(positional[1] || '').toLowerCase() === 'status';
+
+    let port = Number(config.cdpPort) || 9229;
+    const portArg = args.find((a) => a.startsWith('--port='));
+    if (portArg) {
+      const parsedPort = Number(portArg.slice('--port='.length).trim());
+      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+        console.error(`[agy-plus] Invalid --port value: ${portArg.slice('--port='.length)}`);
+        process.exit(1);
+      }
+      port = parsedPort;
+    }
+
+    if (isList) {
+      const scan = findAntigravityShortcuts();
+      if (!scan.supported) {
+        console.error(
+          `[agy-plus] Shortcut scanning is only supported on Windows (current platform: ${scan.platform}).`
+        );
+        process.exit(1);
+      }
+      if (!scan.shortcuts || scan.shortcuts.length === 0) {
+        console.log('[agy-plus] No Antigravity shortcuts (.lnk) found.');
+        return;
+      }
+      console.log(`[agy-plus] Found ${scan.shortcuts.length} Antigravity shortcut(s):`);
+      for (const sc of scan.shortcuts) {
+        const statusTag = sc.hasDebugPort
+          ? `cdp=${sc.debugPort || 'enabled'}`
+          : 'no --remote-debugging-port';
+        console.log(`  - ${sc.path} [${statusTag}]`);
+        if (sc.arguments) {
+          console.log(`      args: ${sc.arguments}`);
+        }
+      }
+      return;
+    }
+
+    const prefix = dryRun ? '[agy-plus] [dry-run]' : '[agy-plus]';
+    if (isRevert) {
+      const res = revertAntigravityShortcuts({ dryRun });
+      if (!res.supported) {
+        console.error(
+          `[agy-plus] Shortcut patching is only supported on Windows (current platform: ${res.platform}).`
+        );
+        process.exit(1);
+      }
+      const reverted = Array.isArray(res.reverted) ? res.reverted : [];
+      const skipped = Array.isArray(res.skipped) ? res.skipped : [];
+      const errors = Array.isArray(res.errors) ? res.errors : [];
+      if (reverted.length === 0 && skipped.length === 0 && errors.length === 0) {
+        console.log(`${prefix} No Antigravity shortcuts (.lnk) found.`);
+        return;
+      }
+      for (const item of reverted) {
+        console.log(`${prefix} Reverted: ${item.path}`);
+        console.log(`    before: ${item.before || '(none)'}`);
+        console.log(`    after : ${item.after || '(none)'}`);
+      }
+      for (const item of skipped) {
+        console.log(`${prefix} Skipped : ${item.path} (${item.reason})`);
+      }
+      for (const item of errors) {
+        console.error(`${prefix} Error   : ${item.path} (${item.error})`);
+      }
+      console.log(
+        `${prefix} Summary: ${reverted.length} reverted, ${skipped.length} skipped, ${errors.length} error(s).`
+      );
+      if (!res.ok) {
+        process.exit(1);
+      }
+      return;
+    }
+
+    const res = patchAntigravityShortcuts({ port, dryRun });
+    if (!res.supported) {
+      console.error(
+        `[agy-plus] Shortcut patching is only supported on Windows (current platform: ${res.platform}).`
+      );
+      process.exit(1);
+    }
+    const patched = Array.isArray(res.patched) ? res.patched : [];
+    const skipped = Array.isArray(res.skipped) ? res.skipped : [];
+    const errors = Array.isArray(res.errors) ? res.errors : [];
+    if (patched.length === 0 && skipped.length === 0 && errors.length === 0) {
+      console.log(`${prefix} No Antigravity shortcuts (.lnk) found.`);
+      return;
+    }
+    for (const item of patched) {
+      console.log(`${prefix} Patched : ${item.path}`);
+      console.log(`    before: ${item.before || '(none)'}`);
+      console.log(`    after : ${item.after || '(none)'}`);
+    }
+    for (const item of skipped) {
+      console.log(`${prefix} Skipped : ${item.path} (${item.reason})`);
+    }
+    for (const item of errors) {
+      console.error(`${prefix} Error   : ${item.path} (${item.error})`);
+    }
+    console.log(
+      `${prefix} Summary: ${patched.length} patched (port=${res.port || port}), ${skipped.length} skipped, ${errors.length} error(s).`
+    );
+    if (patched.length > 0 && !dryRun) {
+      console.log(
+        `[agy-plus] Launching Antigravity from its shortcut will now enable --remote-debugging-port=${res.port || port} automatically.`
+      );
+    }
+    if (!res.ok) {
+      process.exit(1);
+    }
+    return;
+  }
+
   // Default: 'start'
   await ensureFreshBackgroundBridge(config.bridgePort);
 
@@ -532,6 +674,57 @@ async function runCli() {
 
   if (!config.executablePath || config.executablePath !== binary) {
     updateConfig({ executablePath: binary });
+  }
+
+  const hostCheck =
+    typeof detectRunningHostWithoutCdp === 'function'
+      ? detectRunningHostWithoutCdp(binary, config.cdpPort)
+      : { runningWithoutCdp: false, pids: [], commandLines: [] };
+
+  if (hostCheck.runningWithoutCdp) {
+    if (args.includes('--relaunch')) {
+      console.log(
+        `[agy-plus] Antigravity is running without --remote-debugging-port (PID: ${hostCheck.pids.join(', ')}). Gracefully relaunching with CDP port ${config.cdpPort}...`
+      );
+      const relaunchRes = await relaunchHostWithCdp(binary, config);
+      if (!relaunchRes.ok) {
+        console.error(`[agy-plus] Failed to relaunch Antigravity: ${relaunchRes.error || 'unknown error'}`);
+        process.exit(1);
+      }
+      console.log(
+        `[agy-plus] Relaunched Antigravity: ${relaunchRes.binaryPath} ${(relaunchRes.flags || []).join(' ')}`
+      );
+      if (relaunchRes.activeProxy) {
+        console.log(
+          `[agy-plus] Injected child process network proxy: ${relaunchRes.activeProxy} (protecting Go backend from cold start timeout)`
+        );
+      }
+      console.log('[agy-plus] Waiting for Antigravity window to initialize...');
+      const status = await waitForInjection(15000);
+      if (status.connected && status.injectedCount > 0) {
+        console.log(
+          `[agy-plus] AGY+ successfully injected (${status.injectedCount} window(s), cdp=127.0.0.1:${status.activePort}, rev=${status.revision}).`
+        );
+      } else {
+        console.log('[agy-plus] Background bridge is running and will attach automatically once ready.');
+      }
+      return;
+    }
+
+    console.error(
+      `\n[agy-plus] Detected running Antigravity (PID: ${hostCheck.pids.join(', ')}) without --remote-debugging-port.`
+    );
+    console.error(
+      '  Antigravity 2.33+ disabled the default local debug port on startup, so AGY+ cannot attach to an already-running flagless window.'
+    );
+    console.error('  To connect now or permanently:');
+    console.error(
+      `    1. Run: agy-plus start --relaunch   (gracefully restarts Antigravity with --remote-debugging-port=${config.cdpPort})`
+    );
+    console.error(
+      '    2. Run: agy-plus patch-shortcut     (patches your official Antigravity shortcut so clicking the icon enables CDP automatically)\n'
+    );
+    process.exit(2);
   }
 
   if (typeof processLauncher.cleanupOrphanHostProcesses === 'function') {

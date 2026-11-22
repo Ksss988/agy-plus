@@ -546,6 +546,53 @@ function renderAccAvatar(acc, sizePx = 28) {
   )}px;font-weight:600;">${ch}</span>`;
 }
 
+const ACC_TONE = {
+  accentFg: 'color-mix(in srgb, var(--primary, #2563eb) 80%, var(--foreground))',
+  accentBg: 'color-mix(in srgb, var(--primary, #2563eb) 12%, transparent)',
+  accentBorder: '1px solid color-mix(in srgb, var(--primary, #2563eb) 36%, var(--border))',
+  accentBorderColor: 'color-mix(in srgb, var(--primary, #2563eb) 36%, var(--border))',
+  accentCardBg: 'color-mix(in srgb, var(--primary, #2563eb) 5%, transparent)',
+  successFg: 'color-mix(in srgb, #10b981 78%, var(--foreground))',
+  successBg: 'rgba(16, 185, 129, 0.12)',
+  successBorderColor: 'rgba(16, 185, 129, 0.32)',
+  infoFg: 'color-mix(in srgb, #0284c7 80%, var(--foreground))',
+  infoBg: 'rgba(2, 132, 199, 0.12)',
+  warnFg: 'color-mix(in srgb, #d97706 82%, var(--foreground))',
+  warnBg: 'rgba(217, 119, 6, 0.10)',
+  warnBorderColor: 'rgba(217, 119, 6, 0.34)',
+  dangerFg: 'color-mix(in srgb, #ef4444 82%, var(--foreground))',
+  dangerBg: 'rgba(239, 68, 68, 0.10)',
+  dangerBorderColor: 'rgba(239, 68, 68, 0.34)'
+};
+
+const ACC_ICON_REFRESH_SVG =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>';
+const ACC_ICON_PLUS_SVG =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+const ACC_ICON_CHEVRON_UP_SVG =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><polyline points="18 15 12 9 6 15"/></svg>';
+const ACC_ICON_EDIT_SVG =
+  '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+const ACC_ICON_WARN_SVG =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+const ACC_ICON_CLOSE_SVG =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+
+function isAccColorfulMode() {
+  return (ctx.state && ctx.state.colorMode ? ctx.state.colorMode : 'off') !== 'off';
+}
+
+function bindAccTooltip(el, text) {
+  if (!el || !text) return;
+  const tipText = String(text);
+  if (ctx.panelUi && typeof ctx.panelUi.attachTooltip === 'function') {
+    if (typeof el.removeAttribute === 'function') el.removeAttribute('title');
+    ctx.panelUi.attachTooltip(el, tipText);
+  } else {
+    el.title = tipText;
+  }
+}
+
 function clearAccountSwitchToast() {
   if (window.__AGYPLUS_ACCOUNT_TOAST_TIMER__) {
     clearTimeout(window.__AGYPLUS_ACCOUNT_TOAST_TIMER__);
@@ -568,18 +615,27 @@ function showAccountSwitchToast(tone, text, ttlMs = 4200) {
 
   const isErr = tone === 'err';
   const isWarn = tone === 'warn';
-  const accent = isErr ? '#f87171' : isWarn ? '#fbbc04' : '#34d399';
-  const borderCol = isErr
-    ? 'rgba(248, 113, 113, 0.38)'
+  const isInfo = tone === 'info';
+  const accent = isErr
+    ? ACC_TONE.dangerFg
     : isWarn
-    ? 'rgba(251, 188, 4, 0.36)'
-    : 'rgba(52, 211, 153, 0.36)';
+    ? ACC_TONE.warnFg
+    : isInfo
+    ? ACC_TONE.infoFg
+    : ACC_TONE.successFg;
+  const borderCol = isErr
+    ? ACC_TONE.dangerBorderColor
+    : isWarn
+    ? ACC_TONE.warnBorderColor
+    : isInfo
+    ? ACC_TONE.accentBorderColor
+    : ACC_TONE.successBorderColor;
 
   const toast = document.createElement('div');
   toast.setAttribute('data-agyplus-ext', 'account-switch-toast');
   toast.setAttribute('data-agyplus-ignore', '1');
   toast.setAttribute('translate', 'no');
-  toast.style.cssText = `position:fixed;left:16px;bottom:48px;z-index:2147483646;max-width:360px;padding:8px 12px;border-radius:10px;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid ${borderCol};box-shadow:0 12px 32px rgba(0,0,0,0.45);display:flex;align-items:center;gap:8px;font-size:12px;line-height:17px;pointer-events:auto;-webkit-app-region:no-drag;`;
+  toast.style.cssText = `position:fixed;left:16px;bottom:48px;z-index:2147483646;max-width:360px;padding:8px 12px;border-radius:10px;background-color:var(--background);color:var(--foreground);border:1px solid ${borderCol};box-shadow:0 10px 28px rgba(0,0,0,0.18);display:flex;align-items:center;gap:8px;font-size:12px;line-height:17px;pointer-events:auto;-webkit-app-region:no-drag;`;
   toast.innerHTML = `<span style="width:7px;height:7px;border-radius:9999px;background:${accent};flex-shrink:0;"></span><span style="flex:1;min-width:0;word-break:break-word;">${esc(
     msg
   )}</span>`;
@@ -618,9 +674,9 @@ function getActiveBanner() {
 
 function getPctColor(pct) {
   if (typeof pct !== 'number' || Number.isNaN(pct)) return 'var(--muted-foreground)';
-  if (pct >= 50) return '#34A853';
-  if (pct >= 20) return '#FBBC04';
-  return '#EA4335';
+  if (pct >= 50) return ACC_TONE.successFg;
+  if (pct >= 20) return ACC_TONE.warnFg;
+  return ACC_TONE.dangerFg;
 }
 
 function formatCompactResetAbbrev(resetMs) {
@@ -672,17 +728,17 @@ function renderTierBadgeHtml(tierRaw, tierNameRaw) {
   let fg = 'var(--muted-foreground)';
   let bd = 'rgba(148, 163, 184, 0.22)';
   if (tag === 'ULTRA') {
-    bg = 'linear-gradient(135deg, rgba(168, 85, 247, 0.22) 0%, rgba(245, 158, 11, 0.18) 100%)';
-    fg = '#e9d5ff';
-    bd = 'rgba(192, 132, 252, 0.36)';
+    bg = 'linear-gradient(135deg, rgba(147, 51, 234, 0.16) 0%, rgba(217, 119, 6, 0.14) 100%)';
+    fg = 'color-mix(in srgb, #9333ea 76%, var(--foreground))';
+    bd = 'rgba(147, 51, 234, 0.30)';
   } else if (tag === 'PRO') {
-    bg = 'rgba(49, 134, 255, 0.18)';
-    fg = '#60a5fa';
-    bd = 'rgba(96, 165, 250, 0.30)';
+    bg = 'rgba(37, 99, 235, 0.14)';
+    fg = ACC_TONE.accentFg;
+    bd = 'rgba(37, 99, 235, 0.28)';
   } else if (tag === 'ENTERPRISE') {
-    bg = 'rgba(99, 102, 241, 0.18)';
-    fg = '#a5b4fc';
-    bd = 'rgba(129, 140, 248, 0.30)';
+    bg = 'rgba(79, 70, 229, 0.14)';
+    fg = 'color-mix(in srgb, #4f46e5 78%, var(--foreground))';
+    bd = 'rgba(79, 70, 229, 0.28)';
   }
   return `<span style="display:inline-flex;align-items:center;padding:1px 5px;border-radius:4px;font-size:10px;line-height:14px;font-weight:600;letter-spacing:0.02em;background:${bg};color:${fg};border:1px solid ${bd};flex-shrink:0;">${esc(
     tag
@@ -694,6 +750,20 @@ function buildInfoIconHtml(tooltipText) {
   return `<span title="${esc(
     tooltipText
   )}" style="display:inline-flex;align-items:center;color:var(--muted-foreground);cursor:help;flex-shrink:0;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></span>`;
+}
+
+function createInfoIconNode(tooltipText) {
+  if (!tooltipText) return null;
+  if (ctx.panelUi && typeof ctx.panelUi.createInfoIcon === 'function') {
+    try {
+      const node = ctx.panelUi.createInfoIcon(tooltipText);
+      if (node) return node;
+    } catch {}
+  }
+  const wrap = document.createElement('span');
+  wrap.style.display = 'inline-flex';
+  wrap.innerHTML = buildInfoIconHtml(tooltipText);
+  return wrap.firstElementChild || wrap;
 }
 
 function isAccountTosRestricted(acc) {
@@ -800,7 +870,7 @@ function formatRingWindowTooltip(poolName, windowLabel, pct, resetMs) {
 function renderCompactDualPillsHtml(acc) {
   const q = applyClientQuotaRollover(acc && (acc.quota || acc));
   if (isAccountTosRestricted(acc) || q?.status === 'tos_disabled') {
-    return `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:rgba(252,65,61,0.18);color:#fc413d;border:1px solid rgba(252,65,61,0.34);font-weight:600;">${aT(
+    return `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};border:1px solid ${ACC_TONE.dangerBorderColor};font-weight:600;">${aT(
       '风控受限',
       'Restricted'
     )}</span>`;
@@ -809,19 +879,29 @@ function renderCompactDualPillsHtml(acc) {
     return `<span style="font-size:10px;color:var(--muted-foreground);">--</span>`;
   }
   if (q.status === 'validation_blocked') {
-    return `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:rgba(252,65,61,0.16);color:#fc413d;font-weight:500;">${aT(
+    return `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};font-weight:500;">${aT(
       '403 需验证',
       '403 Verify'
     )}</span>`;
   }
   if (q.status === 'expired') {
-    return `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:rgba(252,65,61,0.16);color:#fc413d;font-weight:500;">${aT(
+    return `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};font-weight:500;">${aT(
       '凭证失效',
       'Expired'
     )}</span>`;
   }
-  if (q.status === 'forbidden' || q.status === 'error') {
-    return `<span style="font-size:10px;color:#fbbc04;">${esc(q.statusMessage || 'Err')}</span>`;
+  if (q.status === 'forbidden') {
+    const label =
+      q.reason === 'SUBSCRIPTION_REQUIRED'
+        ? aT('需检查授权', 'License check')
+        : aT('访问受限', 'Forbidden');
+    return `<span title="${esc(q.statusMessage || 'HTTP 403')}" style="font-size:10px;padding:0 5px;border-radius:4px;background:${ACC_TONE.warnBg};color:${ACC_TONE.warnFg};border:1px solid ${ACC_TONE.warnBorderColor};font-weight:500;">${label}</span>`;
+  }
+  if (q.status === 'error') {
+    return `<span title="${esc(q.statusMessage || 'Error')}" style="font-size:10px;padding:0 5px;border-radius:4px;background:${ACC_TONE.warnBg};color:${ACC_TONE.warnFg};font-weight:500;">${aT(
+      '刷新失败',
+      'Refresh failed'
+    )}</span>`;
   }
 
   const wkLabel = aT('周', 'W');
@@ -1399,11 +1479,18 @@ function watchTasksAfterHotSwitch(snapshotItems, restartedServer) {
   }, 1500);
 }
 
+let switchGuardEscHandler = null;
+
 function closeSwitchGuardModal() {
+  if (switchGuardEscHandler && typeof window.removeEventListener === 'function') {
+    window.removeEventListener('keydown', switchGuardEscHandler, true);
+    switchGuardEscHandler = null;
+  }
   document
     .querySelectorAll('[data-agyplus-ext="switch-guard-modal"]')
     .forEach((el) => el.remove());
 }
+ctx.closeSwitchGuardModal = closeSwitchGuardModal;
 
 // Guard modal handles active conversations, background agy CLI processes sharing the OS keyring, or both.
 function openRunningTasksSwitchGuardModal(accountId, target, activeTasks = [], cliProcesses = []) {
@@ -1434,16 +1521,7 @@ function openRunningTasksSwitchGuardModal(accountId, target, activeTasks = [], c
   dialog.setAttribute('data-browser-occluder', 'true');
   dialog.className = 'bg-background text-foreground border border-border shadow-2xl';
   dialog.style.cssText =
-    'width:432px;max-width:100%;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.26));border-radius:14px;box-shadow:0 24px 56px -12px rgba(0,0,0,0.68);padding:16px;display:flex;flex-direction:column;gap:12px;';
-
-  const cliInfoTip = hasCli
-    ? buildInfoIconHtml(
-        aT(
-          '后台 agy CLI 与桌面端共用系统凭据，约每小时自动续期时会将账号刷回旧号；结束 CLI 仅退出 agy 进程，不会关闭终端窗口',
-          'Background agy CLI shares the OS keyring and overwrites the active account on hourly token refresh; closing exits agy only without closing your terminal'
-        )
-      )
-    : '';
+    'width:432px;max-width:100%;background-color:var(--background);color:var(--foreground);border:1px solid var(--border);border-radius:14px;box-shadow:0 18px 44px -10px rgba(0,0,0,0.28);padding:16px;display:flex;flex-direction:column;gap:12px;';
 
   const titleText = cliOnly
     ? aT(
@@ -1464,14 +1542,29 @@ function openRunningTasksSwitchGuardModal(accountId, target, activeTasks = [], c
   titleRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
   const titleLeft = document.createElement('div');
   titleLeft.style.cssText = 'display:flex;align-items:center;gap:7px;min-width:0;';
-  titleLeft.innerHTML = `<span style="width:8px;height:8px;border-radius:9999px;background:#fbbc04;box-shadow:0 0 8px rgba(251,188,4,0.85);flex-shrink:0;"></span><span style="font-size:14px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
-    titleText
-  )}</span>${cliInfoTip}`;
+  const warnDot = document.createElement('span');
+  warnDot.style.cssText = `width:8px;height:8px;border-radius:9999px;background:${ACC_TONE.warnFg};flex-shrink:0;`;
+  const titleSpan = document.createElement('span');
+  titleSpan.style.cssText =
+    'font-size:14px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+  titleSpan.textContent = titleText;
+  titleLeft.appendChild(warnDot);
+  titleLeft.appendChild(titleSpan);
+  if (hasCli) {
+    const cliInfoNode = createInfoIconNode(
+      aT(
+        '后台 agy CLI 与桌面端共用系统凭据，约每小时自动续期时会将账号刷回旧号；结束 CLI 仅退出 agy 进程，不会关闭终端窗口',
+        'Background agy CLI shares the OS keyring and overwrites the active account on hourly token refresh; closing exits agy only without closing your terminal'
+      )
+    );
+    if (cliInfoNode) titleLeft.appendChild(cliInfoNode);
+  }
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', aT('关闭', 'Close'));
   closeBtn.style.cssText =
-    'width:24px;height:24px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground);font-size:15px;cursor:pointer;';
-  closeBtn.textContent = '×';
+    'width:24px;height:24px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;';
+  closeBtn.innerHTML = ACC_ICON_CLOSE_SVG;
   closeBtn.addEventListener('click', closeSwitchGuardModal);
   titleRow.appendChild(titleLeft);
   titleRow.appendChild(closeBtn);
@@ -1513,7 +1606,7 @@ function openRunningTasksSwitchGuardModal(accountId, target, activeTasks = [], c
         subText
       )}</span>
     </div>
-    <span style="font-size:10px;font-variant-numeric:tabular-nums;padding:1px 6px;border-radius:4px;background:rgba(251,188,4,0.14);color:#fbbc04;flex-shrink:0;">${esc(
+    <span style="font-size:10px;font-variant-numeric:tabular-nums;padding:1px 6px;border-radius:4px;background:${ACC_TONE.warnBg};color:${ACC_TONE.warnFg};flex-shrink:0;">${esc(
       badgeText
     )}</span>`;
     listBox.appendChild(itemEl);
@@ -1528,7 +1621,8 @@ function openRunningTasksSwitchGuardModal(accountId, target, activeTasks = [], c
     syncCloseCliCheckbox = document.createElement('input');
     syncCloseCliCheckbox.type = 'checkbox';
     syncCloseCliCheckbox.checked = true;
-    syncCloseCliCheckbox.style.cssText = 'width:13px;height:13px;accent-color:#3186ff;cursor:pointer;';
+    syncCloseCliCheckbox.style.cssText =
+      'width:13px;height:13px;accent-color:var(--primary, #2563eb);cursor:pointer;';
     const chkSpan = document.createElement('span');
     chkSpan.textContent = aT(
       '切换时同步结束后台 agy CLI',
@@ -1554,9 +1648,12 @@ function openRunningTasksSwitchGuardModal(accountId, target, activeTasks = [], c
   if (cliOnly) {
     const keepCliBtn = document.createElement('button');
     keepCliBtn.type = 'button';
-    keepCliBtn.title = aT(
-      '暂不结束 CLI，后续 Token 续期可能刷回旧号',
-      'Keep CLI running; hourly refresh may revert account'
+    bindAccTooltip(
+      keepCliBtn,
+      aT(
+        '暂不结束 CLI，后续 Token 续期可能刷回旧号',
+        'Keep CLI running; hourly refresh may revert account'
+      )
     );
     keepCliBtn.style.cssText =
       'height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--border);background:var(--secondary);color:var(--foreground);font-size:12px;font-weight:500;cursor:pointer;';
@@ -1572,12 +1669,15 @@ function openRunningTasksSwitchGuardModal(accountId, target, activeTasks = [], c
     const closeAndSwitchBtn = document.createElement('button');
     closeAndSwitchBtn.type = 'button';
     closeAndSwitchBtn.setAttribute('data-agyplus-role', 'close-cli-and-switch-btn');
-    closeAndSwitchBtn.title = aT(
-      '结束后台 agy 进程并无感切号，保留终端窗口',
-      'Exit agy process and switch cleanly without closing terminal'
+    bindAccTooltip(
+      closeAndSwitchBtn,
+      aT(
+        '结束后台 agy 进程并无感切号，保留终端窗口',
+        'Exit agy process and switch cleanly without closing terminal'
+      )
     );
     closeAndSwitchBtn.style.cssText =
-      'height:30px;padding:0 13px;border-radius:8px;border:1px solid rgba(49,134,255,0.55);background:#3186ff;color:#ffffff;font-size:12px;font-weight:600;cursor:pointer;';
+      'height:30px;padding:0 13px;border-radius:8px;border:1px solid color-mix(in srgb, var(--primary, #2563eb) 55%, var(--border));background:var(--primary, #2563eb);color:var(--primary-foreground, #ffffff);font-size:12px;font-weight:600;cursor:pointer;';
     closeAndSwitchBtn.textContent = accLabel
       ? aT(`结束 CLI 并切至 ${accLabel}`, 'Close CLI & Switch')
       : aT('结束 CLI 并切换', 'Close CLI & Switch');
@@ -1596,7 +1696,10 @@ function openRunningTasksSwitchGuardModal(accountId, target, activeTasks = [], c
     const shouldCloseCli = () => Boolean(syncCloseCliCheckbox && syncCloseCliCheckbox.checked);
     const nowBtn = document.createElement('button');
     nowBtn.type = 'button';
-    nowBtn.title = aT('不重启进程原地切号，中断自动提醒', 'Switch in-place without restarting');
+    bindAccTooltip(
+      nowBtn,
+      aT('不重启进程原地切号，中断自动提醒', 'Switch in-place without restarting')
+    );
     nowBtn.style.cssText =
       'height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--border);background:var(--secondary);color:var(--foreground);font-size:12px;font-weight:500;cursor:pointer;';
     nowBtn.textContent = aT('立即无感热切', 'Hot-Switch Now');
@@ -1613,9 +1716,12 @@ function openRunningTasksSwitchGuardModal(accountId, target, activeTasks = [], c
 
     const waitBtn = document.createElement('button');
     waitBtn.type = 'button';
-    waitBtn.title = aT('当前运行任务结束后自动无感切号', 'Auto-switch once active tasks finish');
+    bindAccTooltip(
+      waitBtn,
+      aT('当前运行任务结束后自动无感切号', 'Auto-switch once active tasks finish')
+    );
     waitBtn.style.cssText =
-      'height:30px;padding:0 13px;border-radius:8px;border:1px solid rgba(49,134,255,0.55);background:#3186ff;color:#ffffff;font-size:12px;font-weight:600;cursor:pointer;';
+      'height:30px;padding:0 13px;border-radius:8px;border:1px solid color-mix(in srgb, var(--primary, #2563eb) 55%, var(--border));background:var(--primary, #2563eb);color:var(--primary-foreground, #ffffff);font-size:12px;font-weight:600;cursor:pointer;';
     waitBtn.textContent = accLabel
       ? aT(`跑完后切至 ${accLabel}`, `Switch When Done`)
       : aT('跑完后自动切换', 'Switch When Done');
@@ -1634,6 +1740,18 @@ function openRunningTasksSwitchGuardModal(accountId, target, activeTasks = [], c
   backdrop.addEventListener('mousedown', (e) => {
     if (e.target === backdrop) closeSwitchGuardModal();
   });
+
+  switchGuardEscHandler = (e) => {
+    if (e && e.key === 'Escape') {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof e.stopPropagation === 'function') e.stopPropagation();
+      closeSwitchGuardModal();
+    }
+  };
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('keydown', switchGuardEscHandler, true);
+  }
+
   document.body.appendChild(backdrop);
 }
 
@@ -2301,6 +2419,11 @@ ctx.syncPopoverActiveQuotaSlot = syncPopoverActiveQuotaSlot;
 
 function renderPopoverVaultSlot(slotEl) {
   if (!slotEl) return;
+  const prevListWrap =
+    typeof slotEl.querySelector === 'function'
+      ? slotEl.querySelector('[data-agyplus-role="popover-accounts-list"]')
+      : null;
+  const prevScrollTop = prevListWrap ? prevListWrap.scrollTop : 0;
   slotEl.innerHTML = '';
   syncPopoverActiveQuotaSlot();
 
@@ -2308,22 +2431,24 @@ function renderPopoverVaultSlot(slotEl) {
     const hj = vaultState.cliHijackAlert;
     const hBar = document.createElement('div');
     hBar.setAttribute('data-agyplus-role', 'cli-hijack-alert');
-    hBar.style.cssText =
-      'padding:7px 12px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(251,188,4,0.10);';
+    hBar.style.cssText = `padding:7px 12px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;background:${ACC_TONE.warnBg};`;
 
     const hLeft = document.createElement('div');
     hLeft.style.cssText = 'display:inline-flex;align-items:center;gap:5px;min-width:0;flex:1;';
-    hLeft.innerHTML = `<span style="font-size:11px;color:#fbbc04;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
-      aT(
-        `被 ${hj.cliCount} 个后台 CLI 刷回旧号`,
-        `Reverted by ${hj.cliCount} CLI(s)`
-      )
-    )}</span>${buildInfoIconHtml(
+    const hText = document.createElement('span');
+    hText.style.cssText = `font-size:11px;color:${ACC_TONE.warnFg};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
+    hText.textContent = aT(
+      `被 ${hj.cliCount} 个后台 CLI 刷回旧号`,
+      `Reverted by ${hj.cliCount} CLI(s)`
+    );
+    hLeft.appendChild(hText);
+    const hInfo = createInfoIconNode(
       aT(
         '后台 agy CLI 续期覆盖了系统凭据；点击右侧按钮可一键结束 CLI 并切回目标账号',
         'Background agy CLI token refresh overwrote the OS keyring; click to close CLI and switch back'
       )
-    )}`;
+    );
+    if (hInfo) hLeft.appendChild(hInfo);
 
     const hActions = document.createElement('div');
     hActions.style.cssText = 'display:inline-flex;align-items:center;gap:5px;flex-shrink:0;';
@@ -2331,7 +2456,7 @@ function renderPopoverVaultSlot(slotEl) {
     const fixBtn = document.createElement('button');
     fixBtn.type = 'button';
     fixBtn.style.cssText =
-      'height:21px;padding:0 7px;border-radius:5px;border:1px solid rgba(49,134,255,0.55);background:#3186ff;color:#ffffff;font-size:10.5px;font-weight:600;cursor:pointer;';
+      'height:21px;padding:0 7px;border-radius:5px;border:1px solid color-mix(in srgb, var(--primary, #2563eb) 55%, var(--border));background:var(--primary, #2563eb);color:var(--primary-foreground, #ffffff);font-size:10.5px;font-weight:600;cursor:pointer;';
     fixBtn.textContent = aT(`结束 CLI 并切回 ${hj.displayName}`, 'Close CLI & Switch');
     fixBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2341,12 +2466,14 @@ function renderPopoverVaultSlot(slotEl) {
       });
     });
 
+    const dismissTip = aT('忽略并保持当前账号', 'Dismiss');
     const dismissBtn = document.createElement('button');
     dismissBtn.type = 'button';
-    dismissBtn.title = aT('忽略并保持当前账号', 'Dismiss');
+    dismissBtn.setAttribute('aria-label', dismissTip);
+    bindAccTooltip(dismissBtn, dismissTip);
     dismissBtn.style.cssText =
-      'width:21px;height:21px;padding:0;border-radius:5px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);font-size:12px;cursor:pointer;';
-    dismissBtn.textContent = '×';
+      'width:21px;height:21px;padding:0;border-radius:5px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;';
+    dismissBtn.innerHTML = ACC_ICON_CLOSE_SVG;
     dismissBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       const { activeEmail: curEmail } = resolveActiveAccountContext();
@@ -2366,12 +2493,10 @@ function renderPopoverVaultSlot(slotEl) {
     const ps = vaultState.pendingSwitch;
     const pBar = document.createElement('div');
     pBar.setAttribute('data-agyplus-role', 'popover-pending-switch');
-    pBar.style.cssText =
-      'padding:7px 12px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(251,188,4,0.08);';
+    pBar.style.cssText = `padding:7px 12px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;background:${ACC_TONE.warnBg};`;
 
     const pLeft = document.createElement('span');
-    pLeft.style.cssText =
-      'font-size:11px;color:#fbbc04;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;';
+    pLeft.style.cssText = `font-size:11px;color:${ACC_TONE.warnFg};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;`;
     pLeft.textContent = aT(
       `待任务跑完切至 ${ps.displayName}`,
       `Queued switch: ${ps.displayName}`
@@ -2382,8 +2507,7 @@ function renderPopoverVaultSlot(slotEl) {
 
     const nowBtn = document.createElement('button');
     nowBtn.type = 'button';
-    nowBtn.style.cssText =
-      'height:21px;padding:0 7px;border-radius:5px;border:1px solid rgba(251,188,4,0.38);background:rgba(251,188,4,0.14);color:#fbbc04;font-size:10.5px;cursor:pointer;';
+    nowBtn.style.cssText = `height:21px;padding:0 7px;border-radius:5px;border:1px solid ${ACC_TONE.warnBorderColor};background:${ACC_TONE.warnBg};color:${ACC_TONE.warnFg};font-size:10.5px;font-weight:500;cursor:pointer;`;
     nowBtn.textContent = aT('立即热切', 'Now');
     nowBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2427,11 +2551,11 @@ function renderPopoverVaultSlot(slotEl) {
       const recBar = document.createElement('div');
       recBar.setAttribute('data-agyplus-role', 'popover-smart-recommend');
       recBar.style.cssText =
-        'padding:7px 12px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(16,185,129,0.05);';
+        'padding:7px 12px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;background:color-mix(in srgb, #10b981 5%, transparent);';
 
       const recLeft = document.createElement('div');
       recLeft.style.cssText = 'display:flex;align-items:center;gap:5px;min-width:0;flex:1;';
-      recLeft.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span style="font-size:11px;color:var(--muted-foreground);flex-shrink:0;">${esc(
+      recLeft.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="${ACC_TONE.successFg}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span style="font-size:11px;color:var(--muted-foreground);flex-shrink:0;">${esc(
         aT('智能推荐', 'Recommended')
       )}:</span><span style="font-size:11.5px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
         getDistinctAccountDisplayName(displayAcc)
@@ -2442,8 +2566,7 @@ function renderPopoverVaultSlot(slotEl) {
 
       if (alreadyOptimal) {
         const okBadge = document.createElement('span');
-        okBadge.style.cssText =
-          'font-size:10.5px;padding:1px 7px;border-radius:5px;background:rgba(0,185,92,0.15);color:#34d399;font-weight:600;';
+        okBadge.style.cssText = `font-size:10.5px;padding:1px 7px;border-radius:5px;background:${ACC_TONE.successBg};color:${ACC_TONE.successFg};font-weight:600;`;
         okBadge.textContent = aT('当前已最优', 'Optimal');
         recRight.appendChild(okBadge);
       } else {
@@ -2451,8 +2574,7 @@ function renderPopoverVaultSlot(slotEl) {
         const recBtn = document.createElement('button');
         recBtn.type = 'button';
         recBtn.disabled = Boolean(vaultState.switchingId);
-        recBtn.style.cssText =
-          'height:22px;padding:0 8px;border-radius:6px;border:1px solid rgba(52,211,153,0.42);background:rgba(16,185,129,0.16);color:#34d399;font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;';
+        recBtn.style.cssText = `height:22px;padding:0 8px;border-radius:6px;border:1px solid ${ACC_TONE.successBorderColor};background:${ACC_TONE.successBg};color:${ACC_TONE.successFg};font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;`;
         recBtn.textContent = isRecSwitching
           ? aT('切换中…', 'Switching…')
           : aT('切至该号', 'Switch');
@@ -2477,6 +2599,7 @@ function renderPopoverVaultSlot(slotEl) {
 
   if (switchableAccounts.length > 0) {
     const listWrap = document.createElement('div');
+    listWrap.setAttribute('data-agyplus-role', 'popover-accounts-list');
     listWrap.style.cssText =
       'padding:7px 8px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:6px;max-height:268px;overflow-y:auto;';
 
@@ -2487,9 +2610,9 @@ function renderPopoverVaultSlot(slotEl) {
 
       const rowCard = document.createElement('div');
       rowCard.style.cssText = `display:flex;flex-direction:column;gap:6px;padding:7px 9px;border-radius:9px;border:1px solid ${
-        isRecommendedBest ? 'rgba(52,211,153,0.34)' : 'var(--border)'
+        isRecommendedBest ? ACC_TONE.successBorderColor : 'var(--border)'
       };background:${
-        isRecommendedBest ? 'rgba(16,185,129,0.04)' : 'rgba(148,163,184,0.03)'
+        isRecommendedBest ? 'color-mix(in srgb, #10b981 5%, transparent)' : 'rgba(148,163,184,0.03)'
       };transition:background-color 140ms ease;`;
 
       const topLine = document.createElement('div');
@@ -2505,7 +2628,7 @@ function renderPopoverVaultSlot(slotEl) {
           )}</span>`
         : '';
       const cliOnlyBadge = acc.activeInCli
-        ? `<span style="font-size:10px;padding:0 4px;border-radius:4px;background:rgba(56,189,248,0.16);color:#38bdf8;flex-shrink:0;">CLI</span>`
+        ? `<span style="font-size:10px;padding:0 4px;border-radius:4px;background:${ACC_TONE.infoBg};color:${ACC_TONE.infoFg};font-weight:600;flex-shrink:0;">CLI</span>`
         : '';
 
       const isTos = isAccountTosRestricted(acc);
@@ -2513,7 +2636,7 @@ function renderPopoverVaultSlot(slotEl) {
       const tosBadgeHtml = isTos
         ? `<span data-agyplus-role="account-tos-badge" title="${esc(
             acc.statusMessage || acc.quota?.statusMessage || aT('账号已被上游风控受限', 'Account restricted by upstream')
-          )}" style="font-size:10px;padding:0 5px;border-radius:4px;background:rgba(252,65,61,0.18);color:#fc413d;border:1px solid rgba(252,65,61,0.34);font-weight:600;flex-shrink:0;">${aT(
+          )}" style="font-size:10px;padding:0 5px;border-radius:4px;background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};border:1px solid ${ACC_TONE.dangerBorderColor};font-weight:600;flex-shrink:0;">${aT(
             '风控受限',
             'Restricted'
           )}</span>`
@@ -2537,8 +2660,7 @@ function renderPopoverVaultSlot(slotEl) {
         const apBtn = document.createElement('button');
         apBtn.type = 'button';
         apBtn.setAttribute('data-agyplus-role', 'account-appeal-btn');
-        apBtn.style.cssText =
-          'height:23px;padding:0 8px;border-radius:6px;border:1px solid rgba(252,65,61,0.42);background:rgba(252,65,61,0.14);color:#fc413d;font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;';
+        apBtn.style.cssText = `height:23px;padding:0 8px;border-radius:6px;border:1px solid ${ACC_TONE.dangerBorderColor};background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;`;
         apBtn.textContent = aT('申诉', 'Appeal');
         apBtn.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -2577,6 +2699,9 @@ function renderPopoverVaultSlot(slotEl) {
       listWrap.appendChild(rowCard);
     }
     slotEl.appendChild(listWrap);
+    if (prevScrollTop > 0) {
+      listWrap.scrollTop = prevScrollTop;
+    }
   } else if (vaultState.loading && accounts.length === 0) {
     const loadingRow = document.createElement('div');
     loadingRow.style.cssText =
@@ -2587,10 +2712,9 @@ function renderPopoverVaultSlot(slotEl) {
     const errRow = document.createElement('button');
     errRow.type = 'button';
     errRow.setAttribute('data-agyplus-role', 'vault-bridge-retry');
-    errRow.title = vaultState.bridgeError;
-    errRow.style.cssText =
-      'width:100%;padding:9px 12px;border:0;border-top:1px solid var(--border);background:rgba(252,65,61,0.08);font-size:11px;color:#fc413d;text-align:center;cursor:pointer;';
-    errRow.textContent = aT('本地桥接连接异常，点击重试', 'Bridge connection failed; click to retry');
+    bindAccTooltip(errRow, vaultState.bridgeError);
+    errRow.style.cssText = `width:100%;padding:9px 12px;border:0;border-top:1px solid var(--border);background:${ACC_TONE.dangerBg};font-size:11px;color:${ACC_TONE.dangerFg};text-align:center;cursor:pointer;`;
+    errRow.textContent = aT('桌面服务未连接，点击重试', 'Desktop service unavailable; click to retry');
     errRow.addEventListener('click', (e) => {
       e.stopPropagation();
       ctx.fetchVaultAccounts(true);
@@ -2603,12 +2727,12 @@ function renderPopoverVaultSlot(slotEl) {
     const tone = banner ? banner.tone : 'info';
     const toneColor =
       tone === 'ok'
-        ? '#34d399'
+        ? ACC_TONE.successFg
         : tone === 'err'
-        ? '#fc413d'
+        ? ACC_TONE.dangerFg
         : tone === 'warn'
-        ? '#fbbc04'
-        : '#60a5fa';
+        ? ACC_TONE.warnFg
+        : ACC_TONE.accentFg;
     const bDiv = document.createElement('div');
     bDiv.style.cssText = `padding:7px 10px;border-top:1px solid var(--border);font-size:11px;line-height:15px;color:${toneColor};background:rgba(148,163,184,0.06);display:flex;flex-direction:column;gap:6px;`;
 
@@ -2663,8 +2787,8 @@ function renderPopoverVaultSlot(slotEl) {
       pasteInp.type = 'text';
       pasteInp.setAttribute('data-agyplus-role', 'oauth-inline-paste-input');
       pasteInp.placeholder = aT(
-        '回调失败时粘贴回调 URL 或 4/... 授权码',
-        'Paste callback URL or 4/... code if redirect fails'
+        '回调失败时粘贴回调链接或授权码',
+        'Paste callback URL or auth code if redirect fails'
       );
       pasteInp.spellcheck = false;
       pasteInp.autocomplete = 'off';
@@ -2685,8 +2809,7 @@ function renderPopoverVaultSlot(slotEl) {
       const submitBtn = document.createElement('button');
       submitBtn.type = 'button';
       submitBtn.setAttribute('data-agyplus-role', 'oauth-inline-paste-submit');
-      submitBtn.style.cssText =
-        'height:24px;padding:0 8px;border-radius:5px;border:1px solid rgba(49,134,255,0.45);background:rgba(49,134,255,0.18);color:#60a5fa;font-size:10.5px;font-weight:600;cursor:pointer;flex-shrink:0;';
+      submitBtn.style.cssText = `height:24px;padding:0 8px;border-radius:5px;border:${ACC_TONE.accentBorder};background:${ACC_TONE.accentBg};color:${ACC_TONE.accentFg};font-size:10.5px;font-weight:600;cursor:pointer;flex-shrink:0;`;
       submitBtn.textContent = aT('完成', 'Done');
       submitBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -2704,8 +2827,15 @@ function renderPopoverVaultSlot(slotEl) {
   }
 }
 
+function getPopoverHeaderBackground() {
+  return isAccColorfulMode()
+    ? 'linear-gradient(135deg,rgba(49,134,255,0.10) 0%,rgba(139,92,246,0.06) 100%)'
+    : 'var(--background)';
+}
+
 function renderPopoverProfileHeader(profileSec) {
   if (!profileSec) return;
+  profileSec.style.background = getPopoverHeaderBackground();
   profileSec.innerHTML = '';
   const { user, authService, activeVaultAcc, activeEmail, isSignedIn, avatarSource } =
     resolveActiveAccountContext();
@@ -2730,7 +2860,7 @@ function renderPopoverProfileHeader(profileSec) {
     activeVaultAcc?.tierName || user?.userTier?.description || ''
   );
   const activeBadgeHtml = isSignedIn
-    ? `<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(0,185,92,0.16);color:#34d399;font-weight:600;flex-shrink:0;">${aT(
+    ? `<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:${ACC_TONE.successBg};color:${ACC_TONE.successFg};font-weight:600;flex-shrink:0;">${aT(
         '当前',
         'Active'
       )}</span>`
@@ -2742,7 +2872,7 @@ function renderPopoverProfileHeader(profileSec) {
         activeVaultAcc?.statusMessage ||
           activeVaultAcc?.quota?.statusMessage ||
           aT('账号已被上游风控受限', 'Account restricted by upstream')
-      )}" style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(252,65,61,0.18);color:#fc413d;border:1px solid rgba(252,65,61,0.34);font-weight:600;flex-shrink:0;">${aT(
+      )}" style="font-size:10px;padding:1px 5px;border-radius:4px;background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};border:1px solid ${ACC_TONE.dangerBorderColor};font-weight:600;flex-shrink:0;">${aT(
         '风控受限',
         'Restricted'
       )}</span>`
@@ -2750,7 +2880,7 @@ function renderPopoverProfileHeader(profileSec) {
   const cliSyncHtml = activeVaultAcc?.activeInCli
     ? `<span title="${esc(
         aT('agy CLI 当前同步使用此账号', 'Active in agy CLI')
-      )}" style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(56,189,248,0.16);color:#38bdf8;font-weight:600;flex-shrink:0;">CLI</span>`
+      )}" style="font-size:10px;padding:1px 5px;border-radius:4px;background:${ACC_TONE.infoBg};color:${ACC_TONE.infoFg};font-weight:600;flex-shrink:0;">CLI</span>`
     : '';
   nameRow.innerHTML = `<span style="font-size:13px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
     displayName
@@ -2770,8 +2900,7 @@ function renderPopoverProfileHeader(profileSec) {
       const apBtn = document.createElement('button');
       apBtn.type = 'button';
       apBtn.setAttribute('data-agyplus-role', 'account-appeal-btn');
-      apBtn.style.cssText =
-        'height:18px;padding:0 6px;border-radius:4px;border:1px solid rgba(252,65,61,0.42);background:rgba(252,65,61,0.14);color:#fc413d;font-size:10px;font-weight:600;cursor:pointer;flex-shrink:0;';
+      apBtn.style.cssText = `height:18px;padding:0 6px;border-radius:4px;border:1px solid ${ACC_TONE.dangerBorderColor};background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};font-size:10px;font-weight:600;cursor:pointer;flex-shrink:0;`;
       apBtn.textContent = aT('申诉', 'Appeal');
       apBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -2793,8 +2922,8 @@ function renderPopoverProfileHeader(profileSec) {
     btn.type = 'button';
     btn.disabled = disabled;
     btn.setAttribute('data-agyplus-role', role);
-    btn.title = tip;
     btn.setAttribute('aria-label', tip);
+    bindAccTooltip(btn, tip);
     const baseBg = activeColor ? 'rgba(148,163,184,0.16)' : 'rgba(148,163,184,0.10)';
     const baseBorder = activeColor ? 'rgba(148,163,184,0.38)' : 'var(--border)';
     btn.style.cssText = `width:26px;height:26px;padding:0;border-radius:7px;border:1px solid ${baseBorder};background:${baseBg};color:${
@@ -2825,7 +2954,7 @@ function renderPopoverProfileHeader(profileSec) {
     role: 'popover-add-account-btn',
     tip: aT('免退号添加新账号 (OAuth)', 'Add Account Without Logout'),
     svgHtml: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
-    activeColor: isOAuthActive ? '#38bdf8' : '',
+    activeColor: isOAuthActive ? ACC_TONE.infoFg : '',
     onClick: () => {
       ctx.startZeroLogoutOAuth({ openBrowser: true });
     }
@@ -2838,7 +2967,7 @@ function renderPopoverProfileHeader(profileSec) {
       ? aT('正在刷新全量配额…', 'Refreshing All Quotas…')
       : aT('刷新全部账号配额', 'Refresh All Account Quotas'),
     svgHtml: `<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>`,
-    activeColor: isRefreshingAll ? '#34d399' : '',
+    activeColor: isRefreshingAll ? ACC_TONE.successFg : '',
     disabled: isRefreshingAll,
     onClick: () => {
       ctx.refreshAllVaultQuotas('');
@@ -2869,9 +2998,9 @@ function renderPopoverProfileHeader(profileSec) {
     const signInBtn = document.createElement('button');
     signInBtn.type = 'button';
     signInBtn.setAttribute('data-agyplus-role', 'popover-native-signin-btn');
-    signInBtn.title = aT('唤起 Antigravity 原生登录流程', 'Launch native Antigravity sign-in');
+    bindAccTooltip(signInBtn, aT('唤起 Antigravity 原生登录流程', 'Launch native Antigravity sign-in'));
     signInBtn.style.cssText =
-      'height:26px;padding:0 9px;border-radius:7px;border:1px solid rgba(49,134,255,0.55);background:#3186ff;color:#ffffff;font-size:11.5px;font-weight:600;cursor:pointer;flex-shrink:0;';
+      'height:26px;padding:0 9px;border-radius:7px;border:1px solid color-mix(in srgb, var(--primary, #2563eb) 55%, var(--border));background:var(--primary, #2563eb);color:var(--primary-foreground, #ffffff);font-size:11.5px;font-weight:600;cursor:pointer;flex-shrink:0;';
     signInBtn.textContent = aT('登录', 'Sign In');
     signInBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2888,6 +3017,23 @@ function renderPopoverProfileHeader(profileSec) {
   profileSec.appendChild(infoCol);
   profileSec.appendChild(headerActions);
 }
+
+let accountPopoverEscHandler = null;
+const prevCloseAccountPopover =
+  typeof ctx.closeAccountPopover === 'function' ? ctx.closeAccountPopover : null;
+
+ctx.closeAccountPopover = function closeAccountPopover() {
+  if (accountPopoverEscHandler && typeof window.removeEventListener === 'function') {
+    window.removeEventListener('keydown', accountPopoverEscHandler, true);
+    accountPopoverEscHandler = null;
+  }
+  if (prevCloseAccountPopover) {
+    prevCloseAccountPopover();
+  }
+  document
+    .querySelectorAll(`[data-agyplus-ext="${ACCOUNT_POPOVER_EXT}"]`)
+    .forEach((el) => el.remove());
+};
 
 ctx.openAccountPopover = function openAccountPopover(anchorEl) {
   if (ctx.hostMode === 'web' || !ctx.state || !ctx.state.bridgePort) {
@@ -2911,7 +3057,7 @@ ctx.openAccountPopover = function openAccountPopover(anchorEl) {
   card.setAttribute('data-browser-occluder', 'true');
   card.className =
     'bg-background text-foreground border border-border shadow-2xl overflow-hidden flex flex-col select-none animate-modalScaleIn';
-  card.style.cssText = `position:fixed;width:${cardWidth}px;border-radius:12px;font-size:13px;line-height:18px;z-index:5101;box-shadow:0 22px 50px -10px rgba(0,0,0,0.58);`;
+  card.style.cssText = `position:fixed;width:${cardWidth}px;border-radius:12px;font-size:13px;line-height:18px;z-index:5101;box-shadow:0 18px 42px -10px rgba(0,0,0,0.28);`;
 
   const rect = anchorEl
     ? anchorEl.getBoundingClientRect()
@@ -2923,8 +3069,7 @@ ctx.openAccountPopover = function openAccountPopover(anchorEl) {
 
   const profileSec = document.createElement('div');
   profileSec.setAttribute('data-agyplus-role', 'popover-profile-header');
-  profileSec.style.cssText =
-    'padding:12px;display:flex;align-items:center;gap:10px;background:linear-gradient(135deg,rgba(49,134,255,0.10) 0%,rgba(139,92,246,0.06) 100%);';
+  profileSec.style.cssText = `padding:12px;display:flex;align-items:center;gap:10px;background:${getPopoverHeaderBackground()};`;
   renderPopoverProfileHeader(profileSec);
   card.appendChild(profileSec);
 
@@ -2963,6 +3108,16 @@ ctx.openAccountPopover = function openAccountPopover(anchorEl) {
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) ctx.closeAccountPopover();
   });
+
+  accountPopoverEscHandler = (e) => {
+    if (e && e.key === 'Escape') {
+      ctx.closeAccountPopover();
+    }
+  };
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('keydown', accountPopoverEscHandler, true);
+  }
+
   document.body.appendChild(overlay);
 
   ctx.fetchVaultAccounts(true).then(() => maybeTriggerOnOpenStaleQuotaRefresh());
@@ -2983,46 +3138,66 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     ui.GROUP_ITEM_CLS ||
     'inline-flex items-center justify-center transition-colors text-secondary-foreground outline-none cursor-pointer border-none shrink-0 select-none h-full hover:text-foreground data-[pressed]:bg-secondary data-[pressed]:text-foreground text-xs px-2 rounded-md gap-1.5 tabular-nums';
 
-  const root = document.createElement('div');
-  root.setAttribute('data-agyplus-role', 'accounts-tab-root');
-  root.className = 'p-5 flex flex-col gap-3.5 w-full';
+  const buildPageShell = (titleText, rightAction, titleInfoTooltip) => {
+    let outer;
+    let sections;
+    if (typeof ui.createPageShell === 'function') {
+      const shell = ui.createPageShell(titleText, rightAction);
+      outer = shell.outer;
+      sections = shell.sections;
+      const hdr = outer.querySelector('[data-agyplus-role="page-header"]');
+      const h2 = hdr ? hdr.querySelector('h2') : null;
+      if (hdr && h2 && titleInfoTooltip) {
+        const titleLeft = document.createElement('div');
+        titleLeft.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;flex:1;';
+        h2.className = 'text-xl m-0 font-medium truncate text-foreground';
+        hdr.insertBefore(titleLeft, h2);
+        titleLeft.appendChild(h2);
+        const infoNode = createInfoIconNode(titleInfoTooltip);
+        if (infoNode) titleLeft.appendChild(infoNode);
+      }
+    } else {
+      outer = document.createElement('div');
+      outer.className = 'p-5 flex flex-col gap-3.5 w-full';
+      const hdr = document.createElement('div');
+      hdr.setAttribute('data-agyplus-role', 'page-header');
+      hdr.className = 'flex items-center justify-between gap-2 select-none';
+      hdr.style.paddingRight = '36px';
+
+      const titleLeft = document.createElement('div');
+      titleLeft.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;flex:1;';
+      const h2 = document.createElement('h2');
+      h2.className = 'text-xl m-0 font-medium truncate text-foreground';
+      h2.textContent = titleText;
+      titleLeft.appendChild(h2);
+      if (titleInfoTooltip) {
+        const infoNode = createInfoIconNode(titleInfoTooltip);
+        if (infoNode) titleLeft.appendChild(infoNode);
+      }
+      hdr.appendChild(titleLeft);
+      if (rightAction) hdr.appendChild(rightAction);
+
+      sections = document.createElement('div');
+      sections.className = 'space-y-6';
+      outer.appendChild(hdr);
+      outer.appendChild(sections);
+    }
+    outer.setAttribute('data-agyplus-role', 'accounts-tab-root');
+    return { outer, sections };
+  };
 
   if (ctx.hostMode === 'web' || !ctx.state.bridgePort) {
-    const header = document.createElement('div');
-    header.setAttribute('data-agyplus-role', 'page-header');
-    header.className = 'flex items-center justify-between gap-2 select-none';
-    header.style.paddingRight = '36px';
-    header.innerHTML = `<h2 class="text-xl m-0 font-medium text-foreground">${esc(
-      aT('账号管理', 'Accounts')
-    )}</h2>`;
+    const { outer, sections } = buildPageShell(aT('账号管理', 'Accounts'));
     const emptyCard = document.createElement('div');
     emptyCard.className = 'agy-card rounded-xl border border-border p-4 text-xs text-muted-foreground';
     emptyCard.textContent = aT(
       '基于安全隔离策略，多账号凭证保险库仅允许在桌面客户端本地访问，跨端网关已自动拦截凭证接口。',
       'For security isolation, the multi-account credential vault is strictly restricted to local desktop sessions.'
     );
-    root.appendChild(header);
-    root.appendChild(emptyCard);
-    container.appendChild(root);
+    sections.appendChild(emptyCard);
+    container.appendChild(outer);
     return;
   }
-
-  // Header row (strictly no subtitle paragraph; technical details placed in info icon tooltip)
-  const headerRow = document.createElement('div');
-  headerRow.setAttribute('data-agyplus-role', 'page-header');
-  headerRow.className = 'flex items-center justify-between gap-2 select-none';
-  headerRow.style.paddingRight = '36px';
-
-  const titleLeft = document.createElement('div');
-  titleLeft.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;';
-  titleLeft.innerHTML = `<h2 class="text-xl m-0 font-medium truncate text-foreground">${esc(
-    aT('账号管理', 'Accounts')
-  )}</h2>${buildInfoIconHtml(
-    aT(
-      '本机 AES-256 加密存储，支持免退号授权与热切；配额仅在手动点击刷新时串行查询，自动隔离风控受限账号以保障账号合规安全',
-      'Local AES-256 vault with hot-switch; manual-only serial quota checks & restricted-account quarantine for account safety'
-    )
-  )}`;
 
   const toolbarRight = document.createElement('div');
   toolbarRight.style.cssText = 'display:flex;align-items:center;gap:6px;flex-shrink:0;';
@@ -3032,26 +3207,26 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
   refreshBtn.disabled = vaultState.refreshingAll;
   refreshBtn.title = aT('刷新全部启用账号配额', 'Refresh all enabled accounts');
   refreshBtn.className =
-    'agy-button agy-button-sm inline-flex items-center justify-center h-7 px-2.5 text-xs font-medium rounded-lg border border-border bg-secondary/40 text-foreground hover:bg-secondary cursor-pointer transition-colors gap-1';
-  refreshBtn.textContent = vaultState.refreshingAll
-    ? aT('刷新中…', 'Refreshing…')
-    : aT('↻ 刷新配额', '↻ Refresh');
+    'agy-button agy-button-sm inline-flex items-center justify-center h-7 px-2.5 text-xs font-medium rounded-lg border border-border bg-secondary/40 text-foreground hover:bg-secondary cursor-pointer transition-colors gap-1.5';
+  refreshBtn.innerHTML = `${ACC_ICON_REFRESH_SVG}<span>${esc(
+    vaultState.refreshingAll ? aT('刷新中…', 'Refreshing…') : aT('刷新配额', 'Refresh')
+  )}</span>`;
   refreshBtn.addEventListener('click', () => ctx.refreshAllVaultQuotas(''));
 
   const addToggleBtn = document.createElement('button');
   addToggleBtn.type = 'button';
   addToggleBtn.className =
-    'agy-button agy-button-sm inline-flex items-center justify-center h-7 px-2.5 text-xs font-medium rounded-lg cursor-pointer transition-colors gap-1';
+    'agy-button agy-button-sm inline-flex items-center justify-center h-7 px-2.5 text-xs font-medium rounded-lg cursor-pointer transition-colors gap-1.5';
   addToggleBtn.style.border = vaultState.addDrawerOpen
     ? '1px solid var(--border)'
-    : '1px solid rgba(49, 134, 255, 0.45)';
+    : ACC_TONE.accentBorder;
   addToggleBtn.style.background = vaultState.addDrawerOpen
     ? 'var(--secondary)'
-    : 'rgba(49, 134, 255, 0.16)';
-  addToggleBtn.style.color = vaultState.addDrawerOpen ? 'var(--foreground)' : '#60a5fa';
-  addToggleBtn.textContent = vaultState.addDrawerOpen
-    ? aT('收起面板', 'Hide Add')
-    : aT('+ 添加 / 导入', '+ Add / Import');
+    : ACC_TONE.accentBg;
+  addToggleBtn.style.color = vaultState.addDrawerOpen ? 'var(--foreground)' : ACC_TONE.accentFg;
+  addToggleBtn.innerHTML = vaultState.addDrawerOpen
+    ? `${ACC_ICON_CHEVRON_UP_SVG}<span>${esc(aT('收起面板', 'Hide Add'))}</span>`
+    : `${ACC_ICON_PLUS_SVG}<span>${esc(aT('添加 / 导入', 'Add / Import'))}</span>`;
   addToggleBtn.addEventListener('click', () => {
     vaultState.addDrawerOpen = !vaultState.addDrawerOpen;
     notifyAccountViewsUpdated();
@@ -3059,37 +3234,49 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
 
   toolbarRight.appendChild(refreshBtn);
   toolbarRight.appendChild(addToggleBtn);
-  headerRow.appendChild(titleLeft);
-  headerRow.appendChild(toolbarRight);
-  root.appendChild(headerRow);
+
+  // Header row (strictly no subtitle paragraph; technical details placed in info icon tooltip)
+  const { outer: root, sections } = buildPageShell(
+    aT('账号管理', 'Accounts'),
+    toolbarRight,
+    aT(
+      '本机 AES-256 加密存储，支持免退号授权与热切；配额仅在手动点击刷新时串行查询，自动隔离风控受限账号以保障账号合规安全',
+      'Local AES-256 vault with hot-switch; manual-only serial quota checks & restricted-account quarantine for account safety'
+    )
+  );
 
   // Active status / OAuth session / CLI hijack recovery / Pending auto-switch banner
   const activeBanner = getActiveBanner();
+  const bannerStack = document.createElement('div');
+  bannerStack.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+
   if (vaultState.cliHijackAlert) {
     const hj = vaultState.cliHijackAlert;
     const hjBox = document.createElement('div');
     hjBox.setAttribute('data-agyplus-role', 'cli-hijack-alert');
-    hjBox.style.cssText =
-      'padding:8px 12px;border-radius:10px;border:1px solid rgba(251,188,4,0.38);background:rgba(251,188,4,0.09);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;';
+    hjBox.style.cssText = `padding:8px 12px;border-radius:10px;border:1px solid ${ACC_TONE.warnBorderColor};background:${ACC_TONE.warnBg};display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;`;
     const hjLeft = document.createElement('div');
     hjLeft.style.cssText = 'display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;';
-    hjLeft.innerHTML = `<span style="color:#fbbc04;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
-      aT(
-        `检测到 ${hj.cliCount} 个后台 agy CLI 续期将账号刷回旧号`,
-        `Reverted by ${hj.cliCount} background agy CLI token refresh(es)`
-      )
-    )}</span>${buildInfoIconHtml(
+    const hjText = document.createElement('span');
+    hjText.style.cssText = `color:${ACC_TONE.warnFg};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
+    hjText.textContent = aT(
+      `检测到 ${hj.cliCount} 个后台 agy CLI 续期将账号刷回旧号`,
+      `Reverted by ${hj.cliCount} background agy CLI token refresh(es)`
+    );
+    hjLeft.appendChild(hjText);
+    const hjInfo = createInfoIconNode(
       aT(
         '结束 CLI 仅退出 agy 进程，不会关闭终端窗口',
         'Closing exits agy process only without closing your terminal'
       )
-    )}`;
+    );
+    if (hjInfo) hjLeft.appendChild(hjInfo);
     const hjBtns = document.createElement('div');
     hjBtns.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-shrink:0;';
     const hjFix = document.createElement('button');
     hjFix.type = 'button';
     hjFix.style.cssText =
-      'height:24px;padding:0 9px;border-radius:6px;border:1px solid rgba(49,134,255,0.55);background:#3186ff;color:#ffffff;font-size:11px;font-weight:600;cursor:pointer;';
+      'height:24px;padding:0 9px;border-radius:6px;border:1px solid color-mix(in srgb, var(--primary, #2563eb) 55%, var(--border));background:var(--primary, #2563eb);color:var(--primary-foreground, #ffffff);font-size:11px;font-weight:600;cursor:pointer;';
     hjFix.textContent = aT(`结束 CLI 并切回 ${hj.displayName}`, `Close CLI & Switch to ${hj.displayName}`);
     hjFix.addEventListener('click', () => {
       ctx.triggerSeamlessAccountSwitch(hj.accountId, 'both', {
@@ -3112,15 +3299,14 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     hjBtns.appendChild(hjDismiss);
     hjBox.appendChild(hjLeft);
     hjBox.appendChild(hjBtns);
-    root.appendChild(hjBox);
+    bannerStack.appendChild(hjBox);
   }
   if (vaultState.pendingSwitch) {
     const ps = vaultState.pendingSwitch;
     const psBox = document.createElement('div');
-    psBox.style.cssText =
-      'padding:8px 12px;border-radius:10px;border:1px solid rgba(251,188,4,0.34);background:rgba(251,188,4,0.08);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;';
+    psBox.style.cssText = `padding:8px 12px;border-radius:10px;border:1px solid ${ACC_TONE.warnBorderColor};background:${ACC_TONE.warnBg};display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;`;
     const psText = document.createElement('span');
-    psText.style.cssText = 'color:#fbbc04;min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    psText.style.cssText = `color:${ACC_TONE.warnFg};min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
     psText.textContent = aT(
       `已预约：待当前运行任务跑完后自动切换至 ${ps.displayName}`,
       `Queued: will auto-switch to ${ps.displayName} once active tasks complete`
@@ -3129,8 +3315,7 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     psBtns.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-shrink:0;';
     const psNow = document.createElement('button');
     psNow.type = 'button';
-    psNow.style.cssText =
-      'height:24px;padding:0 8px;border-radius:6px;border:1px solid rgba(251,188,4,0.42);background:rgba(251,188,4,0.14);color:#fbbc04;font-size:11px;cursor:pointer;';
+    psNow.style.cssText = `height:24px;padding:0 8px;border-radius:6px;border:1px solid ${ACC_TONE.warnBorderColor};background:${ACC_TONE.warnBg};color:${ACC_TONE.warnFg};font-size:11px;font-weight:500;cursor:pointer;`;
     psNow.textContent = aT('立即热切', 'Switch Now');
     psNow.addEventListener('click', () => {
       ctx.triggerSeamlessAccountSwitch(ps.accountId, ps.target, {
@@ -3150,12 +3335,11 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     psBtns.appendChild(psCancel);
     psBox.appendChild(psText);
     psBox.appendChild(psBtns);
-    root.appendChild(psBox);
+    bannerStack.appendChild(psBox);
   }
   if (vaultState.oauthSession || activeBanner) {
     const statusBox = document.createElement('div');
-    statusBox.style.cssText =
-      'padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(49,134,255,0.07);display:flex;flex-direction:column;gap:8px;font-size:12px;';
+    statusBox.style.cssText = `padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:${ACC_TONE.accentCardBg};display:flex;flex-direction:column;gap:8px;font-size:12px;`;
 
     const topRow = document.createElement('div');
     topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
@@ -3164,7 +3348,13 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     msgSpan.style.cssText = 'min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;';
     const tone = activeBanner ? activeBanner.tone : 'info';
     msgSpan.style.color =
-      tone === 'ok' ? '#34d399' : tone === 'err' ? '#fc413d' : tone === 'warn' ? '#fbbc04' : '#60a5fa';
+      tone === 'ok'
+        ? ACC_TONE.successFg
+        : tone === 'err'
+        ? ACC_TONE.dangerFg
+        : tone === 'warn'
+        ? ACC_TONE.warnFg
+        : ACC_TONE.accentFg;
     msgSpan.textContent =
       (activeBanner && activeBanner.text) ||
       aT('正在等待浏览器完成 Google OAuth 授权…', 'Waiting for Google OAuth completion in browser…');
@@ -3205,8 +3395,8 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
       pasteInp.type = 'text';
       pasteInp.setAttribute('data-agyplus-role', 'oauth-inline-paste-input');
       pasteInp.placeholder = aT(
-        '若浏览器回调失败，请粘贴回调 URL 或 4/... 授权码',
-        'If redirect fails, paste callback URL or 4/... code'
+        '若浏览器回调失败，请粘贴回调链接或授权码',
+        'If redirect fails, paste callback URL or auth code'
       );
       pasteInp.spellcheck = false;
       pasteInp.autocomplete = 'off';
@@ -3225,8 +3415,7 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
       const submitBtn = document.createElement('button');
       submitBtn.type = 'button';
       submitBtn.setAttribute('data-agyplus-role', 'oauth-inline-paste-submit');
-      submitBtn.style.cssText =
-        'height:26px;padding:0 10px;border-radius:6px;border:1px solid rgba(49,134,255,0.45);background:rgba(49,134,255,0.18);color:#60a5fa;font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;';
+      submitBtn.style.cssText = `height:26px;padding:0 10px;border-radius:6px;border:${ACC_TONE.accentBorder};background:${ACC_TONE.accentBg};color:${ACC_TONE.accentFg};font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;`;
       submitBtn.textContent = aT('完成授权', 'Complete');
       submitBtn.addEventListener('click', () => {
         submitManualOAuthPayload(pasteInp.value, () => {
@@ -3239,7 +3428,10 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
       statusBox.appendChild(pasteRow);
     }
 
-    root.appendChild(statusBox);
+    bannerStack.appendChild(statusBox);
+  }
+  if (bannerStack.childNodes.length > 0) {
+    sections.appendChild(bannerStack);
   }
 
   // Collapsible Onboarding / Import / Export Drawer
@@ -3254,8 +3446,8 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
         ctx.closeModal?.();
         activeCtxNow.authService.showLoginFlow();
       });
-      nativeBtn.style.borderColor = 'rgba(49,134,255,0.5)';
-      nativeBtn.style.color = '#60a5fa';
+      nativeBtn.style.borderColor = ACC_TONE.accentBorderColor;
+      nativeBtn.style.color = ACC_TONE.accentFg;
       oauthCtrl.appendChild(nativeBtn);
     }
     const openBrBtn = ui.createActionButton(aT('打开浏览器登录', 'Browser Sign-In'), () => {
@@ -3284,14 +3476,14 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     importInput.type = 'text';
     importInput.setAttribute('data-agyplus-role', 'account-import-input');
     importInput.placeholder = aT(
-      '回调 URL / 4/... / 1//... / JSON',
-      'Callback URL / 4/... / 1//... / JSON'
+      '粘贴回调链接、令牌或 JSON 备份',
+      'Paste callback URL, token, or JSON backup'
     );
     importInput.spellcheck = false;
     importInput.autocomplete = 'off';
     importInput.className =
       'rounded-md border border-border bg-secondary/40 text-foreground outline-none focus:border-primary transition-colors font-mono';
-    importInput.style.cssText = 'width:196px;height:28px;padding:0 8px;font-size:11px;';
+    importInput.style.cssText = 'width:210px;height:28px;padding:0 8px;font-size:11px;';
 
     const submitImport = () =>
       submitManualOAuthPayload(importInput.value, () => {
@@ -3312,8 +3504,8 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
         aT('手动回调 / 凭证导入', 'Import Token / JSON'),
         importCtrl,
         aT(
-          '可粘贴回调地址、令牌或 JSON 备份',
-          'Paste callback URL, refresh_token, or JSON backup'
+          '可粘贴回调链接、令牌或 JSON 备份',
+          'Paste callback URL, token, or JSON backup'
         )
       )
     );
@@ -3337,8 +3529,8 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
       }
     );
     if (isConfirmingSens) {
-      expFullBtn.style.borderColor = 'rgba(251,188,4,0.5)';
-      expFullBtn.style.color = '#fbbc04';
+      expFullBtn.style.borderColor = ACC_TONE.warnBorderColor;
+      expFullBtn.style.color = ACC_TONE.warnFg;
     }
     exportCtrl.appendChild(expSafeBtn);
     exportCtrl.appendChild(expFullBtn);
@@ -3354,98 +3546,7 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
       )
     );
 
-    root.appendChild(addSec.sec);
-  }
-
-  // Switch Scope Bar + Smart Recommendation Strip
-  const ctrlCard = document.createElement('div');
-  ctrlCard.className =
-    'agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border';
-
-  const scopeGroup = document.createElement('div');
-  scopeGroup.setAttribute('role', 'group');
-  scopeGroup.className = GROUP_WRAP_CLS;
-  for (const opt of [
-    { value: 'both', label: aT('桌面 + CLI', 'Desktop + CLI') },
-    { value: 'desktop', label: aT('仅桌面端', 'Desktop Only') },
-    { value: 'cli', label: aT('仅 CLI', 'CLI Only') }
-  ]) {
-    const active = vaultState.switchScope === opt.value;
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = GROUP_ITEM_CLS;
-    b.setAttribute('aria-pressed', String(active));
-    if (active) b.setAttribute('data-pressed', '');
-    b.textContent = opt.label;
-    b.addEventListener('click', () => {
-      vaultState.switchScope = opt.value;
-      notifyAccountViewsUpdated();
-    });
-    scopeGroup.appendChild(b);
-  }
-
-  if (typeof ui.createRow === 'function') {
-    ctrlCard.appendChild(
-      ui.createRow(
-        aT('默认切号作用范围', 'Switch Target Scope'),
-        scopeGroup,
-        aT(
-          '可同时热切桌面端与 CLI，或仅切换 CLI 凭证',
-          'Switch Desktop + CLI together, or CLI credentials only'
-        )
-      )
-    );
-
-    if (typeof ui.createSwitch === 'function') {
-      const sharedEnabled = ctx.state.sharedBrowserSessionEnabled !== false;
-      const sharedCtrl = document.createElement('div');
-      sharedCtrl.style.cssText = 'display:flex;align-items:center;gap:8px;flex-shrink:0;';
-
-      const partTag = document.createElement('code');
-      partTag.style.cssText = `font-size:10.5px;line-height:16px;padding:1px 6px;border-radius:5px;border:1px solid var(--border);background:rgba(148,163,184,0.08);color:${
-        sharedEnabled ? '#34d399' : 'var(--muted-foreground)'
-      };user-select:text;`;
-      partTag.textContent = SHARED_BROWSER_PARTITION;
-
-      const sw = ui.createSwitch(sharedEnabled, (next) => {
-        ctx.updateSetting({ sharedBrowserSessionEnabled: next });
-        notifyAccountViewsUpdated();
-      });
-      sw.setAttribute('data-agyplus-role', 'shared-browser-switch');
-
-      sharedCtrl.appendChild(partTag);
-      sharedCtrl.appendChild(sw);
-
-      ctrlCard.appendChild(
-        ui.createRow(
-          aT('共享内置浏览器登录态', 'Shared Browser Sign-In'),
-          sharedCtrl,
-          aT(
-            '切号后内置浏览器保持网站登录态与历史记录',
-            'Keep built-in browser site sessions across switches'
-          )
-        )
-      );
-
-      const isGatewayClient = Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__);
-      const lowQuotaCtrl =
-        isGatewayClient && typeof ui.createHostControlledBadge === 'function'
-          ? ui.createHostControlledBadge()
-          : ui.createSwitch(ctx.state.quotaSwitchBannerEnabled !== false, (next) => {
-              ctx.updateSetting({ quotaSwitchBannerEnabled: next });
-              notifyAccountViewsUpdated();
-            });
-      ctrlCard.appendChild(
-        ui.createRow(
-          aT('配额不足时推荐切换最佳账号', 'Suggest Account Switch on Low Quota'),
-          lowQuotaCtrl,
-          aT(
-            '当前池余量低于 15% 时提示一键热切最佳账号',
-            'Recommend best account when pool quota drops below 15%'
-          )
-        )
-      );
-    }
+    sections.appendChild(addSec.sec);
   }
 
   const accounts = vaultState.accounts || [];
@@ -3454,6 +3555,16 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
   const bestOverall = accounts.find((a) => a.id === vaultState.recommendedAccountId) || null;
   const switchCandidate = accounts.find((a) => a.id === vaultState.switchCandidateId) || null;
 
+  // Primary section: Account Matrix List (+ compact smart recommendation strip when >= 2 accounts)
+  const listSec = document.createElement('div');
+  listSec.className = 'space-y-2.5';
+  const listHeader = document.createElement('div');
+  listHeader.style.cssText = 'display:flex;align-items:center;justify-content:space-between;';
+  listHeader.innerHTML = `<h3 class="m-0 text-sm font-medium text-foreground">${esc(
+    `${aT('已纳管账号', 'Managed Accounts')} (${accounts.length})`
+  )}</h3>`;
+  listSec.appendChild(listHeader);
+
   if (accounts.length >= 2 && (switchCandidate || bestOverall)) {
     const alreadyOptimal = Boolean(
       hostSignedIn &&
@@ -3461,14 +3572,34 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
         (activeDesktopId ? bestOverall.id === activeDesktopId : bestOverall.activeInDesktop)
     );
     const displayAcc = alreadyOptimal ? bestOverall : bestOverall || switchCandidate;
+
+    const recStrip = document.createElement('div');
+    recStrip.className = 'agy-card rounded-xl border border-border';
+    recStrip.style.cssText =
+      'padding:9px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;background:rgba(148,163,184,0.04);';
+
+    const recLeft = document.createElement('div');
+    recLeft.style.cssText = 'display:inline-flex;align-items:center;gap:5px;min-width:0;';
+    const recTitle = document.createElement('span');
+    recTitle.style.cssText = 'font-size:12px;font-weight:500;color:var(--muted-foreground);white-space:nowrap;';
+    recTitle.textContent = aT('智能推荐最佳账号', 'Recommended Account');
+    recLeft.appendChild(recTitle);
+    const recInfo = createInfoIconNode(
+      aT(
+        '综合订阅等级、双池有效余量与临期重置优先评分',
+        'Scored by tier, dual-pool quota & reset urgency'
+      )
+    );
+    if (recInfo) recLeft.appendChild(recInfo);
+
     const recRight = document.createElement('div');
     recRight.setAttribute('data-agyplus-role', 'accounts-tab-smart-recommend');
-    recRight.style.cssText = 'display:flex;align-items:center;gap:8px;';
+    recRight.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;';
 
     if (displayAcc) {
       const accBadge = document.createElement('div');
       accBadge.style.cssText = 'display:inline-flex;align-items:center;gap:6px;min-width:0;';
-      accBadge.innerHTML = `${renderAccAvatar(displayAcc, 20)}<span style="font-size:12px;font-weight:600;color:var(--foreground);">${esc(
+      accBadge.innerHTML = `${renderAccAvatar(displayAcc, 20)}<span style="font-size:12px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
         getDistinctAccountDisplayName(displayAcc)
       )}</span>${renderTierBadgeHtml(displayAcc.tier, displayAcc.tierName)}`;
       recRight.appendChild(accBadge);
@@ -3476,46 +3607,25 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
 
     if (alreadyOptimal) {
       const okTag = document.createElement('span');
-      okTag.style.cssText =
-        'font-size:11px;padding:2px 8px;border-radius:6px;background:rgba(0,185,92,0.15);color:#34d399;font-weight:600;';
+      okTag.style.cssText = `font-size:11px;padding:2px 8px;border-radius:6px;background:${ACC_TONE.successBg};color:${ACC_TONE.successFg};font-weight:600;white-space:nowrap;flex-shrink:0;`;
       okTag.textContent = aT('当前已最优', 'Optimal Active');
       recRight.appendChild(okTag);
-    } else if (displayAcc) {
+    } else if (displayAcc && typeof ui.createActionButton === 'function') {
       const fastBtn = ui.createActionButton(
         vaultState.switchingId === displayAcc.id
           ? aT('热切中…', 'Switching…')
           : aT('切至该号', 'Switch to Best'),
         () => ctx.triggerSeamlessAccountSwitch(displayAcc.id, vaultState.switchScope)
       );
-      fastBtn.style.borderColor = 'rgba(52,211,153,0.42)';
-      fastBtn.style.color = '#34d399';
+      fastBtn.style.borderColor = ACC_TONE.successBorderColor;
+      fastBtn.style.color = ACC_TONE.successFg;
       recRight.appendChild(fastBtn);
     }
 
-    if (typeof ui.createRow === 'function') {
-      ctrlCard.appendChild(
-        ui.createRow(
-          aT('智能推荐最佳账号', 'Recommended Account'),
-          recRight,
-          aT(
-            '综合订阅等级、双池有效余量与临期重置优先评分',
-            'Scored by tier, dual-pool quota & reset urgency'
-          )
-        )
-      );
-    }
+    recStrip.appendChild(recLeft);
+    recStrip.appendChild(recRight);
+    listSec.appendChild(recStrip);
   }
-  root.appendChild(ctrlCard);
-
-  // Account Matrix List
-  const listSec = document.createElement('div');
-  listSec.className = 'space-y-2';
-  const listHeader = document.createElement('div');
-  listHeader.style.cssText = 'display:flex;align-items:center;justify-content:space-between;';
-  listHeader.innerHTML = `<h3 class="m-0 text-sm font-medium text-foreground">${esc(
-    `${aT('已纳管账号', 'Managed Accounts')} (${accounts.length})`
-  )}</h3>`;
-  listSec.appendChild(listHeader);
 
   const cardsStack = document.createElement('div');
   cardsStack.style.cssText = 'display:flex;flex-direction:column;gap:10px;';
@@ -3527,11 +3637,10 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
       retryBtn.setAttribute('data-agyplus-role', 'vault-bridge-retry');
       retryBtn.title = vaultState.bridgeError;
       retryBtn.className = 'agy-card rounded-xl border p-4 text-xs text-center';
-      retryBtn.style.cssText =
-        'width:100%;border-color:rgba(252,65,61,0.38);background:rgba(252,65,61,0.08);color:#fc413d;cursor:pointer;';
+      retryBtn.style.cssText = `width:100%;border-color:${ACC_TONE.dangerBorderColor};background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};cursor:pointer;`;
       retryBtn.textContent = aT(
-        `本地桥接连接异常（${vaultState.bridgeError}），点击重试`,
-        `Bridge connection failed (${vaultState.bridgeError}); click to retry`
+        `桌面服务未连接（${vaultState.bridgeError}），点击重试`,
+        `Desktop service unavailable (${vaultState.bridgeError}); click to retry`
       );
       retryBtn.addEventListener('click', () => ctx.fetchVaultAccounts(true));
       cardsStack.appendChild(retryBtn);
@@ -3540,7 +3649,7 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
       empty.className = 'agy-card rounded-xl border border-border p-4 text-xs text-muted-foreground text-center';
       empty.textContent = vaultState.loading
         ? aT('正在读取本地加密账号库…', 'Loading encrypted account vault…')
-        : aT('暂无已保存账号，点击右上角「+ 添加 / 导入」免退号接入新账号', 'No accounts in vault yet; click "+ Add / Import" above');
+        : aT('暂无已保存账号，点击右上角「添加 / 导入」免退号接入新账号', 'No accounts in vault yet; click "Add / Import" above');
       cardsStack.appendChild(empty);
     }
   }
@@ -3561,8 +3670,8 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     const accCard = document.createElement('div');
     accCard.className = 'agy-card rounded-xl border transition-colors';
     accCard.style.cssText = `padding:12px;border-radius:12px;border:1px solid ${
-      isDesktopCur ? 'rgba(49,134,255,0.44)' : 'var(--border)'
-    };background:${isDesktopCur ? 'rgba(49,134,255,0.05)' : 'transparent'};opacity:${
+      isDesktopCur ? ACC_TONE.accentBorderColor : 'var(--border)'
+    };background:${isDesktopCur ? ACC_TONE.accentCardBg : 'transparent'};opacity:${
       acc.disabled ? '0.68' : '1'
     };`;
 
@@ -3598,15 +3707,13 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
 
     if (isDesktopCur) {
       const b = document.createElement('span');
-      b.style.cssText =
-        'font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(0,185,92,0.16);color:#34d399;font-weight:600;';
+      b.style.cssText = `font-size:10px;padding:1px 6px;border-radius:4px;background:${ACC_TONE.successBg};color:${ACC_TONE.successFg};font-weight:600;`;
       b.textContent = aT('桌面当前', 'Desktop');
       titleLine.appendChild(b);
     }
     if (isCliCur) {
       const b = document.createElement('span');
-      b.style.cssText =
-        'font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(56,189,248,0.16);color:#38bdf8;font-weight:600;';
+      b.style.cssText = `font-size:10px;padding:1px 6px;border-radius:4px;background:${ACC_TONE.infoBg};color:${ACC_TONE.infoFg};font-weight:600;`;
       b.textContent = 'CLI';
       titleLine.appendChild(b);
     }
@@ -3626,8 +3733,7 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
         acc.statusMessage ||
         acc.quota?.statusMessage ||
         aT('账号已被上游风控受限，自动跳过刷新与推荐', 'Account restricted by upstream; skipped in quota checks & recommendations');
-      tb.style.cssText =
-        'font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(252,65,61,0.18);color:#fc413d;border:1px solid rgba(252,65,61,0.34);font-weight:600;';
+      tb.style.cssText = `font-size:10px;padding:1px 6px;border-radius:4px;background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};border:1px solid ${ACC_TONE.dangerBorderColor};font-weight:600;`;
       tb.textContent = aT('风控受限', 'Restricted');
       titleLine.appendChild(tb);
     }
@@ -3641,7 +3747,7 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
       lblInp.maxLength = 24;
       lblInp.placeholder = aT('输入备注…', 'Label…');
       lblInp.style.cssText =
-        'width:96px;height:20px;padding:0 6px;border-radius:4px;border:1px solid var(--primary,#3186ff);background:var(--secondary);color:var(--foreground);font-size:11px;outline:none;';
+        'width:96px;height:20px;padding:0 6px;border-radius:4px;border:1px solid var(--primary,#2563eb);background:var(--secondary);color:var(--foreground);font-size:11px;outline:none;';
       let committed = false;
       const commitLabel = async (save) => {
         if (committed) return;
@@ -3681,7 +3787,9 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
       lblBtn.title = aT('编辑备注标签', 'Edit tag');
       lblBtn.style.cssText =
         'height:18px;padding:0 5px;border-radius:4px;border:1px dashed var(--border);background:rgba(148,163,184,0.10);color:var(--muted-foreground);font-size:10px;cursor:pointer;display:inline-flex;align-items:center;gap:3px;';
-      lblBtn.textContent = acc.label ? `${acc.label} ✎` : aT('+ 备注', '+ Tag');
+      lblBtn.innerHTML = acc.label
+        ? `<span>${esc(acc.label)}</span>${ACC_ICON_EDIT_SVG}`
+        : `<span>${esc(aT('+ 备注', '+ Tag'))}</span>`;
       if (acc.label) lblBtn.style.color = 'var(--foreground)';
       lblBtn.addEventListener('click', () => {
         vaultState.editingLabelId = acc.id;
@@ -3699,46 +3807,45 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     emailSpan.textContent = acc.email || '';
     emailLine.appendChild(emailSpan);
 
-    if (rowIsTos) {
+    const appendWarnMsg = (msg) => {
       const warnSpan = document.createElement('span');
-      warnSpan.style.cssText = 'font-size:11px;color:#fc413d;font-weight:500;';
-      const reasonMsg = acc.statusMessage || acc.quota?.statusMessage || '';
-      warnSpan.textContent = reasonMsg
-        ? `⚠ ${reasonMsg}`
-        : aT('⚠ 账号已被上游风控受限', '⚠ Account restricted by upstream');
+      warnSpan.style.cssText = `display:inline-flex;align-items:center;gap:4px;font-size:11px;color:${ACC_TONE.dangerFg};font-weight:500;`;
+      warnSpan.innerHTML = `${ACC_ICON_WARN_SVG}<span>${esc(msg)}</span>`;
       emailLine.appendChild(warnSpan);
+    };
+
+    if (rowIsTos) {
+      const reasonMsg = acc.statusMessage || acc.quota?.statusMessage || '';
+      appendWarnMsg(
+        reasonMsg || aT('账号已被上游风控受限', 'Account restricted by upstream')
+      );
       if (rowAppealUrl) {
         const appealBtn = document.createElement('button');
         appealBtn.type = 'button';
         appealBtn.setAttribute('data-agyplus-role', 'account-appeal-btn');
-        appealBtn.style.cssText =
-          'height:18px;padding:0 7px;border-radius:4px;border:1px solid rgba(252,65,61,0.42);background:rgba(252,65,61,0.14);color:#fc413d;font-size:10px;font-weight:600;cursor:pointer;';
+        appealBtn.style.cssText = `height:18px;padding:0 7px;border-radius:4px;border:1px solid ${ACC_TONE.dangerBorderColor};background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};font-size:10px;font-weight:600;cursor:pointer;`;
         appealBtn.textContent = aT('申诉', 'Appeal');
         appealBtn.addEventListener('click', () => openExternalUrlViaBridge(rowAppealUrl));
         emailLine.appendChild(appealBtn);
       }
     } else if (acc.quota && (acc.quota.status === 'validation_blocked' || acc.quota.status === 'forbidden')) {
-      const warnSpan = document.createElement('span');
-      warnSpan.style.cssText = 'font-size:11px;color:#fc413d;font-weight:500;';
-      warnSpan.textContent =
+      const forbidMsg =
         acc.quota.status === 'validation_blocked'
-          ? aT('⚠ 403 需验证账号', '⚠ 403 Validation Required')
-          : `⚠ ${acc.quota.statusMessage || 'HTTP 403'}`;
-      emailLine.appendChild(warnSpan);
-      if (acc.quota.appealUrl) {
+          ? aT('403 需验证账号', '403 Validation Required')
+          : acc.quota.reason === 'SUBSCRIPTION_REQUIRED'
+          ? aT('授权状态待核验，请刷新重试', 'License check needed; refresh to retry')
+          : acc.quota.statusMessage || 'HTTP 403';
+      appendWarnMsg(forbidMsg);
+      if (acc.quota.status === 'validation_blocked' && acc.quota.appealUrl) {
         const appealBtn = document.createElement('button');
         appealBtn.type = 'button';
-        appealBtn.style.cssText =
-          'height:18px;padding:0 6px;border-radius:4px;border:1px solid rgba(252,65,61,0.4);background:rgba(252,65,61,0.14);color:#fc413d;font-size:10px;cursor:pointer;';
+        appealBtn.style.cssText = `height:18px;padding:0 6px;border-radius:4px;border:1px solid ${ACC_TONE.dangerBorderColor};background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};font-size:10px;cursor:pointer;`;
         appealBtn.textContent = aT('前往解除限制', 'Verify');
         appealBtn.addEventListener('click', () => openExternalUrlViaBridge(acc.quota.appealUrl));
         emailLine.appendChild(appealBtn);
       }
     } else if (acc.quota && acc.quota.status === 'expired') {
-      const expSpan = document.createElement('span');
-      expSpan.style.cssText = 'font-size:11px;color:#fc413d;font-weight:500;';
-      expSpan.textContent = aT('⚠ 授权已过期，请重新登录授权', '⚠ Token expired; re-auth needed');
-      emailLine.appendChild(expSpan);
+      appendWarnMsg(aT('授权已过期，请重新登录授权', 'Token expired; re-auth needed'));
     }
 
     metaCol.appendChild(titleLine);
@@ -3757,10 +3864,10 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     swBtn.style.cssText = `height:26px;padding:0 10px;border-radius:7px;font-size:11px;font-weight:600;cursor:${
       swBtn.disabled ? 'default' : 'pointer'
     };border:1px solid ${
-      isScopeAlreadyActive ? 'rgba(0,185,92,0.32)' : 'var(--border)'
+      isScopeAlreadyActive ? ACC_TONE.successBorderColor : 'var(--border)'
     };background:${
-      isScopeAlreadyActive ? 'rgba(0,185,92,0.12)' : 'var(--secondary)'
-    };color:${isScopeAlreadyActive ? '#34d399' : 'var(--foreground)'};`;
+      isScopeAlreadyActive ? ACC_TONE.successBg : 'var(--secondary)'
+    };color:${isScopeAlreadyActive ? ACC_TONE.successFg : 'var(--foreground)'};`;
     swBtn.textContent = isSwitchingThis
       ? aT('切换中…', 'Switching…')
       : isScopeAlreadyActive
@@ -3799,7 +3906,7 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
         `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>`,
         isRefreshingThis ? aT('刷新中…', 'Refreshing…') : aT('刷新此账号配额', 'Refresh quota'),
         () => ctx.refreshAllVaultQuotas(acc.id),
-        isRefreshingThis ? '#60a5fa' : ''
+        isRefreshingThis ? ACC_TONE.accentFg : ''
       )
     );
 
@@ -3824,7 +3931,7 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
             setBanner('err', err.message || String(err));
           }
         },
-        acc.disabled ? '#fbbc04' : ''
+        acc.disabled ? ACC_TONE.warnFg : ''
       )
     );
 
@@ -3833,8 +3940,7 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     if (isArmedDel) {
       const cfmBtn = document.createElement('button');
       cfmBtn.type = 'button';
-      cfmBtn.style.cssText =
-        'height:26px;padding:0 8px;border-radius:7px;border:1px solid rgba(252,65,61,0.5);background:rgba(252,65,61,0.16);color:#fc413d;font-size:11px;font-weight:600;cursor:pointer;';
+      cfmBtn.style.cssText = `height:26px;padding:0 8px;border-radius:7px;border:1px solid ${ACC_TONE.dangerBorderColor};background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};font-size:11px;font-weight:600;cursor:pointer;`;
       cfmBtn.textContent = aT('确认移除?', 'Confirm?');
       cfmBtn.addEventListener('click', async () => {
         vaultState.confirmDeleteId = '';
@@ -3904,7 +4010,102 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
   }
 
   listSec.appendChild(cardsStack);
-  root.appendChild(listSec);
+  sections.appendChild(listSec);
+
+  // Secondary section: Switch Scope & Session Preferences (kept below account matrix so switching stays primary)
+  if (typeof ui.createRow === 'function') {
+    const prefSec =
+      typeof ui.createSection === 'function'
+        ? ui.createSection(aT('切换与偏好', 'Switch & Preferences'))
+        : (() => {
+            const sec = document.createElement('div');
+            sec.className = 'space-y-2';
+            const h3 = document.createElement('h3');
+            h3.className = 'm-0 text-sm font-medium text-foreground';
+            h3.textContent = aT('切换与偏好', 'Switch & Preferences');
+            const card = document.createElement('div');
+            card.className =
+              'agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border';
+            sec.appendChild(h3);
+            sec.appendChild(card);
+            return { sec, card };
+          })();
+
+    const scopeGroup = document.createElement('div');
+    scopeGroup.setAttribute('role', 'group');
+    scopeGroup.className = GROUP_WRAP_CLS;
+    for (const opt of [
+      { value: 'both', label: aT('桌面 + CLI', 'Desktop + CLI') },
+      { value: 'desktop', label: aT('仅桌面端', 'Desktop Only') },
+      { value: 'cli', label: aT('仅 CLI', 'CLI Only') }
+    ]) {
+      const active = vaultState.switchScope === opt.value;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = GROUP_ITEM_CLS;
+      b.setAttribute('aria-pressed', String(active));
+      if (active) b.setAttribute('data-pressed', '');
+      b.textContent = opt.label;
+      b.addEventListener('click', () => {
+        vaultState.switchScope = opt.value;
+        notifyAccountViewsUpdated();
+      });
+      scopeGroup.appendChild(b);
+    }
+
+    prefSec.card.appendChild(
+      ui.createRow(
+        aT('默认切号作用范围', 'Switch Target Scope'),
+        scopeGroup,
+        aT(
+          '可同时热切桌面端与 CLI，或仅切换 CLI 凭证',
+          'Switch Desktop + CLI together, or CLI credentials only'
+        )
+      )
+    );
+
+    if (typeof ui.createSwitch === 'function') {
+      const sharedEnabled = ctx.state.sharedBrowserSessionEnabled !== false;
+      const sw = ui.createSwitch(sharedEnabled, (next) => {
+        ctx.updateSetting({ sharedBrowserSessionEnabled: next });
+        notifyAccountViewsUpdated();
+      });
+      sw.setAttribute('data-agyplus-role', 'shared-browser-switch');
+
+      prefSec.card.appendChild(
+        ui.createRow(
+          aT('共享内置浏览器登录态', 'Shared Browser Sign-In'),
+          sw,
+          aT(
+            '切号后内置浏览器保持网站登录态与历史记录',
+            'Keep built-in browser site sessions across switches'
+          )
+        )
+      );
+
+      const isGatewayClient = Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__);
+      const lowQuotaCtrl =
+        isGatewayClient && typeof ui.createHostControlledBadge === 'function'
+          ? ui.createHostControlledBadge()
+          : ui.createSwitch(ctx.state.quotaSwitchBannerEnabled !== false, (next) => {
+              ctx.updateSetting({ quotaSwitchBannerEnabled: next });
+              notifyAccountViewsUpdated();
+            });
+      prefSec.card.appendChild(
+        ui.createRow(
+          aT('配额不足时推荐切换最佳账号', 'Suggest Account Switch on Low Quota'),
+          lowQuotaCtrl,
+          aT(
+            '当前池余量低于 15% 时提示一键热切最佳账号',
+            'Recommend best account when pool quota drops below 15%'
+          )
+        )
+      );
+    }
+
+    sections.appendChild(prefSec.sec);
+  }
+
   container.appendChild(root);
 
   if (!vaultState.loaded && !vaultState.loading) {
@@ -3949,6 +4150,7 @@ if (ctx.hostMode !== 'web' && ctx.state && ctx.state.bridgePort) {
     clearTimeout(warmTimer);
     stopPendingSwitchWatcher();
     closeSwitchGuardModal();
+    ctx.closeAccountPopover?.();
     clearAccountSwitchToast();
   });
 }
