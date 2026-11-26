@@ -1,6 +1,6 @@
 {
   "name": "agy-plus",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "agyPlus": {
     "minHostVersion": "2.30.0",
     "testedHostVersion": "2.35.2"

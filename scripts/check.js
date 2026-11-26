@@ -237,6 +237,61 @@ function checkSecurityPrimitives() {
     '',
     'derivePublicInstallKey must return empty string for empty token'
   );
+  // Antigravity 2.34+/2.35+ redacts csrfToken in GET / HTML; verify gateway injects live LS CSRF token
+  // for authorized sessions and distinguishes upstream 401 from gateway-auth 401 to prevent reload loops.
+  const redactedHtml =
+    '<!doctype html><html><head><script>window.__APP_CONFIG__ = {"productName":"antigravity","csrfToken":"","appVersion":"2.35.2"};</script></head><body><div id="root"></div></body></html>';
+  assert.strictEqual(
+    gatewayMod.htmlNeedsWorkbenchCsrf(redactedHtml),
+    true,
+    'htmlNeedsWorkbenchCsrf must detect redacted empty csrfToken'
+  );
+  const patchedHtml = gatewayMod.injectWorkbenchCsrfIntoHtml(
+    redactedHtml,
+    '11111111-2222-3333-4444-555555555555'
+  );
+  assert.strictEqual(
+    gatewayMod.htmlNeedsWorkbenchCsrf(patchedHtml),
+    false,
+    'htmlNeedsWorkbenchCsrf must return false after injecting csrfToken'
+  );
+  const aQdMatch = patchedHtml.match(/"?csrfToken"?\s*:\s*"([^"]*)"/);
+  assert.strictEqual(
+    aQdMatch && aQdMatch[1],
+    '11111111-2222-3333-4444-555555555555',
+    'Injected HTML must satisfy host refreshCsrfToken regex'
+  );
+  const prefilledHtml =
+    '<!doctype html><html><head><script>window.__APP_CONFIG__ = {"csrfToken":"existing-tok"};</script></head><body></body></html>';
+  assert.strictEqual(
+    gatewayMod.htmlNeedsWorkbenchCsrf(prefilledHtml),
+    false,
+    'htmlNeedsWorkbenchCsrf must preserve already-populated csrfToken'
+  );
+  assert.strictEqual(
+    gatewayMod.injectWorkbenchCsrfIntoHtml(prefilledHtml, 'new-tok'),
+    prefilledHtml,
+    'injectWorkbenchCsrfIntoHtml must not overwrite an existing non-empty csrfToken'
+  );
+  const omittedKeyHtml =
+    '<!doctype html><html><head><script>window.__APP_CONFIG__ = {"productName":"antigravity"};</script></head><body></body></html>';
+  assert.strictEqual(
+    gatewayMod.htmlNeedsWorkbenchCsrf(omittedKeyHtml),
+    true,
+    'htmlNeedsWorkbenchCsrf must detect missing csrfToken key inside __APP_CONFIG__'
+  );
+  const fallbackInjected = gatewayMod.injectWorkbenchCsrfIntoHtml(omittedKeyHtml, 'tok-$&</script>');
+  assert.ok(
+    fallbackInjected.includes('\\u003c/script>') && fallbackInjected.includes('tok-$&'),
+    'injectWorkbenchCsrfIntoHtml must safely escape < and preserve $& sequences'
+  );
+  const polyfillScript = gatewayMod.buildHeadPolyfillScript(47836, 'ticket-123', [47837]);
+  assert.ok(
+    polyfillScript.includes('x-agyplus-gateway-auth') &&
+      polyfillScript.includes('handleGateway401') &&
+      gatewaySrc.includes("'X-AGYPlus-Gateway-Auth': 'required'"),
+    'LAN Gateway must tag its own 401 responses with X-AGYPlus-Gateway-Auth: required so upstream 401s never trigger an infinite /?revoked=1 loop'
+  );
   const stateSrc = fs.readFileSync(
     path.join(ROOT, 'src', 'injector', 'modules', '01-state.js'),
     'utf8'

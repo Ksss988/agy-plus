@@ -7,8 +7,9 @@ const net = require('net');
 const tls = require('tls');
 const os = require('os');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { readConfig, readBridgeToken } = require('../src/core/config-store');
-const { discoverInspectablePages } = require('../src/core/cdp-client');
+const { discoverInspectablePages, executeCdpBatch } = require('../src/core/cdp-client');
 const { readModuleBundle, buildRuntimePayload } = require('../src/injector/runtime-payload');
 const { buildUserscript, resolveUserscriptOutputPath } = require('./build-userscript');
 const { buildExtension, resolveExtensionOutputPaths } = require('./build-extension');
@@ -19,7 +20,11 @@ const PORT = Number(argPort > -1 ? process.argv[argPort + 1] : 47836) || 47836;
 const COOKIE_NAME = 'agyplus_gw_session';
 
 let cachedWorkbenchOrigin = null;
+let cachedWorkbenchWsUrl = null;
+let cachedWorkbenchCsrfToken = '';
 let lastDiscoveryAt = 0;
+let lastCsrfFetchAt = 0;
+let csrfFetchPromise = null;
 let mainServer = null;
 let shardServers = [];
 let activeShardPorts = [];
@@ -181,18 +186,34 @@ function renderUnauthorizedResponse(req, res) {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store, no-cache, must-revalidate',
       'Set-Cookie': clearCookie,
+      'X-AGYPlus-Gateway-Auth': 'required',
       Connection: 'close'
     });
     res.end(html);
     return;
   }
 
-  res.writeHead(401, {
+  const unauthHeaders = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store, no-cache, must-revalidate',
     'Set-Cookie': clearCookie,
+    'X-AGYPlus-Gateway-Auth': 'required',
     Connection: 'close'
-  });
+  };
+  const reqOrigin = req.headers.origin;
+  if (reqOrigin && req.headers.host) {
+    try {
+      const originUrl = new URL(reqOrigin);
+      const hostOnly = String(req.headers.host).replace(/:\d+$/, '').toLowerCase();
+      if (originUrl.hostname.toLowerCase() === hostOnly) {
+        unauthHeaders['Access-Control-Allow-Origin'] = reqOrigin;
+        unauthHeaders['Access-Control-Allow-Credentials'] = 'true';
+        unauthHeaders['Access-Control-Expose-Headers'] = 'X-AGYPlus-Gateway-Auth';
+        unauthHeaders.Vary = 'Origin';
+      }
+    } catch {}
+  }
+  res.writeHead(401, unauthHeaders);
   res.end(JSON.stringify({ ok: false, error: 'Unauthorized: valid gateway access key required' }));
 }
 
@@ -229,6 +250,11 @@ function getBoundGatewayPorts() {
   );
 }
 
+function invalidateWorkbenchCsrfCache() {
+  cachedWorkbenchCsrfToken = '';
+  lastCsrfFetchAt = 0;
+}
+
 async function resolveWorkbenchOrigin(force = false) {
   const now = Date.now();
   if (!force && cachedWorkbenchOrigin && now - lastDiscoveryAt < 5000) {
@@ -244,22 +270,128 @@ async function resolveWorkbenchOrigin(force = false) {
       for (const p of res.pages) {
         if (
           p &&
+          p.type !== 'iframe' &&
           p.isVerifiedWorkbench !== false &&
           p.url &&
           /^https?:\/\/(127\.0\.0\.1|localhost):\d+/i.test(p.url)
         ) {
-          cachedWorkbenchOrigin = new URL(p.url).origin;
+          const nextOrigin = new URL(p.url).origin;
+          if (nextOrigin !== cachedWorkbenchOrigin) {
+            invalidateWorkbenchCsrfCache();
+          }
+          cachedWorkbenchOrigin = nextOrigin;
+          cachedWorkbenchWsUrl = p.webSocketDebuggerUrl || null;
           return cachedWorkbenchOrigin;
         }
       }
       if (force) {
         cachedWorkbenchOrigin = null;
+        cachedWorkbenchWsUrl = null;
+        invalidateWorkbenchCsrfCache();
       }
     } else if (force) {
       cachedWorkbenchOrigin = null;
+      cachedWorkbenchWsUrl = null;
+      invalidateWorkbenchCsrfCache();
     }
   } catch {}
   return cachedWorkbenchOrigin;
+}
+
+async function resolveWorkbenchCsrfToken(force = false) {
+  const now = Date.now();
+  if (!force && cachedWorkbenchCsrfToken && now - lastCsrfFetchAt < 15000) {
+    return cachedWorkbenchCsrfToken;
+  }
+  if (!force && csrfFetchPromise) {
+    return csrfFetchPromise;
+  }
+  const run = (async () => {
+    try {
+      if (force || !cachedWorkbenchWsUrl) {
+        await resolveWorkbenchOrigin(true);
+      }
+      if (!cachedWorkbenchWsUrl) return cachedWorkbenchCsrfToken || '';
+      const cdpRes = await executeCdpBatch(
+        cachedWorkbenchWsUrl,
+        [
+          {
+            method: 'Runtime.evaluate',
+            params: {
+              returnByValue: true,
+              expression: `(() => {
+                try {
+                  const cfg = window.__APP_CONFIG__;
+                  const c1 = cfg && typeof cfg.csrfToken === 'string' ? cfg.csrfToken.trim() : '';
+                  if (c1) return c1;
+                  const c2 = window.localStorage ? String(window.localStorage.getItem('agy_session_csrf_token') || '').trim() : '';
+                  if (c2) return c2;
+                  const m = String(document.cookie || '').match(/(?:^|;\\s*)csrfToken=([^;]+)/);
+                  if (m && m[1]) return m[1].trim();
+                } catch {}
+                return '';
+              })()`
+            }
+          }
+        ],
+        2500
+      );
+      const val = String(cdpRes?.[1]?.result?.result?.value || '').trim();
+      if (val) {
+        cachedWorkbenchCsrfToken = val;
+        lastCsrfFetchAt = Date.now();
+        return val;
+      }
+    } catch {}
+    return cachedWorkbenchCsrfToken || '';
+  })();
+  csrfFetchPromise = run;
+  try {
+    return await run;
+  } finally {
+    if (csrfFetchPromise === run) csrfFetchPromise = null;
+  }
+}
+
+function htmlNeedsWorkbenchCsrf(html) {
+  const raw = String(html || '');
+  if (!raw) return false;
+  if (/"?csrfToken"?\s*:\s*""/.test(raw)) return true;
+  if (raw.includes('__APP_CONFIG__') && !/"?csrfToken"?\s*:\s*"[^"]+"/.test(raw)) return true;
+  return false;
+}
+
+function injectWorkbenchCsrfIntoHtml(html, csrfToken) {
+  const raw = String(html || '');
+  const tok = String(csrfToken || '').trim();
+  if (!raw || !tok) return raw;
+  const safeVal = JSON.stringify(tok).replace(/</g, '\\u003c');
+  if (/"csrfToken"\s*:\s*""/.test(raw)) {
+    return raw.replace(/"csrfToken"\s*:\s*""/, () => `"csrfToken":${safeVal}`);
+  }
+  if (/\bcsrfToken\s*:\s*""/.test(raw)) {
+    return raw.replace(/\bcsrfToken\s*:\s*""/, () => `csrfToken:${safeVal}`);
+  }
+  if (!/"?csrfToken"?\s*:\s*"[^"]+"/.test(raw)) {
+    const snippet = `<script>window.__APP_CONFIG__=Object.assign(window.__APP_CONFIG__||{},{"csrfToken":${safeVal}});</script>`;
+    if (raw.includes('<head>')) {
+      return raw.replace('<head>', () => `<head>\n${snippet}`);
+    }
+    return `${snippet}\n${raw}`;
+  }
+  return raw;
+}
+
+function decodeHtmlBuffer(rawBuf, contentEncoding) {
+  const enc = String(contentEncoding || '').toLowerCase().trim();
+  try {
+    if (enc === 'gzip') return zlib.gunzipSync(rawBuf).toString('utf8');
+    if (enc === 'deflate') return zlib.inflateSync(rawBuf).toString('utf8');
+    if (enc === 'br' && typeof zlib.brotliDecompressSync === 'function') {
+      return zlib.brotliDecompressSync(rawBuf).toString('utf8');
+    }
+  } catch {}
+  return rawBuf.toString('utf8');
 }
 
 function buildHeadPolyfillScript(basePort, sessionTicket, shardPorts = activeShardPorts) {
@@ -355,6 +487,14 @@ function buildHeadPolyfillScript(basePort, sessionTicket, shardPorts = activeSha
     }
     return url;
   }
+  function handleGateway401(authHeader) {
+    if (String(authHeader || '').toLowerCase() === 'required') {
+      triggerRevokedRedirect();
+    } else {
+      setTimeout(verifyGatewaySession, 150);
+    }
+  }
+
   if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype) {
     const origOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function(method, url) {
@@ -363,7 +503,9 @@ function buildHeadPolyfillScript(basePort, sessionTicket, shardPorts = activeSha
       args[1] = nextUrl;
       if (isGatewayEndpoint(nextUrl)) {
         this.addEventListener('readystatechange', function() {
-          if (this.readyState >= 2 && this.status === 401) triggerRevokedRedirect();
+          if (this.readyState >= 2 && this.status === 401) {
+            handleGateway401(this.getResponseHeader && this.getResponseHeader('x-agyplus-gateway-auth'));
+          }
         });
         this.addEventListener('error', function() {
           setTimeout(verifyGatewaySession, 150);
@@ -392,7 +534,9 @@ function buildHeadPolyfillScript(basePort, sessionTicket, shardPorts = activeSha
       if (isGatewayEndpoint(url)) {
         p.then(
           function(res) {
-            if (res && res.status === 401) triggerRevokedRedirect();
+            if (res && res.status === 401) {
+              handleGateway401(res.headers && res.headers.get && res.headers.get('x-agyplus-gateway-auth'));
+            }
           },
           function() {
             setTimeout(verifyGatewaySession, 150);
@@ -569,7 +713,15 @@ async function proxyToWorkbench(req, res, sessionTicket, isRetry = false) {
   headers.origin = upstream.origin;
   headers.referer = `${upstream.origin}${upstreamPath}`;
   const accept = String(req.headers.accept || '');
-  if (accept.includes('text/html') || upstreamPath === '/' || String(upstreamPath).startsWith('/c/')) {
+  const isLikelyStaticAsset = /\.(?:js|mjs|cjs|css|map|wasm|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|eot|mp3|wav|ogg|mp4|webm|json)(?:\?|$)/i.test(
+    String(upstreamPath || '')
+  );
+  if (
+    accept.includes('text/html') ||
+    upstreamPath === '/' ||
+    String(upstreamPath).startsWith('/c/') ||
+    (req.method === 'GET' && !isLikelyStaticAsset)
+  ) {
     headers['accept-encoding'] = 'identity';
   }
 
@@ -588,6 +740,9 @@ async function proxyToWorkbench(req, res, sessionTicket, isRetry = false) {
       rejectUnauthorized: false
     },
     (proxyRes) => {
+      if (proxyRes.statusCode === 401) {
+        invalidateWorkbenchCsrfCache();
+      }
       const ct = String(proxyRes.headers['content-type'] || '');
       const outHeaders = { ...proxyRes.headers };
       delete outHeaders['content-security-policy'];
@@ -604,28 +759,43 @@ async function proxyToWorkbench(req, res, sessionTicket, isRetry = false) {
       if (ct.includes('text/html')) {
         const chunks = [];
         proxyRes.on('data', (c) => chunks.push(c));
-        proxyRes.on('end', () => {
-          let html = Buffer.concat(chunks).toString('utf8');
+        proxyRes.on('end', async () => {
+          let html = decodeHtmlBuffer(Buffer.concat(chunks), outHeaders['content-encoding']);
+          if (htmlNeedsWorkbenchCsrf(html)) {
+            let csrfToken = await resolveWorkbenchCsrfToken(false);
+            if (!csrfToken) {
+              csrfToken = await resolveWorkbenchCsrfToken(true);
+            }
+            if (csrfToken) {
+              html = injectWorkbenchCsrfIntoHtml(html, csrfToken);
+            }
+          }
           const headScript = buildHeadPolyfillScript(activeGatewayPort, sessionTicket);
           if (html.includes('<head>')) {
-            html = html.replace('<head>', `<head>\n${headScript}`);
+            html = html.replace('<head>', () => `<head>\n${headScript}`);
           } else {
             html = headScript + html;
           }
           if (html.includes('</body>')) {
-            html = html.replace('</body>', '<script defer src="/__agyplus__/runtime.js"></script>\n</body>');
+            html = html.replace(
+              '</body>',
+              () => '<script defer src="/__agyplus__/runtime.js"></script>\n</body>'
+            );
           } else {
             html += '\n<script defer src="/__agyplus__/runtime.js"></script>';
           }
           const buf = Buffer.from(html, 'utf8');
+          delete outHeaders['content-encoding'];
           delete outHeaders['transfer-encoding'];
           delete outHeaders.etag;
           delete outHeaders['last-modified'];
           outHeaders['cache-control'] = 'no-store, no-cache, must-revalidate';
           outHeaders.pragma = 'no-cache';
           outHeaders['content-length'] = String(buf.length);
-          res.writeHead(proxyRes.statusCode || 200, outHeaders);
-          res.end(buf);
+          if (!res.writableEnded && !res.destroyed) {
+            res.writeHead(proxyRes.statusCode || 200, outHeaders);
+            res.end(buf);
+          }
         });
         return;
       }
@@ -639,6 +809,8 @@ async function proxyToWorkbench(req, res, sessionTicket, isRetry = false) {
 
   proxyReq.on('error', async (err) => {
     cachedWorkbenchOrigin = null;
+    cachedWorkbenchWsUrl = null;
+    invalidateWorkbenchCsrfCache();
     if (!isRetry && !res.headersSent && (req.method === 'GET' || req.method === 'HEAD')) {
       return proxyToWorkbench(req, res, sessionTicket, true);
     }
@@ -1093,6 +1265,9 @@ function stopGatewayServer() {
   activeBindHost = '0.0.0.0';
   activeTokenOverride = '';
   activeSilent = false;
+  cachedWorkbenchOrigin = null;
+  cachedWorkbenchWsUrl = null;
+  invalidateWorkbenchCsrfCache();
   if (wasStarted && !quietStop) {
     console.log('[gateway] AGY+ LAN Gateway stopped.');
   }
@@ -1152,6 +1327,9 @@ module.exports = {
   isPortCompletelyFree,
   isAllowedGatewayBridgeRequest,
   derivePublicInstallKey,
+  htmlNeedsWorkbenchCsrf,
+  injectWorkbenchCsrfIntoHtml,
+  buildHeadPolyfillScript,
   getGatewayInfo,
   buildUserscript,
   buildExtension

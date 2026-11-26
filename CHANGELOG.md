@@ -4,6 +4,14 @@ All notable changes to `agy-plus` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-11-26
+
+### Fixed
+- **Cross-Device LAN Gateway Black Screen & Reload Loop on Antigravity `2.34+` / `2.35.2`**:
+  - Bridged the live desktop workbench session CSRF token via local CDP into `window.__APP_CONFIG__.csrfToken` for authenticated HTML responses served by `scripts/serve-userscript.js`, fixing the blank dark screen caused by `Error: Missing LS CSRF token cookie` when Antigravity redacts `csrfToken` in `GET /` HTML (preserving strict `401` isolation for unauthenticated requests and automatically invalidating the cached token on upstream `401` or workbench port changes).
+  - Tagged gateway-generated `401` responses with `X-AGYPlus-Gateway-Auth: required` and updated the client polyfill to verify non-gateway `401` responses via `/__agyplus__/auth-check`, preventing upstream API `401`s from triggering an infinite `/?revoked=1` redirect loop.
+  - Broadened `accept-encoding: identity` handling for non-static HTML routes and added `zlib` decompression fallback before HTML injection.
+
 ## [0.2.1] - 2026-11-26
 
 ### Added
