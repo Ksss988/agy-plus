@@ -3,11 +3,13 @@ const FLAG_STORAGE_KEY = 'jetski.developer.customFlagOverrides';
 const LAB_FEATURES = [
   {
     id: 'conversationForking',
+    status: 'active',
     flags: [
       'enable-conversation-forking',
       'enable-fork-at-historical-step',
       'enable-fork-in-new-worktree'
     ],
+    graduatedFlags: [],
     zhTitle: '对话历史分支与 Worktree',
     enTitle: 'Conversation Fork & Worktree',
     zhTip: '从历史步骤分支会话或切入新 Worktree',
@@ -15,8 +17,10 @@ const LAB_FEATURES = [
   },
   {
     id: 'sideQuestionRework',
+    status: 'active',
     flags: ['enable-side-question-rework'],
-    prerequisiteFlags: ['enable-aux-pane-redesign'],
+    graduatedSince: '2.35.0',
+    graduatedFlags: ['enable-aux-pane-redesign'],
     zhTitle: '持久化旁路追问标签页 (/btw)',
     enTitle: 'Persistent Side Questions (/btw)',
     zhTip: '跨端同步 /btw 旁路对话并在右侧栏独立展示',
@@ -24,7 +28,10 @@ const LAB_FEATURES = [
   },
   {
     id: 'selectionQuoting',
-    flags: ['enable-conversation-selection-quoting'],
+    status: 'graduated',
+    graduatedSince: '2.35.0',
+    flags: [],
+    graduatedFlags: ['enable-conversation-selection-quoting'],
     zhTitle: '划词引用提问',
     enTitle: 'Selection Quoting',
     zhTip: '选中对话或文档文本后一键引用提问',
@@ -32,7 +39,10 @@ const LAB_FEATURES = [
   },
   {
     id: 'chapterNavigator',
-    flags: ['enable-conversation-navigator', 'enable-conversation-navigator-chapter-titles'],
+    status: 'active',
+    flags: ['enable-conversation-navigator-chapter-titles'],
+    graduatedSince: '2.35.0',
+    graduatedFlags: ['enable-conversation-navigator'],
     zhTitle: '对话章节目录导航',
     enTitle: 'Chapter Navigator',
     zhTip: '在右侧轮次导航条显示章节标题',
@@ -40,7 +50,10 @@ const LAB_FEATURES = [
   },
   {
     id: 'splitView',
-    flags: ['enable-split-view'],
+    status: 'graduated',
+    graduatedSince: '2.35.0',
+    flags: [],
+    graduatedFlags: ['enable-split-view'],
     zhTitle: '多面板分屏视图',
     enTitle: 'Split View',
     zhTip: '开启并排多面板分屏视图',
@@ -48,7 +61,10 @@ const LAB_FEATURES = [
   },
   {
     id: 'bottomTerminal',
-    flags: ['enable-bottom-terminal-panel', 'enable-jetbox-terminal-v2'],
+    status: 'active',
+    flags: ['enable-bottom-terminal-panel'],
+    graduatedSince: '2.35.0',
+    graduatedFlags: ['enable-jetbox-terminal-v2'],
     zhTitle: '底部终端面板',
     enTitle: 'Bottom Terminal Panel',
     zhTip: '支持终端底部停靠与新版终端界面',
@@ -56,7 +72,9 @@ const LAB_FEATURES = [
   },
   {
     id: 'keybindingCustomization',
+    status: 'active',
     flags: ['enable-keybinding-customization'],
+    graduatedFlags: [],
     zhTitle: '快捷键自定义面板',
     enTitle: 'Keybinding Customization',
     zhTip: '在原生设置中解锁快捷键编辑面板',
@@ -64,12 +82,14 @@ const LAB_FEATURES = [
   },
   {
     id: 'workspaceTools',
+    status: 'active',
     flags: [
       'enable-code-search-palette',
       'enable-file-explorer-tab',
       'enable-pdf-viewer',
       'enable-notebook-rendering'
     ],
+    graduatedFlags: [],
     zhTitle: '代码搜索与文档预览套件',
     enTitle: 'Code Search & File Viewers',
     zhTip: '解锁代码搜索、文件树与 PDF 预览',
@@ -77,7 +97,10 @@ const LAB_FEATURES = [
   },
   {
     id: 'thoughtSteering',
-    flags: ['enable-thought-editing', 'enable-thought-steering-from-selection'],
+    status: 'graduated',
+    graduatedSince: '2.35.0',
+    flags: [],
+    graduatedFlags: ['enable-thought-editing', 'enable-thought-steering-from-selection'],
     zhTitle: '思考流干预引导',
     enTitle: 'Thought Steering',
     zhTip: '允许选中并引导 Agent 思考过程',
@@ -85,13 +108,18 @@ const LAB_FEATURES = [
   },
   {
     id: 'developerTools',
+    status: 'active',
     flags: ['enable-resource-manager', 'enable-developer-mode', 'enable-trajectory-debug-tools'],
+    graduatedFlags: [],
     zhTitle: '开发者调试与资源管理',
     enTitle: 'Developer & Trajectory Tools',
     zhTip: '解锁资源管理器、轨迹调试与 Flags 面板',
     enTip: 'Unlock resource manager, debug & Flags tools'
   }
 ];
+
+const ACTIVE_LAB_FEATURES = LAB_FEATURES.filter((item) => item.status !== 'graduated');
+const GRADUATED_LAB_FEATURES = LAB_FEATURES.filter((item) => item.status === 'graduated');
 
 function findSettingsProviderState() {
   const rootEl = document.querySelector('#root, #app') || (document.body && document.body.firstElementChild);
@@ -134,7 +162,7 @@ function syncNativePrefs(labsConfig, attempt = 0) {
   }
 
   for (const item of LAB_FEATURES) {
-    if (!item.prefKey) continue;
+    if (item.status === 'graduated' || !item.prefKey) continue;
     const desired = Boolean(labsConfig && labsConfig[item.id]);
     try {
       const currentVal = providerState.getPrefValue ? providerState.getPrefValue(item.prefKey) : null;
@@ -148,9 +176,9 @@ function syncNativePrefs(labsConfig, attempt = 0) {
 const RECOMMENDED_LABS = {
   conversationForking: true,
   sideQuestionRework: true,
-  selectionQuoting: true,
+  selectionQuoting: false,
   chapterNavigator: true,
-  splitView: true,
+  splitView: false,
   bottomTerminal: true,
   keybindingCustomization: true,
   workspaceTools: true,
@@ -159,6 +187,8 @@ const RECOMMENDED_LABS = {
 };
 
 ctx.LAB_FEATURES = LAB_FEATURES;
+ctx.ACTIVE_LAB_FEATURES = ACTIVE_LAB_FEATURES;
+ctx.GRADUATED_LAB_FEATURES = GRADUATED_LAB_FEATURES;
 ctx.RECOMMENDED_LABS = RECOMMENDED_LABS;
 
 ctx.getHostPref = function getHostPref(prefKey, fallback = false) {
@@ -211,6 +241,14 @@ ctx.applyLabs = function applyLabs(labsConfig = ctx.state.labs) {
   } catch {}
 
   for (const item of LAB_FEATURES) {
+    if (Array.isArray(item.graduatedFlags)) {
+      for (const deadFlag of item.graduatedFlags) {
+        delete overrides[deadFlag];
+      }
+    }
+    if (item.status === 'graduated') {
+      continue;
+    }
     const enabled = Boolean(labsConfig && labsConfig[item.id]);
     for (const flagName of item.flags) {
       if (enabled) {
@@ -259,6 +297,10 @@ ctx.applyLabs = function applyLabs(labsConfig = ctx.state.labs) {
 };
 
 ctx.toggleLabFeature = function toggleLabFeature(featureId, nextVal) {
+  const feature = LAB_FEATURES.find((item) => item.id === featureId);
+  if (feature && feature.status === 'graduated') {
+    return;
+  }
   const current = Boolean(ctx.state.labs && ctx.state.labs[featureId]);
   const target = typeof nextVal === 'boolean' ? nextVal : !current;
   ctx.persistState({ labs: { [featureId]: target } }, true);

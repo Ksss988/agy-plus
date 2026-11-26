@@ -1,6 +1,10 @@
 {
   "name": "agy-plus",
-  "version": "0.2.0",
+  "version": "0.2.1",
+  "agyPlus": {
+    "minHostVersion": "2.30.0",
+    "testedHostVersion": "2.35.2"
+  },
   "description": "AGY+ (Unofficial) — Zero-Invasion Productivity Companion for Google Antigravity Desktop, CLI & Web",
   "author": "Ksss988",
   "main": "src/bridge/bridge-server.js",
@@ -39,6 +43,8 @@
     "doctor": "node bin/agy-plus.js doctor",
     "update": "node bin/agy-plus.js update",
     "test": "node scripts/check.js",
+    "audit:host": "node scripts/audit-host.js",
+    "version:sync": "node scripts/sync-version.js",
     "build:launcher": "node scripts/build-launcher.js",
     "build:installer": "node scripts/build-installer.js",
     "build:userscript": "node scripts/build-userscript.js",

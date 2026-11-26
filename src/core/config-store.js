@@ -136,8 +136,13 @@ const DEFAULT_CONFIG = {
   githubRepo: '',
   autoCheckUpdate: true,
   autoInstallUpdate: false,
+  autoHealShortcuts: false,
   autoAcceptSafe: false,
   autoRetryInterrupted: false,
+  nativeRetryGuardEnabled: false,
+  nativeRetryMaxAttempts: 3,
+  nativeRetryMaxWaitSec: 30,
+  nativeRetryGuardAction: 'stop',
   executablePath: '',
   updatedAt: 0
 };
@@ -179,6 +184,23 @@ function detectDefaultLanguage() {
     }
   } catch {}
   return 'zh-CN';
+}
+
+function normalizeProxyUrl(rawProxy) {
+  const raw = String(rawProxy ?? '').trim();
+  if (!raw || /[\s\r\n\0<>'"]/.test(raw)) return '';
+  if (/^(auto|system|none|off)$/i.test(raw)) return '';
+  const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`;
+  try {
+    const parsed = new URL(candidate);
+    if (!['http:', 'https:', 'socks5:', 'socks5h:', 'socks4:'].includes(parsed.protocol)) {
+      return '';
+    }
+    if (!parsed.hostname) return '';
+    return candidate.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
 }
 
 function normalizeGithubRepo(rawRepo) {
@@ -291,6 +313,22 @@ function normalizeConfig(raw = {}) {
   base.promptSnippetsEnabled = base.promptSnippetsEnabled !== false;
   base.autoAcceptSafe = Boolean(base.autoAcceptSafe);
   base.autoRetryInterrupted = Boolean(base.autoRetryInterrupted);
+  base.nativeRetryGuardEnabled = Boolean(base.nativeRetryGuardEnabled);
+  base.nativeRetryMaxAttempts = clampInt(
+    base.nativeRetryMaxAttempts,
+    0,
+    8,
+    DEFAULT_CONFIG.nativeRetryMaxAttempts
+  );
+  base.nativeRetryMaxWaitSec = clampStep(
+    base.nativeRetryMaxWaitSec,
+    10,
+    240,
+    10,
+    DEFAULT_CONFIG.nativeRetryMaxWaitSec
+  );
+  base.nativeRetryGuardAction =
+    base.nativeRetryGuardAction === 'cooldown-retry' ? 'cooldown-retry' : 'stop';
   base.thinScrollbars = base.thinScrollbars !== false;
   base.stickyCodeHeader = base.stickyCodeHeader !== false;
   base.codeSyntaxTheme = ['default', 'one-dark', 'github', 'dracula'].includes(base.codeSyntaxTheme)
@@ -306,9 +344,11 @@ function normalizeConfig(raw = {}) {
   base.codeBlockActionsEnabled = base.codeBlockActionsEnabled !== false;
   base.lanGatewayEnabled = Boolean(base.lanGatewayEnabled);
   base.lanGatewayToken = String(base.lanGatewayToken ?? '').trim();
+  base.proxyUrl = normalizeProxyUrl(base.proxyUrl);
   base.githubRepo = normalizeGithubRepo(base.githubRepo);
   base.autoCheckUpdate = base.autoCheckUpdate !== false;
   base.autoInstallUpdate = Boolean(base.autoInstallUpdate);
+  base.autoHealShortcuts = Boolean(base.autoHealShortcuts);
   base.chimeSoundPreset = ['harmonic', 'crystal', 'terminal'].includes(base.chimeSoundPreset)
     ? base.chimeSoundPreset
     : 'harmonic';
@@ -544,6 +584,7 @@ module.exports = {
   DEFAULT_CONFIG,
   PORTABLE_EXCLUDED_KEYS,
   detectDefaultLanguage,
+  normalizeProxyUrl,
   normalizeGithubRepo,
   normalizeOptimizerApiType,
   normalizeConfig,

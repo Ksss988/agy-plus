@@ -5,6 +5,9 @@ const SNIPPETS_BTN_ATTR = 'prompt-snippets-btn';
 const SNIPPETS_POPOVER_ATTR = 'snippets-popover';
 const GUARDRAIL_BANNER_ATTR = 'guardrail-banner';
 const AUTORETRY_BANNER_ATTR = 'autoretry-banner';
+const NATIVE_RETRY_GUARD_BANNER_ATTR = 'native-retry-guard-banner';
+const NATIVE_RETRY_MAX_COOLDOWN_RETRIES = 2;
+const NATIVE_RETRY_COOLDOWN_SEC = 5;
 const CUSTOM_SNIPPETS_STORAGE_KEY = 'agyplus_custom_snippets_v1';
 const DAILY_USAGE_STORAGE_KEY = 'agyplus_daily_usage_v1';
 const MAX_CUSTOM_SNIPPETS = 50;
@@ -29,6 +32,14 @@ if (typeof window !== 'undefined') {
   if (window.__AGYPLUS_AUTOPILOT_RETRY_INTERVAL__) {
     clearInterval(window.__AGYPLUS_AUTOPILOT_RETRY_INTERVAL__);
     delete window.__AGYPLUS_AUTOPILOT_RETRY_INTERVAL__;
+  }
+  if (window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_TIMER__) {
+    clearTimeout(window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_TIMER__);
+    delete window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_TIMER__;
+  }
+  if (window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_INTERVAL__) {
+    clearInterval(window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_INTERVAL__);
+    delete window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_INTERVAL__;
   }
 }
 
@@ -4724,6 +4735,647 @@ function clearPendingRetryTimers() {
   pendingRetryKey = '';
 }
 
+// === Native Model Retry Circuit Breaker (caps built-in 9-attempt / long-backoff loops) ===
+const nativeRetryTrippedByConvo = new Map();
+const nativeRetryCooldownCountByTurn = new Map();
+const nativeRetryInFlightUntilByConvo = new Map();
+let pendingNativeCooldownTimer = null;
+let pendingNativeCooldownInterval = null;
+let pendingNativeCooldownConvoId = '';
+
+function clearPendingNativeCooldownTimers() {
+  if (pendingNativeCooldownTimer) {
+    clearTimeout(pendingNativeCooldownTimer);
+    pendingNativeCooldownTimer = null;
+  }
+  if (pendingNativeCooldownInterval) {
+    clearInterval(pendingNativeCooldownInterval);
+    pendingNativeCooldownInterval = null;
+  }
+  if (window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_TIMER__) {
+    clearTimeout(window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_TIMER__);
+    delete window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_TIMER__;
+  }
+  if (window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_INTERVAL__) {
+    clearInterval(window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_INTERVAL__);
+    delete window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_INTERVAL__;
+  }
+  pendingNativeCooldownConvoId = '';
+}
+
+function parseRetryAtMs(raw) {
+  if (raw === null || raw === undefined) return 0;
+  if (raw instanceof Date) {
+    const ms = raw.getTime();
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return 0;
+    return raw > 1e11 ? Math.round(raw) : Math.round(raw * 1000);
+  }
+  if (typeof raw === 'bigint') {
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    return num > 1e11 ? Math.round(num) : Math.round(num * 1000);
+  }
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    if (!s) return 0;
+    const asNum = Number(s);
+    if (Number.isFinite(asNum) && asNum > 0) {
+      return asNum > 1e11 ? Math.round(asNum) : Math.round(asNum * 1000);
+    }
+    const parsed = Date.parse(s);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+  if (typeof raw === 'object') {
+    const sec = protoTsToSec(raw);
+    return sec > 0 ? Math.round(sec * 1000) : 0;
+  }
+  return 0;
+}
+
+function parseNativeRetryBannerText(rawText) {
+  const s = String(rawText || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s || s.length > 160) return null;
+
+  let m = s.match(
+    /^Model\s+unavailable,\s*retrying(?:\s+in\s+(\d+)\s*s)?(?:\s*\(attempt\s+(\d+)\s*\/\s*(\d+)\))?$/i
+  );
+  if (m) {
+    return {
+      active: true,
+      source: 'dom',
+      remainingSec: m[1] ? Math.max(0, parseInt(m[1], 10) || 0) : 0,
+      attempt: m[2] ? Math.max(0, parseInt(m[2], 10) || 0) : 0,
+      maxAttempts: m[3] ? Math.max(0, parseInt(m[3], 10) || 0) : 0,
+      retryAtMs: 0
+    };
+  }
+
+  m = s.match(
+    /^模型暂不可用[，,]\s*(?:(\d+)\s*秒后重试|正在重试)(?:\s*[（(]第\s*(\d+)\s*\/\s*(\d+)\s*次[)）])?$/
+  );
+  if (m) {
+    return {
+      active: true,
+      source: 'dom',
+      remainingSec: m[1] ? Math.max(0, parseInt(m[1], 10) || 0) : 0,
+      attempt: m[2] ? Math.max(0, parseInt(m[2], 10) || 0) : 0,
+      maxAttempts: m[3] ? Math.max(0, parseInt(m[3], 10) || 0) : 0,
+      retryAtMs: 0
+    };
+  }
+
+  return null;
+}
+ctx.parseNativeRetryBannerText = parseNativeRetryBannerText;
+
+function readActiveNativeRetryState(stOverride, nowMsOverride) {
+  const nowMs =
+    typeof nowMsOverride === 'number' && Number.isFinite(nowMsOverride)
+      ? nowMsOverride
+      : Date.now();
+  const st = stOverride !== undefined ? stOverride : findCascadeAgentState();
+  const execStatus = st && st.executionStatus;
+  if (execStatus && execStatus.status && execStatus.status.case === 'modelRequest') {
+    const val = execStatus.status.value || {};
+    const attempt = Math.max(0, Number(val.attempt) || 0);
+    const maxAttempts = Math.max(0, Number(val.maxAttempts) || 0);
+    const retryAtMs = parseRetryAtMs(val.retryAt);
+    const remainingSec = retryAtMs > 0 ? Math.max(0, Math.ceil((retryAtMs - nowMs) / 1000)) : 0;
+    return {
+      active: true,
+      source: 'state',
+      attempt,
+      maxAttempts,
+      retryAtMs,
+      remainingSec
+    };
+  }
+
+  // Strict DOM fallback: only inspect the host loading status indicator while the run is actively cancelable
+  if (
+    stOverride === undefined &&
+    typeof document !== 'undefined' &&
+    document.querySelector('[data-testid="input-cancel-button"]')
+  ) {
+    const loadingEl = document.querySelector(
+      '[data-testid="conversation-view"] [data-testid="agent-loading"]'
+    );
+    if (loadingEl) {
+      const parsed = parseNativeRetryBannerText(loadingEl.textContent);
+      if (parsed) return parsed;
+    }
+  }
+
+  return {
+    active: false,
+    source: '',
+    attempt: 0,
+    maxAttempts: 0,
+    retryAtMs: 0,
+    remainingSec: 0
+  };
+}
+ctx.readActiveNativeRetryState = readActiveNativeRetryState;
+
+function evaluateNativeRetryGuard(retryState, cfg = ctx.state) {
+  const rawMaxAtt = cfg && cfg.nativeRetryMaxAttempts !== undefined ? cfg.nativeRetryMaxAttempts : 3;
+  const maxAllowedAttempts =
+    typeof ctx.clampInt === 'function'
+      ? ctx.clampInt(rawMaxAtt, 0, 8, 3)
+      : Math.max(0, Math.min(8, Math.round(Number.isNaN(Number(rawMaxAtt)) ? 3 : Number(rawMaxAtt))));
+  const rawMaxWait = cfg && cfg.nativeRetryMaxWaitSec !== undefined ? cfg.nativeRetryMaxWaitSec : 30;
+  const maxAllowedWaitSec =
+    typeof ctx.clampStep === 'function'
+      ? ctx.clampStep(rawMaxWait, 10, 240, 10, 30)
+      : Math.max(
+          10,
+          Math.min(
+            240,
+            10 + Math.round(((Number.isNaN(Number(rawMaxWait)) ? 30 : Number(rawMaxWait)) - 10) / 10) * 10
+          )
+        );
+
+  const attempt = Math.max(0, Number(retryState && retryState.attempt) || 0);
+  const maxAttempts = Math.max(0, Number(retryState && retryState.maxAttempts) || 0);
+  const remainingSec = Math.max(0, Number(retryState && retryState.remainingSec) || 0);
+  const enabled = Boolean(cfg && cfg.nativeRetryGuardEnabled);
+
+  if (!enabled || !retryState || !retryState.active) {
+    return {
+      shouldTrip: false,
+      reason: '',
+      attempt,
+      maxAttempts,
+      remainingSec,
+      maxAllowedAttempts,
+      maxAllowedWaitSec
+    };
+  }
+
+  if (attempt > 0 && attempt > maxAllowedAttempts) {
+    return {
+      shouldTrip: true,
+      reason: 'attempts',
+      attempt,
+      maxAttempts,
+      remainingSec,
+      maxAllowedAttempts,
+      maxAllowedWaitSec
+    };
+  }
+
+  if (remainingSec > 0 && remainingSec > maxAllowedWaitSec) {
+    return {
+      shouldTrip: true,
+      reason: 'wait',
+      attempt,
+      maxAttempts,
+      remainingSec,
+      maxAllowedAttempts,
+      maxAllowedWaitSec
+    };
+  }
+
+  return {
+    shouldTrip: false,
+    reason: '',
+    attempt,
+    maxAttempts,
+    remainingSec,
+    maxAllowedAttempts,
+    maxAllowedWaitSec
+  };
+}
+ctx.evaluateNativeRetryGuard = evaluateNativeRetryGuard;
+
+function openNativeModelSelector(cardEl) {
+  const seeds = [
+    cardEl,
+    document.querySelector('[data-testid="conversation-view"]'),
+    document.querySelector('.surface-composer-card')
+  ].filter(Boolean);
+
+  for (const el of seeds) {
+    const fk = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+    let cur = fk ? el[fk] : null;
+    let hops = 0;
+    while (cur && hops++ < 70) {
+      const p = cur.memoizedProps;
+      const layout =
+        p?.cascadeContext?.layout || p?.value?.layout || p?.layout || null;
+      if (layout && typeof layout.setIsModelSelectorOpen === 'function') {
+        try {
+          layout.setIsModelSelectorOpen(true);
+          return true;
+        } catch {}
+      }
+      cur = cur.return;
+    }
+  }
+
+  const scope = cardEl || document.querySelector('.surface-composer-card') || document;
+  const trigger =
+    scope.querySelector('[data-testid="model-selector-trigger"]') ||
+    scope.querySelector('button[aria-label*="Select model" i], button[aria-label*="选择模型"]');
+  if (trigger) {
+    trigger.click();
+    return true;
+  }
+  return false;
+}
+
+function readComposerPlainDraftText(cardEl) {
+  const ed = cardEl ? cardEl.querySelector('[contenteditable="true"]') : null;
+  if (!ed) return '';
+  return String(ed.textContent || '')
+    .replace(/\u200B/g, '')
+    .trim();
+}
+
+function triggerNativeRetryResume(convoId, cardEl, options = {}) {
+  const { isAuto = false } = options;
+  const errCard = document.querySelector('[data-testid="input-box-notification-card"]');
+  if (errCard) {
+    const buttons = [...errCard.querySelectorAll('button')].filter(
+      (b) => !b.closest('[data-agyplus-ext]')
+    );
+    const retryBtn = buttons.find((b) =>
+      /^(Try again|Retry|重试|再试一次)$/i.test(String(b.textContent || '').trim())
+    );
+    if (retryBtn) {
+      retryBtn.click();
+      return true;
+    }
+  }
+
+  const card = cardEl || document.querySelector('.surface-composer-card');
+  if (!card) return false;
+  if (document.querySelector('[data-testid="input-cancel-button"]')) return false;
+
+  const existingDraft = readComposerPlainDraftText(card);
+  if (existingDraft.length > 0) {
+    if (!isAuto) {
+      const ed = card.querySelector('[contenteditable="true"]');
+      if (ed) ed.focus();
+    }
+    return false;
+  }
+
+  if (typeof ctx.insertPromptIntoActiveComposer === 'function') {
+    const ok = ctx.insertPromptIntoActiveComposer(tmT('继续', 'Continue'), { cardEl: card });
+    if (ok) {
+      setTimeout(() => {
+        const liveCard = card.isConnected ? card : document.querySelector('.surface-composer-card');
+        if (!liveCard || document.querySelector('[data-testid="input-cancel-button"]')) return;
+        const sendBtn = liveCard.querySelector('.agy-send-button:not(:disabled)');
+        if (sendBtn) sendBtn.click();
+      }, 120);
+      return true;
+    }
+  }
+  return false;
+}
+
+async function triggerNativeRetryStop(convoId) {
+  let stopped = false;
+  if (convoId && typeof ctx.stopConversationById === 'function') {
+    try {
+      stopped = Boolean(await ctx.stopConversationById(convoId));
+    } catch {}
+  }
+  if (!stopped) {
+    const cancelBtn = document.querySelector('[data-testid="input-cancel-button"]');
+    if (cancelBtn) {
+      try {
+        cancelBtn.click();
+        stopped = true;
+      } catch {}
+    }
+  }
+  return stopped;
+}
+
+function removeNativeRetryGuardBanners() {
+  document
+    .querySelectorAll(`[data-agyplus-ext="${NATIVE_RETRY_GUARD_BANNER_ATTR}"]`)
+    .forEach((el) => el.remove());
+}
+
+function formatNativeRetryTripHeadline(trip) {
+  const attemptTag =
+    trip.attempt > 0 && trip.maxAttempts > 0
+      ? ` (${trip.attempt}/${trip.maxAttempts})`
+      : trip.attempt > 0
+      ? ` (#${trip.attempt})`
+      : '';
+  if (trip.phase === 'cooldown') {
+    const remSec = Math.max(1, Math.ceil(Math.max(0, (trip.cooldownDeadlineMs || 0) - Date.now()) / 1000));
+    return tmT(
+      `已熔断长退避${attemptTag}，${remSec}s 后重发 (${trip.cooldownUsed}/${NATIVE_RETRY_MAX_COOLDOWN_RETRIES})`,
+      `Long backoff cut${attemptTag}, retrying in ${remSec}s (${trip.cooldownUsed}/${NATIVE_RETRY_MAX_COOLDOWN_RETRIES})`
+    );
+  }
+  if (trip.cooldownExhausted) {
+    return tmT(
+      `短退避重发已达 ${NATIVE_RETRY_MAX_COOLDOWN_RETRIES} 次上限并停止，建议换模型或压缩上下文`,
+      `Short-backoff retries reached ${NATIVE_RETRY_MAX_COOLDOWN_RETRIES} limit and stopped`
+    );
+  }
+  if (trip.reason === 'wait' && trip.remainingSec > 0) {
+    return tmT(
+      `已熔断底层重试：单次等待 ${trip.remainingSec}s 超过 ${trip.maxAllowedWaitSec}s 上限${attemptTag}`,
+      `Retry halted: ${trip.remainingSec}s wait exceeded ${trip.maxAllowedWaitSec}s cap${attemptTag}`
+    );
+  }
+  return tmT(
+    `已熔断底层重试：已达第 ${trip.attempt} 次（上限 ${trip.maxAllowedAttempts} 次）`,
+    `Retry halted: reached attempt ${trip.attempt} (limit ${trip.maxAllowedAttempts})`
+  );
+}
+
+function syncNativeRetryGuardBanner(convoId) {
+  const card = document.querySelector('.surface-composer-card');
+  const trip = convoId ? nativeRetryTrippedByConvo.get(convoId) : null;
+  if (!card || !trip || ctx.state.nativePreviewMode) {
+    removeNativeRetryGuardBanners();
+    return;
+  }
+
+  const tone = trip.phase === 'cooldown' ? tmTone('accent', true) : tmTone('warning', true);
+  const sig = `${convoId}:${trip.phase}:${trip.reason}:${trip.attempt}:${trip.remainingSec}:${trip.cooldownUsed}:${trip.cooldownExhausted ? 1 : 0}:${ctx.state.language}:${isColorModeActive() ? 1 : 0}`;
+  let banner = card.querySelector(`[data-agyplus-ext="${NATIVE_RETRY_GUARD_BANNER_ATTR}"]`);
+
+  if (banner && banner.getAttribute('data-agyplus-sig') === sig) {
+    if (trip.phase === 'cooldown') {
+      const txtEl = banner.querySelector('[data-agyplus-role="native-retry-guard-text"]');
+      if (txtEl) {
+        const nextTxt = formatNativeRetryTripHeadline(trip);
+        if (txtEl.textContent !== nextTxt) txtEl.textContent = nextTxt;
+      }
+    }
+    return;
+  }
+
+  if (banner) banner.remove();
+  banner = document.createElement('div');
+  banner.setAttribute('data-agyplus-ext', NATIVE_RETRY_GUARD_BANNER_ATTR);
+  banner.setAttribute('data-agyplus-sig', sig);
+  banner.setAttribute('role', 'status');
+  banner.setAttribute('aria-live', 'polite');
+  banner.setAttribute('translate', 'no');
+  banner.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 10px;margin:0 0 6px 0;border-radius:8px;border:1px solid ${tone.bd};background:${tone.bg};font-size:11.5px;line-height:1.35;font-variant-numeric:tabular-nums;`;
+
+  const left = document.createElement('div');
+  left.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;flex:1;';
+  const iconWrap = document.createElement('span');
+  iconWrap.style.cssText = `display:inline-flex;align-items:center;color:${tone.fg};flex-shrink:0;`;
+  iconWrap.innerHTML =
+    trip.phase === 'cooldown' ? TM_SVG_REFRESH(13, tone.fg) : TM_SVG_SHIELD(13, tone.fg);
+
+  const textSpan = document.createElement('span');
+  textSpan.setAttribute('data-agyplus-role', 'native-retry-guard-text');
+  textSpan.style.cssText =
+    'color:var(--foreground);font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;';
+  textSpan.textContent = formatNativeRetryTripHeadline(trip);
+
+  left.appendChild(iconWrap);
+  left.appendChild(textSpan);
+
+  const right = document.createElement('div');
+  right.style.cssText = 'display:inline-flex;align-items:center;gap:5px;flex-shrink:0;';
+
+  const makeActionBtn = (role, label, svgHtml, isPrimary, onClick) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('data-agyplus-role', role);
+    const btnBg = isPrimary
+      ? isColorModeActive()
+        ? TM_BG_ACCENT
+        : 'var(--secondary)'
+      : 'var(--background)';
+    const btnBd = isPrimary ? (isColorModeActive() ? TM_BD_ACCENT : 'var(--border)') : 'var(--border)';
+    const btnFg = isPrimary ? (isColorModeActive() ? TM_COLOR_ACCENT : 'var(--foreground)') : 'var(--foreground)';
+    btn.style.cssText = `height:22px;padding:0 8px;border-radius:6px;border:1px solid ${btnBd};background:${btnBg};color:${btnFg};font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:4px;outline:none;`;
+    btn.innerHTML = svgHtml ? `${svgHtml}<span>${tmEsc(label)}</span>` : `<span>${tmEsc(label)}</span>`;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onClick();
+    });
+    return btn;
+  };
+
+  if (trip.phase === 'cooldown') {
+    right.appendChild(
+      makeActionBtn(
+        'native-retry-guard-cancel-btn',
+        tmT('取消重发', 'Cancel'),
+        '',
+        false,
+        () => {
+          clearPendingNativeCooldownTimers();
+          trip.phase = 'stopped';
+          trip.cooldownDeadlineMs = 0;
+          syncNativeRetryGuardBanner(convoId);
+        }
+      )
+    );
+  } else {
+    right.appendChild(
+      makeActionBtn(
+        'native-retry-guard-retry-btn',
+        tmT('重试', 'Retry'),
+        TM_SVG_REFRESH(11),
+        true,
+        () => {
+          clearPendingNativeCooldownTimers();
+          nativeRetryTrippedByConvo.delete(convoId);
+          if (trip.convoTurnKey) cancelledRetryIds.delete(trip.convoTurnKey);
+          banner.remove();
+          triggerNativeRetryResume(convoId, card, { isAuto: false });
+        }
+      )
+    );
+    right.appendChild(
+      makeActionBtn(
+        'native-retry-guard-model-btn',
+        tmT('换模型', 'Switch Model'),
+        '',
+        false,
+        () => {
+          openNativeModelSelector(card);
+        }
+      )
+    );
+    right.appendChild(
+      makeActionBtn(
+        'native-retry-guard-compact-btn',
+        '/compact',
+        TM_SVG_COMPRESS(11),
+        false,
+        () => {
+          clearPendingNativeCooldownTimers();
+          nativeRetryTrippedByConvo.delete(convoId);
+          banner.remove();
+          if (typeof ctx.insertPromptIntoActiveComposer === 'function') {
+            ctx.insertPromptIntoActiveComposer('', { slashCommand: 'compact' });
+          }
+        }
+      )
+    );
+  }
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('data-agyplus-role', 'native-retry-guard-dismiss-btn');
+  closeBtn.setAttribute('aria-label', tmT('关闭提示', 'Dismiss'));
+  closeBtn.style.cssText =
+    'width:20px;height:20px;border-radius:5px;border:none;background:transparent;color:var(--muted-foreground);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;outline:none;';
+  closeBtn.innerHTML = TM_SVG_CLOSE(12);
+  closeBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    clearPendingNativeCooldownTimers();
+    nativeRetryTrippedByConvo.delete(convoId);
+    banner.remove();
+  });
+  right.appendChild(closeBtn);
+
+  banner.appendChild(left);
+  banner.appendChild(right);
+  card.insertBefore(banner, card.firstChild);
+}
+
+ctx.syncNativeRetryGuard = function syncNativeRetryGuard() {
+  if (ctx.state.nativePreviewMode) {
+    clearPendingNativeCooldownTimers();
+    removeNativeRetryGuardBanners();
+    return;
+  }
+
+  const st = findCascadeAgentState();
+  const ts = st && st.trajectorySlice;
+  const convoId = resolveActiveConvoId(st, ts) || 'default';
+  const tm = cachedTelemetry || null;
+  const turnCount = Number(tm?.turnCount || 0);
+  const convoTurnKey = `${convoId}:turn_${turnCount}`;
+
+  const retryState = readActiveNativeRetryState();
+  const decision = evaluateNativeRetryGuard(retryState, ctx.state);
+
+  if (!ctx.state.nativeRetryGuardEnabled) {
+    clearPendingNativeCooldownTimers();
+    if (nativeRetryTrippedByConvo.has(convoId)) {
+      nativeRetryTrippedByConvo.delete(convoId);
+    }
+    removeNativeRetryGuardBanners();
+    return;
+  }
+
+  // If the conversation is actively generating normally (no longer retrying), clear stale trip banner
+  const existingTrip = nativeRetryTrippedByConvo.get(convoId);
+  if (
+    existingTrip &&
+    existingTrip.phase === 'stopped' &&
+    !retryState.active &&
+    document.querySelector('[data-testid="input-cancel-button"]') &&
+    Date.now() - (existingTrip.trippedAtMs || 0) > 2500
+  ) {
+    nativeRetryTrippedByConvo.delete(convoId);
+    removeNativeRetryGuardBanners();
+    return;
+  }
+
+  if (decision.shouldTrip) {
+    const now = Date.now();
+    const lockUntil = nativeRetryInFlightUntilByConvo.get(convoId) || 0;
+    if (now < lockUntil) {
+      syncNativeRetryGuardBanner(convoId);
+      return;
+    }
+    nativeRetryInFlightUntilByConvo.set(convoId, now + 2600);
+
+    const actionMode =
+      ctx.state.nativeRetryGuardAction === 'cooldown-retry' ? 'cooldown-retry' : 'stop';
+    const prevCooldownUsed = nativeRetryCooldownCountByTurn.get(convoTurnKey) || 0;
+    const canCooldownRetry =
+      actionMode === 'cooldown-retry' && prevCooldownUsed < NATIVE_RETRY_MAX_COOLDOWN_RETRIES;
+
+    // Prevent post-error autoRetryInterrupted from undoing an explicit Stop-Only circuit break
+    if (!canCooldownRetry) {
+      cancelledRetryIds.add(convoTurnKey);
+    }
+
+    const tripRecord = {
+      convoId,
+      convoTurnKey,
+      reason: decision.reason,
+      attempt: decision.attempt,
+      maxAttempts: decision.maxAttempts,
+      remainingSec: decision.remainingSec,
+      maxAllowedAttempts: decision.maxAllowedAttempts,
+      maxAllowedWaitSec: decision.maxAllowedWaitSec,
+      trippedAtMs: now,
+      phase: canCooldownRetry ? 'cooldown' : 'stopped',
+      cooldownUsed: canCooldownRetry ? prevCooldownUsed + 1 : prevCooldownUsed,
+      cooldownExhausted:
+        actionMode === 'cooldown-retry' && prevCooldownUsed >= NATIVE_RETRY_MAX_COOLDOWN_RETRIES,
+      cooldownDeadlineMs: canCooldownRetry ? now + NATIVE_RETRY_COOLDOWN_SEC * 1000 : 0
+    };
+    nativeRetryTrippedByConvo.set(convoId, tripRecord);
+    if (canCooldownRetry) {
+      nativeRetryCooldownCountByTurn.set(convoTurnKey, tripRecord.cooldownUsed);
+    }
+
+    clearPendingNativeCooldownTimers();
+    syncNativeRetryGuardBanner(convoId);
+
+    triggerNativeRetryStop(convoId).then(() => {
+      if (!canCooldownRetry) return;
+      const liveTrip = nativeRetryTrippedByConvo.get(convoId);
+      if (!liveTrip || liveTrip.phase !== 'cooldown' || liveTrip.trippedAtMs !== now) return;
+
+      pendingNativeCooldownConvoId = convoId;
+      pendingNativeCooldownInterval = setInterval(() => {
+        if (pendingNativeCooldownConvoId !== convoId) return;
+        syncNativeRetryGuardBanner(convoId);
+      }, 250);
+      window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_INTERVAL__ = pendingNativeCooldownInterval;
+
+      const waitMs = Math.max(1000, liveTrip.cooldownDeadlineMs - Date.now());
+      pendingNativeCooldownTimer = setTimeout(() => {
+        clearPendingNativeCooldownTimers();
+        const latest = nativeRetryTrippedByConvo.get(convoId);
+        if (!latest || latest.phase !== 'cooldown' || latest.trippedAtMs !== now) return;
+        if (!ctx.state.nativeRetryGuardEnabled || ctx.state.nativeRetryGuardAction !== 'cooldown-retry') {
+          latest.phase = 'stopped';
+          syncNativeRetryGuardBanner(convoId);
+          return;
+        }
+        const liveCard = document.querySelector('.surface-composer-card');
+        const resumed = triggerNativeRetryResume(convoId, liveCard, { isAuto: true });
+        if (resumed) {
+          nativeRetryTrippedByConvo.delete(convoId);
+          removeNativeRetryGuardBanners();
+        } else {
+          latest.phase = 'stopped';
+          latest.cooldownDeadlineMs = 0;
+          syncNativeRetryGuardBanner(convoId);
+        }
+      }, waitMs);
+      window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_TIMER__ = pendingNativeCooldownTimer;
+    });
+    return;
+  }
+
+  syncNativeRetryGuardBanner(convoId);
+};
+
 const notifiedQuestionKeys = new Set();
 
 function stripOuterShellQuotes(str) {
@@ -5231,6 +5883,45 @@ function extractNativeErrorCardText(errCard) {
 
 function syncErrorDiagnosticRecoveryBanner(errCard, errInfo, tm) {
   const existing = errCard.querySelector(`[data-agyplus-ext="${ERROR_DIAG_BANNER_ATTR}"]`);
+  if (
+    errInfo &&
+    (errInfo.category === 'network_error' || errInfo.category === 'timeout') &&
+    ctx.hostMode !== 'web' &&
+    !window.__AGYPLUS_GATEWAY_ACTIVE__ &&
+    typeof ctx.openSettingsTab === 'function'
+  ) {
+    const sig = `netproxy:${errInfo.category}:${ctx.state.language}`;
+    if (existing && existing.getAttribute('data-agyplus-sig') === sig) return;
+    if (existing) existing.remove();
+    const bar = document.createElement('div');
+    bar.setAttribute('data-agyplus-ext', ERROR_DIAG_BANNER_ATTR);
+    bar.setAttribute('data-agyplus-sig', sig);
+    bar.setAttribute('translate', 'no');
+    bar.style.cssText = `margin-top:6px;padding:6px 10px;border-radius:8px;font-size:11.5px;background:${TM_BG_ACCENT};color:${TM_COLOR_ACCENT};border:1px solid ${TM_BD_ACCENT};display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;`;
+    const msg = document.createElement('span');
+    msg.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-weight:500;';
+    msg.innerHTML = `${TM_SVG_INFO(13)}<span>${tmEsc(
+      tmT(
+        '若未开启 TUN 模式，可配置非 TUN 代理直通并重启应用',
+        'Without TUN mode, configure Non-TUN proxy and restart'
+      )
+    )}</span>`;
+    const proxyBtn = document.createElement('button');
+    proxyBtn.type = 'button';
+    proxyBtn.setAttribute('data-agyplus-role', 'error-open-proxy-btn');
+    proxyBtn.style.cssText = `display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:600;background:color-mix(in srgb, var(--primary, #2563eb) 14%, var(--background));color:${TM_COLOR_ACCENT};border:1px solid ${TM_BD_ACCENT};cursor:pointer;outline:none;`;
+    proxyBtn.textContent = tmT('配置网络代理', 'Proxy Settings');
+    proxyBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      ctx.openSettingsTab('system', { scrollToRole: 'startup-network-section' });
+    });
+    bar.appendChild(msg);
+    bar.appendChild(proxyBtn);
+    errCard.appendChild(bar);
+    return;
+  }
+
   if (!errInfo || errInfo.retryable || !errInfo.actionType) {
     if (existing) existing.remove();
     return;
@@ -5594,12 +6285,14 @@ ctx.startTelemetryAndAutopilotLoop = function startTelemetryAndAutopilotLoop() {
   ctx.syncTurnTelemetryBadges();
   ctx.syncPromptSnippetsButtons();
   ctx.syncSafeAutoApproveAndRetry();
+  ctx.syncNativeRetryGuard();
 
   const timer = setInterval(() => {
     ctx.syncComposerTelemetryPill();
     ctx.syncTurnTelemetryBadges();
     ctx.syncPromptSnippetsButtons();
     ctx.syncSafeAutoApproveAndRetry();
+    ctx.syncNativeRetryGuard();
     if (typeof ctx.syncTelemetryMonitorModal === 'function') {
       ctx.syncTelemetryMonitorModal();
     }

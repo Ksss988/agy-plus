@@ -29,6 +29,23 @@ if (window.__AGYPLUS_WCV_HOLE_TIMER__) {
   delete window.__AGYPLUS_WCV_HOLE_TIMER__;
 }
 
+if (Array.isArray(window.__AGYPLUS_HOOK_RETRY_TIMERS__)) {
+  for (const tid of window.__AGYPLUS_HOOK_RETRY_TIMERS__) {
+    try {
+      clearTimeout(tid);
+    } catch {}
+  }
+  delete window.__AGYPLUS_HOOK_RETRY_TIMERS__;
+}
+
+if (window.__AGYPLUS_HOOK_LOAD_HANDLER__) {
+  try {
+    window.removeEventListener('load', window.__AGYPLUS_HOOK_LOAD_HANDLER__);
+    document.removeEventListener('DOMContentLoaded', window.__AGYPLUS_HOOK_LOAD_HANDLER__);
+  } catch {}
+  delete window.__AGYPLUS_HOOK_LOAD_HANDLER__;
+}
+
 if (window.__AGYPLUS_OBSERVER__) {
   try {
     window.__AGYPLUS_OBSERVER__.disconnect();
@@ -111,6 +128,16 @@ if (window.__AGYPLUS_AUTOPILOT_APPROVE_TIMER__) {
 if (window.__AGYPLUS_AUTOPILOT_RETRY_TIMER__) {
   clearTimeout(window.__AGYPLUS_AUTOPILOT_RETRY_TIMER__);
   delete window.__AGYPLUS_AUTOPILOT_RETRY_TIMER__;
+}
+
+if (window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_TIMER__) {
+  clearTimeout(window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_TIMER__);
+  delete window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_TIMER__;
+}
+
+if (window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_INTERVAL__) {
+  clearInterval(window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_INTERVAL__);
+  delete window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_INTERVAL__;
 }
 
 if (window.__AGYPLUS_TM_ESC_HANDLER__) {
@@ -226,6 +253,10 @@ function hydrateState() {
     promptSnippetsEnabled: true,
     autoAcceptSafe: false,
     autoRetryInterrupted: false,
+    nativeRetryGuardEnabled: false,
+    nativeRetryMaxAttempts: 3,
+    nativeRetryMaxWaitSec: 30,
+    nativeRetryGuardAction: 'stop',
     thinScrollbars: true,
     stickyCodeHeader: true,
     codeSyntaxTheme: 'default',
@@ -238,9 +269,11 @@ function hydrateState() {
     quotaSwitchBannerEnabled: true,
     codeBlockActionsEnabled: true,
     lanGatewayEnabled: false,
+    proxyUrl: '',
     githubRepo: '',
     autoCheckUpdate: true,
     autoInstallUpdate: false,
+    autoHealShortcuts: false,
     chimeSoundPreset: 'harmonic',
     language: 'zh-CN',
     bridgePort: 47835,
@@ -305,6 +338,11 @@ function hydrateState() {
   merged.promptSnippetsEnabled = merged.promptSnippetsEnabled !== false;
   merged.autoAcceptSafe = Boolean(merged.autoAcceptSafe);
   merged.autoRetryInterrupted = Boolean(merged.autoRetryInterrupted);
+  merged.nativeRetryGuardEnabled = Boolean(merged.nativeRetryGuardEnabled);
+  merged.nativeRetryMaxAttempts = clampInt(merged.nativeRetryMaxAttempts, 0, 8, 3);
+  merged.nativeRetryMaxWaitSec = clampStep(merged.nativeRetryMaxWaitSec, 10, 240, 10, 30);
+  merged.nativeRetryGuardAction =
+    merged.nativeRetryGuardAction === 'cooldown-retry' ? 'cooldown-retry' : 'stop';
   merged.thinScrollbars = merged.thinScrollbars !== false;
   merged.stickyCodeHeader = merged.stickyCodeHeader !== false;
   merged.codeSyntaxTheme = ['default', 'one-dark', 'github', 'dracula'].includes(
@@ -321,9 +359,11 @@ function hydrateState() {
   merged.quotaSwitchBannerEnabled = merged.quotaSwitchBannerEnabled !== false;
   merged.codeBlockActionsEnabled = merged.codeBlockActionsEnabled !== false;
   merged.lanGatewayEnabled = Boolean(merged.lanGatewayEnabled);
+  merged.proxyUrl = String(merged.proxyUrl ?? '').trim();
   merged.githubRepo = normalizeGithubRepo(merged.githubRepo);
   merged.autoCheckUpdate = merged.autoCheckUpdate !== false;
   merged.autoInstallUpdate = Boolean(merged.autoInstallUpdate);
+  merged.autoHealShortcuts = Boolean(merged.autoHealShortcuts);
   merged.chimeSoundPreset = ['harmonic', 'crystal', 'terminal'].includes(merged.chimeSoundPreset)
     ? merged.chimeSoundPreset
     : 'harmonic';
@@ -571,6 +611,11 @@ ctx.persistState = function persistState(patch = {}, notifyBridge = true) {
   ctx.state.promptSnippetsEnabled = ctx.state.promptSnippetsEnabled !== false;
   ctx.state.autoAcceptSafe = Boolean(ctx.state.autoAcceptSafe);
   ctx.state.autoRetryInterrupted = Boolean(ctx.state.autoRetryInterrupted);
+  ctx.state.nativeRetryGuardEnabled = Boolean(ctx.state.nativeRetryGuardEnabled);
+  ctx.state.nativeRetryMaxAttempts = clampInt(ctx.state.nativeRetryMaxAttempts, 0, 8, 3);
+  ctx.state.nativeRetryMaxWaitSec = clampStep(ctx.state.nativeRetryMaxWaitSec, 10, 240, 10, 30);
+  ctx.state.nativeRetryGuardAction =
+    ctx.state.nativeRetryGuardAction === 'cooldown-retry' ? 'cooldown-retry' : 'stop';
   ctx.state.thinScrollbars = ctx.state.thinScrollbars !== false;
   ctx.state.stickyCodeHeader = ctx.state.stickyCodeHeader !== false;
   ctx.state.codeSyntaxTheme = ['default', 'one-dark', 'github', 'dracula'].includes(
@@ -2502,6 +2547,78 @@ ctx.applySidebarConvoLimit = function applySidebarConvoLimit(resetAllPagination 
   }, 60);
 };
 
+let lateHostHooksAttempts = 0;
+let lateHostHooksLastAttemptAt = 0;
+const LATE_HOST_HOOKS_MAX_ATTEMPTS = 24;
+const LATE_HOST_HOOKS_THROTTLE_MS = 600;
+
+ctx.areLateHostHooksReady = function areLateHostHooksReady() {
+  if (ctx.hostMode === 'web' || Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__)) {
+    return true;
+  }
+  return Boolean(
+    window.__AGYPLUS_CTX_MENU_BUILDER_NAME__ &&
+      window.__AGYPLUS_FLAT_ITEMS_FN_NAME__ &&
+      window.__AGYPLUS_SHOW_MORE_COMP_NAME__ &&
+      window.__AGYPLUS_CONVO_MENU_FN_NAME__ &&
+      window.__AGYPLUS_QX_FN_NAME__ &&
+      window.__AGYPLUS_P4_FN_NAME__
+  );
+};
+
+ctx.ensureLateHostHooksReady = function ensureLateHostHooksReady(forceRescan = false) {
+  if (ctx.areLateHostHooksReady()) return true;
+  if (lateHostHooksAttempts >= LATE_HOST_HOOKS_MAX_ATTEMPTS) return false;
+
+  const rootEl = document.getElementById('root');
+  const hostBundleReady =
+    document.readyState !== 'loading' || Boolean(rootEl && rootEl.children && rootEl.children.length > 0);
+  if (!hostBundleReady) return false;
+
+  const now = Date.now();
+  if (!forceRescan && now - lateHostHooksLastAttemptAt < LATE_HOST_HOOKS_THROTTLE_MS) {
+    return false;
+  }
+  lateHostHooksAttempts += 1;
+  lateHostHooksLastAttemptAt = now;
+
+  const hadFlat = Boolean(window.__AGYPLUS_FLAT_ITEMS_FN_NAME__);
+  const hadShowMore = Boolean(window.__AGYPLUS_SHOW_MORE_COMP_NAME__);
+  const hadConvoMenu = Boolean(window.__AGYPLUS_CONVO_MENU_FN_NAME__);
+  const hadQx = Boolean(window.__AGYPLUS_QX_FN_NAME__);
+  const hadP4 = Boolean(window.__AGYPLUS_P4_FN_NAME__);
+  const hadCtxMenu = Boolean(window.__AGYPLUS_CTX_MENU_BUILDER_NAME__);
+
+  if (!hadCtxMenu || !hadConvoMenu) {
+    ctx.resolveHostHooks(true);
+  }
+  if (!hadCtxMenu && typeof ctx.installContextMenuI18nHook === 'function') {
+    ctx.installContextMenuI18nHook();
+  }
+  if (!hadFlat || !hadShowMore) {
+    ctx.installSidebarConvoLimitHook();
+  }
+  if (!hadConvoMenu || !hadQx || !hadP4) {
+    ctx.installConvoProjectPinMenuHook();
+  }
+  if (!window.__AGYPLUS_UNREAD_STORE_UNSUB__ && typeof ctx.ensureUnreadStoreSubscription === 'function') {
+    ctx.ensureUnreadStoreSubscription();
+  }
+
+  const newlyBoundSidebar =
+    (!hadFlat && Boolean(window.__AGYPLUS_FLAT_ITEMS_FN_NAME__)) ||
+    (!hadShowMore && Boolean(window.__AGYPLUS_SHOW_MORE_COMP_NAME__));
+  if (newlyBoundSidebar) {
+    ctx.refreshSidebarConvoList(false);
+    setTimeout(() => {
+      if (typeof ctx.syncProjectPinRowIndicators === 'function') {
+        ctx.syncProjectPinRowIndicators();
+      }
+    }, 60);
+  }
+  return ctx.areLateHostHooksReady();
+};
+
 ctx.updateSetting = function updateSetting(patch, notifyBridge = true) {
   ctx.persistState(patch, notifyBridge);
   ctx.applyTypographyStyles();
@@ -2549,6 +2666,9 @@ ctx.updateSetting = function updateSetting(patch, notifyBridge = true) {
   }
   if (typeof ctx.syncSafeAutoApproveAndRetry === 'function') {
     ctx.syncSafeAutoApproveAndRetry();
+  }
+  if (typeof ctx.syncNativeRetryGuard === 'function') {
+    ctx.syncNativeRetryGuard();
   }
   if (typeof ctx.refreshModalControls === 'function') {
     ctx.refreshModalControls();

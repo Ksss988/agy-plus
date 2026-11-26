@@ -152,14 +152,19 @@ async function resolveFastNativePlanModel(agentService) {
     (c) =>
       c &&
       !c.disabled &&
+      !/orchestrator/i.test(c.label || '') &&
       (!c.modelOrAlias?.choice?.case || c.modelOrAlias.choice.case === 'model')
   );
   const configs = validConfigs.length > 0 ? validConfigs : rawConfigs;
-  const chosen =
-    configs.find((c) => /flash/i.test(c.label || '') && /low/i.test(c.label || '')) ||
-    configs.find((c) => /flash/i.test(c.label || '')) ||
-    configs.find((c) => /low/i.test(c.label || '')) ||
-    configs[0];
+  const activeConfigs = configs.filter((c) => !/leaving soon/i.test(c.tagTitle || ''));
+  const pickFast = (list) =>
+    list.find((c) => /hydrogen/i.test(c.label || '') && /low/i.test(c.label || '')) ||
+    list.find((c) => /flash/i.test(c.label || '') && /low/i.test(c.label || '')) ||
+    list.find((c) => /hydrogen/i.test(c.label || '') && /medium/i.test(c.label || '')) ||
+    list.find((c) => /hydrogen/i.test(c.label || '')) ||
+    list.find((c) => /flash/i.test(c.label || '')) ||
+    list.find((c) => /low/i.test(c.label || ''));
+  const chosen = pickFast(activeConfigs) || pickFast(configs) || configs[0];
   const modelId = chosen?.modelOrAlias?.choice?.value ?? chosen?.modelOrAlias?.value;
   if (!modelId) {
     throw new Error(optT('未检测到可用模型，请确认已登录账号', 'No available model found; please sign in'));

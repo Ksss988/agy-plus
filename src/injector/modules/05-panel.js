@@ -676,13 +676,19 @@ function createEntryButtonElement(referenceBtn) {
   const openHk = isMac ? '⌥P' : 'Alt+P';
   const updCache = window.__AGYPLUS_UPDATE_CACHE__ || null;
   const hasUpd = Boolean(updCache && updCache.hasUpdate);
+  const hasStartupAtt = Boolean(window.__AGYPLUS_STARTUP_ATTENTION__);
   const latestTag = hasUpd && updCache.latestVersion ? String(updCache.latestVersion) : '';
   const entryTip = hasUpd
     ? t(
         `AGY+ 设置 (${openHk}) · 发现新版本 ${latestTag}`,
         `AGY+ Settings (${openHk}) · Update ${latestTag} available`
       )
-    : t(`AGY+ 设置 (${openHk})`, `AGY+ Settings (${openHk})`);
+    : hasStartupAtt
+      ? t(
+          `AGY+ 设置 (${openHk}) · 启动快捷方式或网络代理需检查`,
+          `AGY+ Settings (${openHk}) · Startup shortcuts or proxy need attention`
+        )
+      : t(`AGY+ 设置 (${openHk})`, `AGY+ Settings (${openHk})`);
 
   const settingsTriggerBtn = document.createElement('button');
   settingsTriggerBtn.type = 'button';
@@ -708,9 +714,9 @@ function createEntryButtonElement(referenceBtn) {
 
   const updDot = document.createElement('span');
   updDot.setAttribute('data-agyplus-role', 'entry-update-dot');
-  updDot.style.cssText = `width:6px;height:6px;border-radius:9999px;background:#3186ff;flex-shrink:0;display:${
-    hasUpd ? 'inline-block' : 'none'
-  };`;
+  updDot.style.cssText = `width:6px;height:6px;border-radius:9999px;background:${
+    hasUpd ? '#3186ff' : 'var(--agyplus-warning, #d97706)'
+  };flex-shrink:0;display:${hasUpd || hasStartupAtt ? 'inline-block' : 'none'};`;
   labelGroup.appendChild(updDot);
 
   settingsTriggerBtn.appendChild(iconWrap);
@@ -1796,8 +1802,8 @@ function renderWorkspaceTab(container) {
         'enter'
       ),
       t(
-        '启用后按 Enter 仅换行，防误触发送',
-        'Press Enter for newline when set to Ctrl+Enter'
+        '启用后按 Enter 仅换行防误触；若官方「通用 → 输入框 → 发送消息」已设为 Ctrl+Enter，则自动退让避免双重拦截',
+        'Press Enter for newline when set to Ctrl+Enter; yields automatically if host Settings → General → Input Box → Send message is already Ctrl+Enter'
       )
     )
   );
@@ -2528,6 +2534,74 @@ function renderAgentTab(container) {
       )
     )
   );
+  const retryGuardOn = Boolean(ctx.state.nativeRetryGuardEnabled);
+  guardSec.card.appendChild(
+    createRow(
+      t('原生重试上限熔断', 'Native Retry Circuit Breaker'),
+      createSwitch(retryGuardOn, (next) =>
+        ctx.updateSetting({ nativeRetryGuardEnabled: next })
+      ),
+      t(
+        '底层模型重试次数或等待时长超出上限时自动中止，避免漫长干等',
+        'Automatically stop built-in model retry loops once attempt or wait limits are exceeded'
+      )
+    )
+  );
+  if (retryGuardOn) {
+    guardSec.card.appendChild(
+      createRow(
+        t('最大允许重试次数', 'Max Allowed Attempts'),
+        createStepperControl({
+          value: ctx.state.nativeRetryMaxAttempts ?? 3,
+          defaultValue: 3,
+          min: 0,
+          max: 8,
+          step: 1,
+          unit: t('次', ''),
+          onChange: (next) => ctx.updateSetting({ nativeRetryMaxAttempts: next })
+        }),
+        t(
+          '允许底层自动重试的最大次数（0 表示首次退避即熔断）',
+          'Maximum built-in retry attempts allowed before halting (0 trips on the first retry)'
+        )
+      )
+    );
+    guardSec.card.appendChild(
+      createRow(
+        t('单次最大等待时长', 'Max Single Backoff Wait'),
+        createStepperControl({
+          value: ctx.state.nativeRetryMaxWaitSec ?? 30,
+          defaultValue: 30,
+          min: 10,
+          max: 240,
+          step: 10,
+          unit: 's',
+          onChange: (next) => ctx.updateSetting({ nativeRetryMaxWaitSec: next })
+        }),
+        t(
+          '单次重试倒计时超过该秒数时立即熔断',
+          'Trip immediately when a single retry countdown exceeds this duration'
+        )
+      )
+    );
+    guardSec.card.appendChild(
+      createRow(
+        t('熔断后动作', 'On Limit Reached'),
+        createToggleGroup(
+          [
+            { value: 'stop', label: t('仅熔断停止', 'Stop Only') },
+            { value: 'cooldown-retry', label: t('短退避重发', 'Short-Backoff Retry') }
+          ],
+          ctx.state.nativeRetryGuardAction === 'cooldown-retry' ? 'cooldown-retry' : 'stop',
+          (next) => ctx.updateSetting({ nativeRetryGuardAction: next })
+        ),
+        t(
+          '「仅熔断停止」会立即中止并给出快捷操作；「短退避重发」会打断长等待并在 5 秒后重试（单轮最多 2 次）',
+          'Stop Only halts with quick recovery actions; Short-Backoff Retry cuts long waits and retries after 5s (max 2 per turn)'
+        )
+      )
+    );
+  }
   if (isWebHost || isGatewayClient) {
     guardSec.card.appendChild(
       createRow(
@@ -3429,13 +3503,17 @@ function renderWebMobileTab(container) {
 function syncEntryUpdateDot() {
   const updCache = window.__AGYPLUS_UPDATE_CACHE__ || null;
   const hasUpd = Boolean(updCache && updCache.hasUpdate);
+  const hasStartupAtt = Boolean(window.__AGYPLUS_STARTUP_ATTENTION__);
+  const showDot = hasUpd || hasStartupAtt;
   const dot = document.querySelector('[data-agyplus-role="entry-update-dot"]');
   if (dot) {
-    dot.style.display = hasUpd ? 'inline-block' : 'none';
+    dot.style.display = showDot ? 'inline-block' : 'none';
+    dot.style.background = hasUpd ? '#3186ff' : 'var(--agyplus-warning, #d97706)';
   }
   const navDot = document.querySelector('[data-agyplus-role="nav-update-dot"]');
   if (navDot) {
-    navDot.style.display = hasUpd ? 'inline-block' : 'none';
+    navDot.style.display = showDot ? 'inline-block' : 'none';
+    navDot.style.background = hasUpd ? 'var(--agyplus-accent)' : 'var(--agyplus-warning, #d97706)';
   }
   const btn = document.querySelector(`[data-agyplus-ext="${ENTRY_BTN_ATTR}"]`);
   if (btn && btn.getAttribute('data-agyplus-native-restore') !== 'true') {
@@ -3449,7 +3527,12 @@ function syncEntryUpdateDot() {
           `AGY+ 设置 (${openHk}) · 发现新版本 ${latestTag}`,
           `AGY+ Settings (${openHk}) · Update ${latestTag} available`
         )
-      : t(`AGY+ 设置 (${openHk})`, `AGY+ Settings (${openHk})`);
+      : hasStartupAtt
+        ? t(
+            `AGY+ 设置 (${openHk}) · 启动快捷方式或网络代理需检查`,
+            `AGY+ Settings (${openHk}) · Startup shortcuts or proxy need attention`
+          )
+        : t(`AGY+ 设置 (${openHk})`, `AGY+ Settings (${openHk})`);
     btn.setAttribute('aria-label', nextTip);
     attachTooltip(btn, nextTip);
   }
@@ -3587,6 +3670,13 @@ ctx.applySoftwareUpdate = async function applySoftwareUpdate() {
 
 ctx.scheduleSilentUpdateCheckOnce = function scheduleSilentUpdateCheckOnce() {
   if (ctx.hostMode === 'web' || window.__AGYPLUS_GATEWAY_ACTIVE__) return;
+  if (!window.__AGYPLUS_STARTUP_HEALTH_PROBED__) {
+    window.__AGYPLUS_STARTUP_HEALTH_PROBED__ = true;
+    setTimeout(() => {
+      if (ctx.state && ctx.state.nativePreviewMode) return;
+      refreshStartupNetworkHealth(null, { probe: false }).catch(() => {});
+    }, 2800);
+  }
   if (ctx.state && ctx.state.autoCheckUpdate === false) {
     syncEntryUpdateDot();
     return;
@@ -3631,6 +3721,55 @@ ctx.scheduleSilentUpdateCheckOnce = function scheduleSilentUpdateCheckOnce() {
   window.__AGYPLUS_OPT_CLEANUPS__ = window.__AGYPLUS_OPT_CLEANUPS__ || [];
   window.__AGYPLUS_OPT_CLEANUPS__.push(() => clearTimeout(updTimer));
 };
+
+function parseSemverTuple(ver) {
+  const m = String(ver || '')
+    .trim()
+    .replace(/^v/i, '')
+    .match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+  if (!m) return null;
+  return [Number(m[1]) || 0, Number(m[2]) || 0, Number(m[3]) || 0];
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemverTuple(a);
+  const pb = parseSemverTuple(b);
+  if (!pa || !pb) return 0;
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+function getLiveHostAppVersion() {
+  try {
+    const raw =
+      window.__APP_CONFIG__ && window.__APP_CONFIG__.appVersion
+        ? String(window.__APP_CONFIG__.appVersion).trim()
+        : '';
+    return raw.replace(/^v/i, '');
+  } catch {
+    return '';
+  }
+}
+
+function getTestedHostVersion(diagData) {
+  const raw = String(
+    (diagData && diagData.testedHostVersion) ||
+      (window.__AGYPLUS_BOOTSTRAP__ && window.__AGYPLUS_BOOTSTRAP__.testedHostVersion) ||
+      '2.35.2'
+  ).trim();
+  return raw.replace(/^v/i, '') || '2.35.2';
+}
+
+function formatGraduatedVersionTag(rawSince) {
+  const s = String(rawSince || '').trim().replace(/^v/i, '');
+  const m = s.match(/^(\d+)\.(\d+)(?:\.(\d+))?/);
+  if (!m) return 'v2.35+';
+  return m[3] && m[3] !== '0' ? `v${m[1]}.${m[2]}.${m[3]}+` : `v${m[1]}.${m[2]}+`;
+}
+
+let graduatedLabsExpanded = false;
 
 function renderSoftwareUpdateCardRows(cardEl) {
   if (!cardEl) return;
@@ -3707,6 +3846,56 @@ function renderSoftwareUpdateCardRows(cardEl) {
       verRight
     )
   );
+
+  if (!isRemoteHost) {
+    const liveHostVer = getLiveHostAppVersion();
+    const testedHostVer = getTestedHostVersion();
+    const compatRight = document.createElement('div');
+    compatRight.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-shrink:0;';
+
+    const compatBadge = document.createElement('span');
+    compatBadge.setAttribute('data-agyplus-role', 'host-compat-badge');
+    let compatTip = '';
+
+    if (!liveHostVer) {
+      compatBadge.setAttribute('data-agyplus-compat-state', 'unknown');
+      compatBadge.style.cssText =
+        'display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:9999px;font-size:11.5px;font-weight:500;white-space:nowrap;border:1px solid var(--border);background:color-mix(in srgb,var(--secondary) 35%,transparent);color:var(--muted-foreground);';
+      compatBadge.textContent = t(
+        `未知 · 基线 v${testedHostVer}`,
+        `Unknown · Baseline v${testedHostVer}`
+      );
+    } else if (compareSemver(liveHostVer, testedHostVer) > 0) {
+      compatBadge.setAttribute('data-agyplus-compat-state', 'newer-host');
+      compatBadge.style.cssText =
+        'display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:9999px;font-size:11.5px;font-weight:500;white-space:nowrap;border:1px solid color-mix(in srgb,var(--agyplus-warning) 42%,transparent);background:color-mix(in srgb,var(--agyplus-warning) 14%,transparent);color:var(--agyplus-warning);';
+      compatBadge.textContent = t(
+        `宿主 v${liveHostVer} > 基线 v${testedHostVer}`,
+        `Host v${liveHostVer} > v${testedHostVer}`
+      );
+      compatTip = t(
+        '仍可正常运行，若新版本界面有局部差异建议检查 AGY+ 更新',
+        'AGY+ continues to run normally; if the newer host has minor UI differences, check for an AGY+ update'
+      );
+    } else {
+      compatBadge.setAttribute('data-agyplus-compat-state', 'verified');
+      compatBadge.style.cssText =
+        'display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:9999px;font-size:11.5px;font-weight:500;white-space:nowrap;border:1px solid color-mix(in srgb,var(--agyplus-success) 32%,transparent);background:color-mix(in srgb,var(--agyplus-success) 12%,transparent);color:var(--agyplus-success);';
+      compatBadge.textContent = t(
+        `Antigravity v${liveHostVer} · 已验证`,
+        `Antigravity v${liveHostVer} · Verified`
+      );
+    }
+
+    compatRight.appendChild(compatBadge);
+    const compatRow = createRow(
+      t('宿主兼容基线', 'Host Compatibility'),
+      compatRight,
+      compatTip
+    );
+    compatRow.setAttribute('data-agyplus-role', 'host-compat-row');
+    cardEl.appendChild(compatRow);
+  }
 
   if (!isRemoteHost) {
     const installMode = String(
@@ -3819,21 +4008,32 @@ function renderSoftwareUpdateCardRows(cardEl) {
 }
 
 function renderLabsTab(container) {
+  const allLabFeatures = Array.isArray(ctx.LAB_FEATURES) ? ctx.LAB_FEATURES : [];
+  const activePool = Array.isArray(ctx.ACTIVE_LAB_FEATURES)
+    ? ctx.ACTIVE_LAB_FEATURES
+    : allLabFeatures.filter((item) => item.status !== 'graduated');
+  const graduatedLabFeatures = Array.isArray(ctx.GRADUATED_LAB_FEATURES)
+    ? ctx.GRADUATED_LAB_FEATURES
+    : allLabFeatures.filter((item) => item.status === 'graduated');
+
   const visibleLabFeatures =
     ctx.hostMode === 'web'
-      ? ctx.LAB_FEATURES.filter(
+      ? activePool.filter(
           (item) => item.id !== 'keybindingCustomization' && item.id !== 'developerTools'
         )
-      : ctx.LAB_FEATURES;
+      : activePool;
 
   const actionWrap = document.createElement('div');
   actionWrap.className = 'flex items-center gap-1.5';
   actionWrap.appendChild(
     createActionButton(t('推荐开启', 'Recommended'), () => {
-      const rec = { ...(ctx.DEFAULT_LABS || {}), ...(ctx.RECOMMENDED_LABS || {}) };
-      if (ctx.hostMode === 'web') {
-        rec.keybindingCustomization = false;
-        rec.developerTools = false;
+      const rec = { ...(ctx.DEFAULT_LABS || {}) };
+      const recMap = ctx.RECOMMENDED_LABS || {};
+      for (const item of visibleLabFeatures) {
+        rec[item.id] = Boolean(recMap[item.id]);
+      }
+      for (const item of graduatedLabFeatures) {
+        rec[item.id] = false;
       }
       ctx.persistState({ labs: rec }, true);
       ctx.applyLabs(ctx.state.labs);
@@ -3866,6 +4066,78 @@ function renderLabsTab(container) {
   }
 
   sections.appendChild(labsSec.sec);
+
+  if (graduatedLabFeatures.length > 0) {
+    const gradSec = document.createElement('div');
+    gradSec.setAttribute('data-agyplus-role', 'graduated-labs-section');
+    gradSec.className = 'space-y-2';
+
+    const gradCard = document.createElement('div');
+    gradCard.className =
+      'agy-card bg-transparent rounded-xl border border-border overflow-hidden';
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.setAttribute('data-agyplus-role', 'graduated-labs-toggle');
+    toggleBtn.setAttribute('aria-expanded', String(graduatedLabsExpanded));
+    toggleBtn.className =
+      'py-2.5 px-3 w-full bg-transparent hover:bg-secondary/30 transition-colors cursor-pointer border-none outline-none flex items-center justify-between gap-2 text-left select-none';
+
+    const toggleLeft = document.createElement('span');
+    toggleLeft.className = 'inline-flex items-center gap-1.5 min-w-0';
+
+    const chevronEl = document.createElement('span');
+    chevronEl.className = 'shrink-0 inline-flex items-center text-muted-foreground';
+    chevronEl.innerHTML = graduatedLabsExpanded ? UI_ICONS.chevronUp : UI_ICONS.chevronDown;
+
+    const toggleTitle = document.createElement('span');
+    toggleTitle.className = 'text-xs font-medium text-muted-foreground truncate';
+    toggleTitle.textContent = t(
+      `官方已正式内置 (${graduatedLabFeatures.length})`,
+      `Graduated to Official Built-in (${graduatedLabFeatures.length})`
+    );
+
+    toggleLeft.appendChild(chevronEl);
+    toggleLeft.appendChild(toggleTitle);
+    toggleBtn.appendChild(toggleLeft);
+
+    const listEl = document.createElement('div');
+    listEl.setAttribute('data-agyplus-role', 'graduated-labs-list');
+    listEl.className = 'border-t border-border divide-y divide-border';
+    listEl.style.display = graduatedLabsExpanded ? '' : 'none';
+
+    for (const item of graduatedLabFeatures) {
+      const verTag = formatGraduatedVersionTag(item.graduatedSince);
+      const badge = document.createElement('span');
+      badge.setAttribute('data-agyplus-role', 'graduated-lab-badge');
+      badge.style.cssText =
+        'display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:9999px;font-size:11px;font-weight:500;white-space:nowrap;border:1px solid color-mix(in srgb,var(--agyplus-success) 32%,transparent);background:color-mix(in srgb,var(--agyplus-success) 10%,transparent);color:var(--agyplus-success);';
+      badge.textContent = t(`官方已内置 · ${verTag}`, `Built-in · ${verTag}`);
+
+      const row = createRow(
+        isZh() ? item.zhTitle : item.enTitle,
+        badge,
+        isZh() ? item.zhTip : item.enTip
+      );
+      row.setAttribute('data-agyplus-role', 'graduated-lab-row');
+      row.style.opacity = '0.88';
+      listEl.appendChild(row);
+    }
+
+    toggleBtn.addEventListener('click', (e) => {
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      graduatedLabsExpanded = !graduatedLabsExpanded;
+      toggleBtn.setAttribute('aria-expanded', String(graduatedLabsExpanded));
+      chevronEl.innerHTML = graduatedLabsExpanded ? UI_ICONS.chevronUp : UI_ICONS.chevronDown;
+      listEl.style.display = graduatedLabsExpanded ? '' : 'none';
+    });
+
+    gradCard.appendChild(toggleBtn);
+    gradCard.appendChild(listEl);
+    gradSec.appendChild(gradCard);
+    sections.appendChild(gradSec);
+  }
+
   container.appendChild(outer);
 }
 
@@ -3977,19 +4249,40 @@ function formatDiagnosticsMarkdown(diag) {
   const br = d.bridge && typeof d.bridge === 'object' ? d.bridge : {};
   const cdp = d.cdp && typeof d.cdp === 'object' ? d.cdp : {};
   const auto = d.autoStart && typeof d.autoStart === 'object' ? d.autoStart : {};
+  const sc = d.shortcuts && typeof d.shortcuts === 'object' ? d.shortcuts : null;
+  const px = d.proxy && typeof d.proxy === 'object' ? d.proxy : null;
   const gw = d.gateway && typeof d.gateway === 'object' ? d.gateway : {};
   const cfg = d.settings && typeof d.settings === 'object' ? d.settings : {};
   const log = d.bridgeLog && typeof d.bridgeLog === 'object' ? d.bridgeLog : {};
   const ts = d.generatedAt ? new Date(d.generatedAt).toISOString() : new Date().toISOString();
   const logLines = Array.isArray(log.lines) && log.lines.length > 0 ? log.lines.slice(-15).join('\n') : '(empty)';
-  return [
+  const liveHostVer = getLiveHostAppVersion();
+  const testedHostVer = getTestedHostVersion(d);
+  const lines = [
     '## AGY+ Diagnostics',
     `- **Generated**: ${ts}`,
     `- **Version**: v${d.version || ctx.appVersion || '0.1.0'} (protocol v${d.protocolVersion || br.protocolVersion || ''}, rev \`${br.revision || ''}\`)`,
+    `- **Host Version**: ${liveHostVer ? `v${liveHostVer}` : 'unknown'}`,
+    `- **Tested Host Baseline**: v${testedHostVer}`,
     `- **Runtime**: \`${d.platform || ''}/${d.arch || ''}\` (${d.osRelease || ''}) · Node \`${d.nodeVersion || ''}\` · PID ${d.pid || br.pid || ''} · Uptime ${Number(d.uptimeSec) || 0}s`,
     `- **Storage**: \`${st.mode || 'unknown'}\` (\`${st.configDir || ''}\`)`,
     `- **Antigravity**: found=${Boolean(bin.found)} (\`${bin.path || bin.configuredPath || 'N/A'}\`)`,
-    `- **Bridge & CDP**: bridge \`127.0.0.1:${br.port || 47835}\` · CDP connected=${Boolean(cdp.connected)} (active=${cdp.activePort ?? 'none'}, configured=${cdp.configuredPort ?? ''}, windows=${Number(cdp.windowCount) || 0})`,
+    `- **Bridge & CDP**: bridge \`127.0.0.1:${br.port || 47835}\` · CDP connected=${Boolean(cdp.connected)} (active=${cdp.activePort ?? 'none'}, configured=${cdp.configuredPort ?? ''}, windows=${Number(cdp.windowCount) || 0})`
+  ];
+  if (sc && sc.supported) {
+    lines.push(
+      `- **Shortcuts**: protected=${Number(sc.patched) || 0}/${Number(sc.total) || 0} · autoHeal=${Boolean(sc.autoHealShortcuts)}`
+    );
+  }
+  if (px) {
+    const pxDesc = px.activeProxyUrl
+      ? `${px.activeProxyUrl} (source=${px.activeProxySource || 'unknown'}, reachable=${px.reachable})`
+      : px.pacDetected
+        ? 'PAC detected (no fixed proxy)'
+        : 'direct';
+    lines.push(`- **Network Proxy**: ${pxDesc}`);
+  }
+  lines.push(
     `- **AutoStart**: supported=${Boolean(auto.supported)} · enabled=${Boolean(auto.enabled)}`,
     `- **LAN Gateway**: enabled=${Boolean(gw.enabled)} · port=${gw.port ?? 'N/A'}`,
     `- **Settings**: lang=${cfg.language || ''}, font=${cfg.fontSize || ''}/${cfg.codeFontSize || ''}, color=${cfg.colorMode || 'off'}, autoCheck=${cfg.autoCheckUpdate !== false}, autoInstall=${Boolean(cfg.autoInstallUpdate)}`,
@@ -3998,7 +4291,8 @@ function formatDiagnosticsMarkdown(diag) {
     '```text',
     logLines,
     '```'
-  ].join('\n');
+  );
+  return lines.join('\n');
 }
 
 function buildBackupDiagnosticsSection(isRemoteHost) {
@@ -4261,6 +4555,613 @@ function buildBackupDiagnosticsSection(isRemoteHost) {
   return backupSec.sec;
 }
 
+const startupNetUiState = {
+  loading: false,
+  busy: false,
+  health: null,
+  statusText: '',
+  statusTone: 'muted',
+  statusTimer: null,
+  confirmRelaunchUntil: 0,
+  confirmRelaunchTimer: null,
+  proxyDraft: '',
+  proxyDraftDirty: false
+};
+
+function clearStartupRelaunchConfirm() {
+  if (startupNetUiState.confirmRelaunchTimer) {
+    clearTimeout(startupNetUiState.confirmRelaunchTimer);
+    startupNetUiState.confirmRelaunchTimer = null;
+  }
+  startupNetUiState.confirmRelaunchUntil = 0;
+}
+
+function setStartupNetStatus(text, tone = 'muted', autoClearMs = 4500) {
+  startupNetUiState.statusText = String(text || '');
+  startupNetUiState.statusTone = tone;
+  if (startupNetUiState.statusTimer) {
+    clearTimeout(startupNetUiState.statusTimer);
+    startupNetUiState.statusTimer = null;
+  }
+  syncStartupNetStatusDom();
+  if (autoClearMs > 0 && startupNetUiState.statusText) {
+    startupNetUiState.statusTimer = setTimeout(() => {
+      startupNetUiState.statusText = '';
+      startupNetUiState.statusTone = 'muted';
+      startupNetUiState.statusTimer = null;
+      syncStartupNetStatusDom();
+    }, autoClearMs);
+  }
+}
+
+function syncStartupNetStatusDom(targetEl) {
+  const el =
+    targetEl ||
+    (typeof document !== 'undefined' && typeof document.querySelector === 'function'
+      ? document.querySelector('[data-agyplus-role="startup-network-status"]')
+      : null);
+  if (!el) return;
+  el.textContent = startupNetUiState.statusText || '';
+  el.style.color =
+    startupNetUiState.statusTone === 'err'
+      ? 'var(--agyplus-danger)'
+      : startupNetUiState.statusTone === 'warn'
+        ? 'var(--agyplus-warning, #d97706)'
+        : startupNetUiState.statusTone === 'ok'
+          ? 'var(--agyplus-success)'
+          : 'var(--muted-foreground)';
+}
+
+function createCompactStatusPill(text, tone = 'muted', role = '') {
+  const pill = document.createElement('span');
+  if (role) pill.setAttribute('data-agyplus-role', role);
+  const toneStyle =
+    tone === 'ok'
+      ? 'color:var(--agyplus-success);background:color-mix(in srgb,var(--agyplus-success) 12%,transparent);border-color:color-mix(in srgb,var(--agyplus-success) 32%,transparent);'
+      : tone === 'warn'
+        ? 'color:var(--agyplus-warning,#d97706);background:color-mix(in srgb,var(--agyplus-warning,#d97706) 12%,transparent);border-color:color-mix(in srgb,var(--agyplus-warning,#d97706) 34%,transparent);'
+        : tone === 'err'
+          ? 'color:var(--agyplus-danger);background:color-mix(in srgb,var(--agyplus-danger) 12%,transparent);border-color:color-mix(in srgb,var(--agyplus-danger) 32%,transparent);'
+          : 'color:var(--muted-foreground);background:var(--secondary);border-color:var(--border);';
+  pill.style.cssText = `display:inline-flex;align-items:center;height:22px;padding:0 7px;border-radius:9999px;border:1px solid;font-size:11px;line-height:14px;font-weight:500;white-space:nowrap;flex-shrink:0;${toneStyle}`;
+  pill.textContent = text;
+  return pill;
+}
+
+async function refreshStartupNetworkHealth(cardEl, { probe = false } = {}) {
+  if (typeof ctx.bridgeFetch !== 'function') return null;
+  startupNetUiState.loading = true;
+  try {
+    const resp = await ctx.bridgeFetch(`/api/host/startup-health${probe ? '?probe=1' : ''}`, {
+      method: 'GET'
+    });
+    const data = await resp.json().catch(() => null);
+    if (resp.ok && data && data.ok) {
+      startupNetUiState.health = data;
+      const att = data.needsAttention || {};
+      window.__AGYPLUS_STARTUP_ATTENTION__ = Boolean(
+        att.shortcutsUnpatched || att.proxyUnreachable || att.pacDetected
+      );
+      syncEntryUpdateDot();
+      if (!startupNetUiState.proxyDraftDirty) {
+        startupNetUiState.proxyDraft =
+          (data.proxy && data.proxy.configuredProxyUrl) || ctx.state.proxyUrl || '';
+      }
+      if (probe && data.proxy && Array.isArray(data.proxy.detectedLocalProxies)) {
+        const first = data.proxy.detectedLocalProxies[0];
+        if (first && first.url) {
+          startupNetUiState.proxyDraft = first.url;
+          startupNetUiState.proxyDraftDirty = true;
+          setStartupNetStatus(
+            t(`已探测到 ${first.url}`, `Detected ${first.url}`),
+            'ok',
+            5000
+          );
+        } else {
+          setStartupNetStatus(
+            t('未探测到常见本地代理端口，请确认代理客户端已运行', 'No local proxy port detected'),
+            'warn',
+            5000
+          );
+        }
+      }
+      if (cardEl && cardEl.isConnected !== false) {
+        renderStartupNetworkCardRows(cardEl);
+      }
+      return data;
+    }
+  } catch {
+  } finally {
+    startupNetUiState.loading = false;
+  }
+  return null;
+}
+
+function renderStartupNetworkCardRows(cardEl) {
+  if (!cardEl) return;
+  const scrollWrap =
+    typeof document !== 'undefined' && typeof document.querySelector === 'function'
+      ? document.querySelector('[data-agyplus-role="body"]')
+      : null;
+  const prevScrollTop = scrollWrap ? scrollWrap.scrollTop : 0;
+  cardEl.innerHTML = '';
+
+  const isWinClient = /win/i.test(
+    (typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || ''
+  );
+  const h = startupNetUiState.health;
+  const sc = h && h.shortcuts ? h.shortcuts : null;
+  const px = h && h.proxy ? h.proxy : null;
+  const att = h && h.needsAttention ? h.needsAttention : {};
+  const showWinShortcuts = sc ? Boolean(sc.supported) : isWinClient;
+
+  // 1. Contextual inline attention bar (only when action is genuinely needed)
+  if (att.shortcutsUnpatched || att.proxyUnreachable || att.pacDetected) {
+    const banner = document.createElement('div');
+    banner.setAttribute('data-agyplus-role', 'startup-attention-banner');
+    const isErr = Boolean(att.proxyUnreachable && !att.shortcutsUnpatched);
+    const toneVar = isErr ? 'var(--agyplus-danger)' : 'var(--agyplus-warning, #d97706)';
+    banner.style.cssText = `padding:8px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;background:color-mix(in srgb,${toneVar} 9%,transparent);`;
+
+    const msgSpan = document.createElement('span');
+    msgSpan.style.cssText = `font-size:12px;line-height:17px;color:${toneVar};font-weight:500;min-width:0;flex:1;`;
+    let ctaBtn = null;
+
+    if (att.shortcutsUnpatched) {
+      msgSpan.textContent = t(
+        '检测到官方快捷方式未启用兼容参数（常见于客户端更新后）',
+        'Official shortcuts lost compatible launch flag (common after updates)'
+      );
+      ctaBtn = createActionButton(
+        t('一键修复并开启护航', 'Fix & Auto-Heal'),
+        async () => {
+          if (startupNetUiState.busy) return;
+          startupNetUiState.busy = true;
+          try {
+            const resp = await ctx.bridgeFetch('/api/host/shortcuts/patch', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ enableAutoHeal: true })
+            });
+            const data = await resp.json().catch(() => null);
+            if (!resp.ok || !data || !data.ok) {
+              throw new Error((data && data.error) || `HTTP ${resp.status}`);
+            }
+            ctx.persistState({ autoHealShortcuts: true }, false);
+            setStartupNetStatus(
+              t('已修复快捷方式并开启更新后自动护航', 'Shortcuts fixed & auto-heal enabled'),
+              'ok'
+            );
+            await refreshStartupNetworkHealth(cardEl);
+          } catch (err) {
+            setStartupNetStatus((err && err.message) || String(err), 'err');
+          } finally {
+            startupNetUiState.busy = false;
+          }
+        }
+      );
+      ctaBtn.setAttribute('data-agyplus-role', 'startup-attention-fix-btn');
+    } else if (att.proxyUnreachable) {
+      msgSpan.textContent = t(
+        `代理端口不可达 (${px.activeProxyUrl})，请确认代理客户端运行状态`,
+        `Proxy port unreachable (${px.activeProxyUrl})`
+      );
+      ctaBtn = createActionButton(t('重新探测', 'Probe'), async () => {
+        if (startupNetUiState.busy) return;
+        startupNetUiState.busy = true;
+        try {
+          await refreshStartupNetworkHealth(cardEl, { probe: true });
+        } finally {
+          startupNetUiState.busy = false;
+        }
+      });
+    } else if (att.pacDetected) {
+      msgSpan.textContent = t(
+        '检测到 PAC 脚本代理，不开 TUN 时建议填写固定本地混合端口',
+        'PAC proxy detected; set a fixed local proxy port to run without TUN'
+      );
+      ctaBtn = createActionButton(t('探测本地端口', 'Probe Local'), async () => {
+        if (startupNetUiState.busy) return;
+        startupNetUiState.busy = true;
+        try {
+          await refreshStartupNetworkHealth(cardEl, { probe: true });
+        } finally {
+          startupNetUiState.busy = false;
+        }
+      });
+    }
+
+    banner.appendChild(msgSpan);
+    if (ctaBtn) banner.appendChild(ctaBtn);
+    cardEl.appendChild(banner);
+  }
+
+  // 2. Windows Shortcut Guard & Auto-Heal rows
+  if (showWinShortcuts) {
+    const scRight = document.createElement('div');
+    scRight.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;';
+
+    if (!sc) {
+      scRight.appendChild(createCompactStatusPill(t('检测中', 'Checking'), 'muted', 'shortcut-status-pill'));
+    } else if (sc.total === 0) {
+      scRight.appendChild(createCompactStatusPill(t('未找到图标', 'Not found'), 'muted', 'shortcut-status-pill'));
+    } else if (sc.unpatched === 0) {
+      scRight.appendChild(
+        createCompactStatusPill(
+          t(`已保护 ${sc.patched}/${sc.total}`, `Protected ${sc.patched}/${sc.total}`),
+          'ok',
+          'shortcut-status-pill'
+        )
+      );
+    } else {
+      scRight.appendChild(
+        createCompactStatusPill(
+          t(`需修复 ${sc.patched}/${sc.total}`, `Unpatched ${sc.patched}/${sc.total}`),
+          'warn',
+          'shortcut-status-pill'
+        )
+      );
+    }
+
+    const patchLabel = t('一键修复', 'Repair');
+    const patchBtn = createActionButton(patchLabel, async () => {
+      if (startupNetUiState.busy || typeof ctx.bridgeFetch !== 'function') return;
+      startupNetUiState.busy = true;
+      patchBtn.disabled = true;
+      try {
+        const resp = await ctx.bridgeFetch('/api/host/shortcuts/patch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enableAutoHeal: true })
+        });
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok || !data || !data.ok) {
+          throw new Error((data && data.error) || `HTTP ${resp.status}`);
+        }
+        ctx.persistState({ autoHealShortcuts: true }, false);
+        setStartupNetStatus(
+          data.patchedCount > 0
+            ? t(`已修复 ${data.patchedCount} 个快捷方式`, `Patched ${data.patchedCount} shortcut(s)`)
+            : t('所有快捷方式已受保护', 'All shortcuts already protected'),
+          'ok'
+        );
+        await refreshStartupNetworkHealth(cardEl);
+      } catch (err) {
+        setStartupNetStatus(
+          t(`修复失败: ${(err && err.message) || err}`, `Repair failed: ${(err && err.message) || err}`),
+          'err'
+        );
+      } finally {
+        startupNetUiState.busy = false;
+        if (patchBtn.isConnected) patchBtn.disabled = false;
+      }
+    });
+    patchBtn.setAttribute('data-agyplus-role', 'shortcut-patch-btn');
+    scRight.appendChild(patchBtn);
+
+    if (sc && sc.patched > 0) {
+      const revertBtn = createActionButton(t('还原', 'Revert'), async () => {
+        if (startupNetUiState.busy || typeof ctx.bridgeFetch !== 'function') return;
+        startupNetUiState.busy = true;
+        revertBtn.disabled = true;
+        try {
+          const resp = await ctx.bridgeFetch('/api/host/shortcuts/patch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ revert: true })
+          });
+          const data = await resp.json().catch(() => null);
+          if (!resp.ok || !data || !data.ok) {
+            throw new Error((data && data.error) || `HTTP ${resp.status}`);
+          }
+          ctx.persistState({ autoHealShortcuts: false }, false);
+          setStartupNetStatus(
+            t(`已还原 ${data.revertedCount} 个快捷方式`, `Reverted ${data.revertedCount} shortcut(s)`),
+            'muted'
+          );
+          await refreshStartupNetworkHealth(cardEl);
+        } catch (err) {
+          setStartupNetStatus((err && err.message) || String(err), 'err');
+        } finally {
+          startupNetUiState.busy = false;
+          if (revertBtn.isConnected) revertBtn.disabled = false;
+        }
+      });
+      revertBtn.setAttribute('data-agyplus-role', 'shortcut-revert-btn');
+      scRight.appendChild(revertBtn);
+    }
+
+    const scRow = createRow(
+      t('快捷方式护航', 'Shortcut Guard'),
+      scRight,
+      t(
+        '为桌面与开始菜单中的 Antigravity 图标添加调试端口参数，直接点击官方图标也能自动启用 AGY+',
+        'Adds debug port launch flags to Antigravity Desktop and Start Menu shortcuts so clicking the official icon enables AGY+'
+      )
+    );
+    scRow.setAttribute('data-agyplus-role', 'shortcut-guard-row');
+    cardEl.appendChild(scRow);
+
+    const autoHealSwitch = createSwitch(Boolean(ctx.state.autoHealShortcuts), (next) => {
+      ctx.updateSetting({ autoHealShortcuts: next });
+      setStartupNetStatus(
+        next
+          ? t('已开启客户端更新后自动修复快捷方式', 'Post-update shortcut auto-heal enabled')
+          : t('已关闭自动修复', 'Auto-heal disabled'),
+        next ? 'ok' : 'muted'
+      );
+      if (next) {
+        setTimeout(() => refreshStartupNetworkHealth(cardEl), 350);
+      }
+    });
+    autoHealSwitch.setAttribute('data-agyplus-role', 'shortcut-autoheal-switch');
+    const healRow = createRow(
+      t('更新后自动修复', 'Auto-Heal After Updates'),
+      autoHealSwitch,
+      t(
+        '后台服务检测到 Antigravity 客户端更新重置图标参数后，自动重新补回',
+        'Automatically restores shortcut launch flags whenever the background service detects a client update'
+      )
+    );
+    healRow.setAttribute('data-agyplus-role', 'shortcut-autoheal-row');
+    cardEl.appendChild(healRow);
+  }
+
+  // 3. Non-TUN Network Proxy row
+  const proxyWrap = document.createElement('div');
+  proxyWrap.setAttribute('data-agyplus-role', 'startup-proxy-controls');
+  proxyWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;';
+
+  if (px) {
+    if (px.activeProxyUrl) {
+      const srcLabel =
+        px.activeProxySource === 'config'
+          ? t('已指定', 'Custom')
+          : px.activeProxySource === 'system'
+            ? t('系统代理', 'System')
+            : t('环境', 'Env');
+      const tone =
+        px.reachable === false
+          ? 'err'
+          : att.proxyNotAppliedToRunningHost
+            ? 'warn'
+            : 'ok';
+      const stateSuffix =
+        px.reachable === false
+          ? t('不可达', 'Unreachable')
+          : att.proxyNotAppliedToRunningHost
+            ? t('待重启生效', 'Restart to apply')
+            : t('可达', 'Ready');
+      proxyWrap.appendChild(
+        createCompactStatusPill(`${srcLabel} · ${stateSuffix}`, tone, 'proxy-status-pill')
+      );
+    } else if (px.pacUrl) {
+      proxyWrap.appendChild(createCompactStatusPill(t('PAC 脚本', 'PAC'), 'warn', 'proxy-status-pill'));
+    } else {
+      proxyWrap.appendChild(createCompactStatusPill(t('自动 / 直连', 'Auto / Direct'), 'muted', 'proxy-status-pill'));
+    }
+  }
+
+  const proxyInput = document.createElement('input');
+  proxyInput.type = 'text';
+  proxyInput.setAttribute('data-agyplus-role', 'startup-proxy-input');
+  proxyInput.setAttribute('spellcheck', 'false');
+  proxyInput.value = startupNetUiState.proxyDraftDirty
+    ? startupNetUiState.proxyDraft
+    : (px && px.configuredProxyUrl) || ctx.state.proxyUrl || '';
+  proxyInput.placeholder = t('留空跟随系统代理，如 127.0.0.1:7897', 'Empty = system proxy (e.g. 127.0.0.1:7897)');
+  proxyInput.style.cssText =
+    'width:188px;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--border);background:var(--background);color:var(--foreground);font-size:12px;line-height:16px;outline:none;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;';
+  proxyInput.addEventListener('input', () => {
+    startupNetUiState.proxyDraft = proxyInput.value;
+    startupNetUiState.proxyDraftDirty = true;
+  });
+
+  const saveProxyValue = async () => {
+    const rawVal = String(proxyInput.value || '').trim();
+    ctx.updateSetting({ proxyUrl: rawVal });
+    startupNetUiState.proxyDraft = rawVal;
+    startupNetUiState.proxyDraftDirty = false;
+    setStartupNetStatus(
+      rawVal
+        ? t(`已保存代理 ${rawVal}（点击「重启并应用」立即生效）`, `Saved ${rawVal} (restart to apply)`)
+        : t('已恢复自动跟随系统代理', 'Restored auto system proxy'),
+      'ok'
+    );
+    await refreshStartupNetworkHealth(cardEl);
+  };
+
+  proxyInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      saveProxyValue();
+    }
+  });
+
+  const probeBtn = createActionButton(t('探测', 'Probe'), async () => {
+    if (startupNetUiState.busy) return;
+    startupNetUiState.busy = true;
+    probeBtn.disabled = true;
+    try {
+      await refreshStartupNetworkHealth(cardEl, { probe: true });
+    } finally {
+      startupNetUiState.busy = false;
+      if (probeBtn.isConnected) probeBtn.disabled = false;
+    }
+  });
+  probeBtn.setAttribute('data-agyplus-role', 'startup-proxy-probe-btn');
+
+  const saveProxyBtn = createActionButton(t('保存', 'Save'), () => saveProxyValue());
+  saveProxyBtn.setAttribute('data-agyplus-role', 'startup-proxy-save-btn');
+
+  proxyWrap.appendChild(proxyInput);
+  proxyWrap.appendChild(probeBtn);
+  proxyWrap.appendChild(saveProxyBtn);
+
+  cardEl.appendChild(
+    createRow(
+      t('非 TUN 代理直通', 'Non-TUN Proxy'),
+      proxyWrap,
+      t(
+        '无需开启 TUN 模式：留空将自动跟随系统代理，或填写本地代理端口后点「重启并应用」，同时为界面与核心后端注入代理并放行本机回环',
+        'Run without TUN mode: leave blank to follow system proxy, or enter a local proxy port and click Restart & Apply to route both UI and core backend while bypassing loopback'
+      )
+    )
+  );
+
+  // 4. Client Relaunch & Orphan Process Cleanup row
+  const opsRight = document.createElement('div');
+  opsRight.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;';
+
+  const recoverLabel = t('清理残留', 'Clean Orphans');
+  const recoverBtn = createActionButton(recoverLabel, async () => {
+    if (startupNetUiState.busy || typeof ctx.bridgeFetch !== 'function') return;
+    startupNetUiState.busy = true;
+    recoverBtn.disabled = true;
+    try {
+      const resp = await ctx.bridgeFetch('/api/host/recover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data || data.ok === false) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      const n = Number(data.terminatedCount) || 0;
+      setStartupNetStatus(
+        n > 0
+          ? t(`已清理 ${n} 个残留后台进程`, `Cleaned ${n} orphan process(es)`)
+          : t('未发现异常残留进程', 'No orphan processes found'),
+        'ok'
+      );
+      flashActionButtonState(
+        recoverBtn,
+        n > 0 ? t(`已清理 ${n}`, `Cleaned ${n}`) : t('状态正常', 'Clean'),
+        recoverLabel,
+        false,
+        1800
+      );
+    } catch (err) {
+      setStartupNetStatus((err && err.message) || String(err), 'err');
+      flashActionButtonState(recoverBtn, t('清理失败', 'Failed'), recoverLabel, true, 1800);
+    } finally {
+      startupNetUiState.busy = false;
+      if (recoverBtn.isConnected) recoverBtn.disabled = false;
+    }
+  });
+  recoverBtn.setAttribute('data-agyplus-role', 'host-recover-btn');
+
+  const relaunchLabel = t('重启并应用', 'Restart & Apply');
+  const relaunchBtn = createActionButton(relaunchLabel, async () => {
+    if (startupNetUiState.busy || typeof ctx.bridgeFetch !== 'function') return;
+    const now = Date.now();
+    if (now > startupNetUiState.confirmRelaunchUntil) {
+      clearStartupRelaunchConfirm();
+      startupNetUiState.confirmRelaunchUntil = now + 4500;
+      relaunchBtn.textContent = t('确认重启？', 'Confirm Restart?');
+      relaunchBtn.style.borderColor = 'var(--agyplus-warning, #d97706)';
+      relaunchBtn.style.color = 'var(--agyplus-warning, #d97706)';
+      startupNetUiState.confirmRelaunchTimer = setTimeout(() => {
+        clearStartupRelaunchConfirm();
+        if (relaunchBtn.isConnected) {
+          relaunchBtn.textContent = relaunchLabel;
+          relaunchBtn.style.borderColor = '';
+          relaunchBtn.style.color = '';
+        }
+      }, 4500);
+      return;
+    }
+
+    clearStartupRelaunchConfirm();
+    startupNetUiState.busy = true;
+    relaunchBtn.disabled = true;
+    relaunchBtn.textContent = t('正在重启...', 'Restarting...');
+    try {
+      if (startupNetUiState.proxyDraftDirty) {
+        const rawVal = String(proxyInput.value || '').trim();
+        ctx.updateSetting({ proxyUrl: rawVal });
+        startupNetUiState.proxyDraft = rawVal;
+        startupNetUiState.proxyDraftDirty = false;
+      }
+      const resp = await ctx.bridgeFetch('/api/host/relaunch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          patchShortcuts: Boolean(showWinShortcuts && ctx.state.autoHealShortcuts),
+          enableAutoHeal: Boolean(ctx.state.autoHealShortcuts)
+        })
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data || !data.ok) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      setStartupNetStatus(
+        t('正在平滑重启 Antigravity 并应用代理配置...', 'Gracefully restarting Antigravity...'),
+        'ok',
+        8000
+      );
+    } catch (err) {
+      setStartupNetStatus(
+        t(`重启失败: ${(err && err.message) || err}`, `Restart failed: ${(err && err.message) || err}`),
+        'err'
+      );
+      if (relaunchBtn.isConnected) {
+        relaunchBtn.textContent = relaunchLabel;
+        relaunchBtn.style.borderColor = '';
+        relaunchBtn.style.color = '';
+        relaunchBtn.disabled = false;
+      }
+    } finally {
+      startupNetUiState.busy = false;
+    }
+  });
+  relaunchBtn.setAttribute('data-agyplus-role', 'host-relaunch-btn');
+
+  opsRight.appendChild(recoverBtn);
+  opsRight.appendChild(relaunchBtn);
+
+  cardEl.appendChild(
+    createRow(
+      t('客户端重启与清理', 'Client Restart & Cleanup'),
+      opsRight,
+      t(
+        '平滑重启 Antigravity 使代理与调试参数生效，或清理更新后残留的后台服务进程',
+        'Gracefully restart Antigravity to apply proxy/debug flags, or clear orphan background processes after updates'
+      )
+    )
+  );
+
+  if (scrollWrap) {
+    scrollWrap.scrollTop = prevScrollTop;
+  }
+}
+
+function buildStartupNetworkSection(isRemoteHost) {
+  const statusEl = document.createElement('span');
+  statusEl.setAttribute('data-agyplus-role', 'startup-network-status');
+  statusEl.style.cssText =
+    'font-size:11.5px;line-height:16px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+
+  const secObj = createSection(t('启动与网络代理', 'Startup & Network Proxy'), statusEl);
+  secObj.sec.setAttribute('data-agyplus-role', 'startup-network-section');
+  syncStartupNetStatusDom(statusEl);
+
+  if (isRemoteHost) {
+    secObj.card.appendChild(
+      createRow(t('启动与网络代理', 'Startup & Network Proxy'), createHostControlledBadge())
+    );
+    return secObj.sec;
+  }
+
+  secObj.card.setAttribute('data-agyplus-role', 'startup-network-slot');
+  renderStartupNetworkCardRows(secObj.card);
+  if (!startupNetUiState.loading) {
+    refreshStartupNetworkHealth(secObj.card);
+  }
+  return secObj.sec;
+}
+
 function renderSystemTab(container) {
   const isMac = /mac|iphone|ipad|ipod/i.test(
     (typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || ''
@@ -4285,6 +5186,8 @@ function renderSystemTab(container) {
       refreshCacheStorageScan(cacheSlot);
     }
   }
+
+  const startupNetSecEl = buildStartupNetworkSection(isWebOrGw);
 
   const updSec = createSection(t('版本与软件更新', 'Version & Software Update'));
   updSec.card.setAttribute('data-agyplus-role', 'software-update-slot');
@@ -4311,6 +5214,7 @@ function renderSystemTab(container) {
   );
 
   sections.appendChild(cacheSec.sec);
+  sections.appendChild(startupNetSecEl);
   sections.appendChild(updSec.sec);
   sections.appendChild(backupSecEl);
   sections.appendChild(compareSec.sec);
@@ -4408,11 +5312,14 @@ ctx.refreshModalControls = function refreshModalControls() {
     if (tab.id === 'system') {
       const updCache = window.__AGYPLUS_UPDATE_CACHE__ || null;
       const hasUpd = Boolean(updCache && updCache.hasUpdate);
+      const hasStartupAtt = Boolean(window.__AGYPLUS_STARTUP_ATTENTION__);
       const navDot = document.createElement('span');
       navDot.setAttribute('data-agyplus-role', 'nav-update-dot');
-      navDot.style.cssText = `width:6px;height:6px;border-radius:9999px;background:var(--agyplus-accent);box-shadow:0 0 6px color-mix(in srgb,var(--agyplus-accent) 75%,transparent);flex-shrink:0;display:${
-        hasUpd ? 'inline-block' : 'none'
-      };`;
+      navDot.style.cssText = `width:6px;height:6px;border-radius:9999px;background:${
+        hasUpd ? 'var(--agyplus-accent)' : 'var(--agyplus-warning, #d97706)'
+      };box-shadow:0 0 6px color-mix(in srgb,${
+        hasUpd ? 'var(--agyplus-accent)' : 'var(--agyplus-warning, #d97706)'
+      } 75%,transparent);flex-shrink:0;display:${hasUpd || hasStartupAtt ? 'inline-block' : 'none'};`;
       btn.appendChild(navDot);
     }
     btn.addEventListener('click', () => {
@@ -4772,7 +5679,7 @@ ctx.toggleModal = function toggleModal() {
   }
 };
 
-ctx.openSettingsTab = function openSettingsTab(tabId) {
+ctx.openSettingsTab = function openSettingsTab(tabId, opts = {}) {
   const nextTab = normalizeTabId(tabId);
   if (typeof ctx.closeAccountPopover === 'function') {
     ctx.closeAccountPopover();
@@ -4780,6 +5687,17 @@ ctx.openSettingsTab = function openSettingsTab(tabId) {
   activeTab = nextTab;
   window.__AGYPLUS_ACTIVE_TAB__ = nextTab;
   ctx.openModal();
+  const scrollToRole = opts && opts.scrollToRole ? String(opts.scrollToRole) : '';
+  if (scrollToRole && typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+    setTimeout(() => {
+      const target = document.querySelector(`[data-agyplus-role="${scrollToRole}"]`);
+      if (target && typeof target.scrollIntoView === 'function') {
+        try {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } catch {}
+      }
+    }, 60);
+  }
 };
 
 ctx.openAccountsCenter = function openAccountsCenter(opts = {}) {

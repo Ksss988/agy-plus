@@ -355,6 +355,21 @@ function translateDynamicString(valNorm, node) {
   if (lowerMap.has(valLower)) return lowerMap.get(valLower);
 
   let m;
+  if ((m = valNorm.match(/^Select Sidebar Item\s+(\d+)$/i))) {
+    return `选中侧边栏第 ${m[1]} 项`;
+  }
+  if ((m = valNorm.match(/^((?:Ctrl|Cmd|Alt)\+Enter|Enter|[⌘⌥]?⏎)\s+Sends immediately$/i))) {
+    return `${m[1]} 立即发送`;
+  }
+  if ((m = valNorm.match(/^((?:Ctrl|Cmd|Alt)\+Enter|Enter|[⌘⌥]?⏎)\s+Queues after the turn$/i))) {
+    return `${m[1]} 当前回合结束后发送`;
+  }
+  if ((m = valNorm.match(/^((?:Ctrl|Cmd|Alt)\+Enter|Enter|[⌘⌥]?⏎)\s+On empty prompt,\s*sends next in queue$/i))) {
+    return `${m[1]} 输入框为空时发送下一条排队消息`;
+  }
+  if ((m = valNorm.match(/^Send now:\s*(.+)$/i))) {
+    return `立即发送：${m[1]}`;
+  }
   if ((m = valNorm.match(/^(\d+)\s+of\s+(\d+)\s+tasks?\s+done$/i))) {
     return `已完成 ${m[1]} / ${m[2]} 项任务`;
   }
@@ -467,7 +482,17 @@ function translateDynamicString(valNorm, node) {
     return `上下文窗口约已用 ${m[1]}，自上次回复后已压缩`;
   }
   if ((m = valNorm.match(/^Context window (\d+(?:\.\d+)?%?) full$/i))) return `上下文窗口已用 ${m[1]}`;
+  if ((m = valNorm.match(/^Model unavailable,\s*retrying(?:\s+in\s+(\d+)\s*s)?(?:\s*\(attempt\s+(\d+)\s*\/\s*(\d+)\))?$/i))) {
+    const attemptPart = m[2] && m[3] ? ` (第 ${m[2]}/${m[3]} 次)` : '';
+    return m[1]
+      ? `模型暂不可用，${m[1]} 秒后重试${attemptPart}`
+      : `模型暂不可用，正在重试${attemptPart}`;
+  }
   if ((m = valNorm.match(/^(\d+(?:\.\d+)?%?)\s+of the context window used$/i))) return `已使用 ${m[1]} 的上下文窗口`;
+  if ((m = valNorm.match(/^Select model,\s*current:\s*(.+?)\.\s+(.+)$/i))) {
+    const suffixZh = translateDynamicString(m[2], node) || m[2];
+    return `选择模型，当前：${m[1]}。${suffixZh}`;
+  }
   if ((m = valNorm.match(/^Select model,\s*current:\s*(.+)$/i))) return `选择模型，当前：${m[1]}`;
   if ((m = valNorm.match(/^Select project,\s*current:\s*(.+)$/i))) return `选择项目，当前：${m[1]}`;
   if ((m = valNorm.match(/^Select harnesses,\s*current:\s*(.+)$/i))) return `选择执行环境，当前：${m[1]}`;
@@ -586,13 +611,44 @@ function translateDynamicString(valNorm, node) {
       return `${m[1]} ${hasParen ? `(${effZh})` : effZh}`;
     }
   }
+  const formatEnDateZh = (rawDate) => {
+    const monthMap = {
+      jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3,
+      apr: 4, april: 4, may: 5, jun: 6, june: 6, jul: 7, july: 7,
+      aug: 8, august: 8, sep: 9, sept: 9, september: 9,
+      oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12
+    };
+    const dm = String(rawDate || '').trim().match(/^([A-Za-z]+)\.?\s+(\d{1,2})(?:,\s*(\d{4}))?$/);
+    if (!dm) return String(rawDate || '').trim();
+    const mon = monthMap[dm[1].toLowerCase()];
+    if (!mon) return String(rawDate || '').trim();
+    return dm[3] ? `${dm[3]} 年 ${mon} 月 ${dm[2]} 日` : `${mon} 月 ${dm[2]} 日`;
+  };
+  if ((m = valNorm.match(/^(.+?)(?:\.\s*|\s+)Leaving on\s+([A-Za-z]+\.?\s+\d{1,2}(?:,\s*\d{4})?)\.?$/i))) {
+    const baseRaw = m[1].trim().replace(/\.$/, '');
+    const baseZh = translateDynamicString(baseRaw, node) || baseRaw;
+    const baseClean = baseZh.replace(/[。.]$/, '');
+    return `${baseClean}。将于 ${formatEnDateZh(m[2])} 下线。`;
+  }
+  if ((m = valNorm.match(/^Leaving on\s+([A-Za-z]+\.?\s+\d{1,2}(?:,\s*\d{4})?)\.?$/i))) {
+    return `将于 ${formatEnDateZh(m[1])} 下线。`;
+  }
+  if ((m = valNorm.match(/^Use\s+(.+?)\s+for better quality with lower quota usage\.?$/i))) {
+    return `改用 ${m[1]} 可获得更高质量且消耗更低配额`;
+  }
   if ((m = valNorm.match(/^(\S+)\s+that may offload routine steps to\s+(\S+)\.\s*Same\s+\S+-level quality,\s*fewer tokens used\.$/i))) {
     return `以 ${m[1]} 为主，可将常规步骤分流至 ${m[2]}；保持 ${m[1]} 同等质量，消耗更少 Token。`;
+  }
+  if ((m = valNorm.match(/^Models within this group:\s*(.+)$/i))) {
+    return `该分组包含的模型：${m[1]}`;
+  }
+  if ((m = valNorm.match(/^Introducing\s+(Gemini\s+\S+(?:\s+\S+)?|Claude\s+\S+(?:\s+\S+)?|Orchestrator(?:\s*\([^)]+\))?)$/i))) {
+    return `全新推出 ${m[1]}`;
   }
   if ((m = valNorm.match(/^(\d+)\s+models\s+selected$/i))) return `已选择 ${m[1]} 个模型`;
   if ((m = valNorm.match(/^Select model with\s+(.+)$/i))) return `使用 ${m[1]} 选择模型`;
   if ((m = valNorm.match(/^(.+?)\s+will be removed from Antigravity on\s+(.+?)\.?$/i))) {
-    return `${m[1]} 将于 ${m[2]} 从 Antigravity 下线。`;
+    return `${m[1]} 将于 ${formatEnDateZh(m[2])} 从 Antigravity 下线。`;
   }
   if ((m = valNorm.match(/^([A-Za-z]+),\s*voice\s+(\d+)\s+of\s+(\d+)$/i))) {
     return `${m[1]}，第 ${m[2]} / ${m[3]} 个音色`;
@@ -791,26 +847,35 @@ ctx.installContextMenuI18nHook = function installContextMenuI18nHook() {
     let ryaName = window.__AGYPLUS_CTX_MENU_BUILDER_NAME__;
     let origRya = window.__AGYPLUS_ORIG_CTX_MENU_BUILDER__;
     if (!origRya || !ryaName) {
-      if (
-        typeof window.RYa === 'function' &&
-        !window.RYa.__agyplusWrapped &&
-        Function.prototype.toString.call(window.RYa).includes('-sub')
-      ) {
-        ryaName = 'RYa';
-        origRya = window.RYa;
-      } else {
-        for (const k of Object.getOwnPropertyNames(window)) {
-          try {
-            const v = window[k];
-            if (typeof v === 'function' && !v.__agyplusWrapped) {
-              const s = Function.prototype.toString.call(v);
-              if (s.includes('-sub') && s.includes('.submenu=') && s.includes('accelerator:')) {
-                ryaName = k;
-                origRya = v;
-                break;
+      if (typeof ctx.resolveHostHooks === 'function') {
+        const resolved = ctx.resolveHostHooks();
+        if (resolved && resolved.RYa && typeof resolved.RYa.fn === 'function') {
+          ryaName = resolved.RYa.name;
+          origRya = resolved.RYa.fn;
+        }
+      }
+      if (!origRya || !ryaName) {
+        if (
+          typeof window.RYa === 'function' &&
+          !window.RYa.__agyplusWrapped &&
+          Function.prototype.toString.call(window.RYa).includes('-sub')
+        ) {
+          ryaName = 'RYa';
+          origRya = window.RYa;
+        } else {
+          for (const k of Object.getOwnPropertyNames(window)) {
+            try {
+              const v = window[k];
+              if (typeof v === 'function' && !v.__agyplusWrapped) {
+                const s = Function.prototype.toString.call(v);
+                if (s.includes('-sub') && s.includes('.submenu=') && s.includes('accelerator:')) {
+                  ryaName = k;
+                  origRya = v;
+                  break;
+                }
               }
-            }
-          } catch {}
+            } catch {}
+          }
         }
       }
       if (ryaName && origRya) {
@@ -833,7 +898,9 @@ ctx.installContextMenuI18nHook = function installContextMenuI18nHook() {
   } catch {}
 };
 
-ctx.installContextMenuI18nHook();
+if (!ctx.isSidecarI18n) {
+  ctx.installContextMenuI18nHook();
+}
 
 function isIsolatedElementSelf(el) {
   if (!el || el.nodeType !== 1) return false;

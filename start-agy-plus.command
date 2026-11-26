@@ -86,6 +86,23 @@ set +e
 EXIT_CODE=$?
 set -e
 
+if [ "$EXIT_CODE" -eq 2 ]; then
+  echo ""
+  echo "[AGY+] Antigravity is running without a debug port (common after a client update)."
+  read -r -p "Gracefully restart Antigravity now to enable AGY+? [Y/n] " REPLY
+  case "$REPLY" in
+    ''|[Yy]|[Yy][Ee][Ss])
+      set +e
+      "$NODE_BIN" "$SCRIPT_DIR/bin/agy-plus.js" start --relaunch "$@"
+      EXIT_CODE=$?
+      set -e
+      ;;
+    *)
+      exit 0
+      ;;
+  esac
+fi
+
 if [ "$EXIT_CODE" -ne 0 ]; then
   echo ""
   echo "[AGY+] Startup failed (exit code $EXIT_CODE)."

@@ -2212,7 +2212,7 @@ async function checkTelemetryLedgerCliAndSecuritySuite() {
     outputTokens: 10_000
   });
   assert.strictEqual(carbonCost.exactPriced, true);
-  assert.strictEqual(carbonCost.pricingKey, 'gemini-3.1-pro');
+  assert.strictEqual(carbonCost.pricingKey, 'gemini-4-carbon');
 
   const gptCost = ledgerMod.calculateStepApiCost({
     model: 'gpt-oss-120b-medium',
@@ -3905,7 +3905,7 @@ async function checkP0P1ReleaseReadinessSuite() {
     const mockHealthSrv = http.createServer((req, res) => {
       if (req.url === '/api/health') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, protocolVersion: 32, pid: process.pid }));
+        res.end(JSON.stringify({ ok: true, protocolVersion: 33, pid: process.pid }));
         return;
       }
       res.writeHead(404);
@@ -4064,7 +4064,7 @@ assert.ok(usOut.file.startsWith(cfgStore.CONFIG_DIR), 'buildUserscript must fall
 assert.ok(extOut.dir.startsWith(cfgStore.CONFIG_DIR), 'buildExtension must fall back to CONFIG_DIR/dist when AGYPLUS_USER_CONFIG=1');
 assert.ok(fs.existsSync(extOut.zipFile), 'buildExtension fallback zipFile must exist');
 
-// 3d. bridge-server v32, redactBridgeLogText, rolling bridge.log -> bridge.log.1, and /api/host/*
+// 3d. bridge-server v33, redactBridgeLogText, rolling bridge.log -> bridge.log.1, and /api/host/*
 cfgStore.updateConfig({
   bridgePort: ISO_BRIDGE_PORT,
   cdpPort: ISO_CDP_PORT,
@@ -4072,7 +4072,7 @@ cfgStore.updateConfig({
   lanGatewayToken: 'gw-token-keep-abcdef'
 });
 const bridgeMod = require(path.join(ROOT, 'src', 'bridge', 'bridge-server'));
-assert.strictEqual(bridgeMod.BRIDGE_PROTOCOL_VERSION, 32, 'BRIDGE_PROTOCOL_VERSION must equal 32');
+assert.strictEqual(bridgeMod.BRIDGE_PROTOCOL_VERSION, 33, 'BRIDGE_PROTOCOL_VERSION must equal 33');
 const runtimePayloadSample = bridgeMod.composeRuntimeScript(cfgStore.readConfig(), 'rev1', 9229);
 assert.ok(runtimePayloadSample.includes('"installMode":"portable"'), 'composeRuntimeScript must embed installMode in bootstrap');
 
@@ -4156,12 +4156,29 @@ const httpReq = (method, route, headers = {}, bodyObj = null) =>
     const diagRes = await httpReq('GET', '/api/host/diagnostics', authHeaders);
     assert.strictEqual(diagRes.status, 200);
     assert.strictEqual(diagRes.json.ok, true);
-    assert.strictEqual(diagRes.json.protocolVersion, 32);
-    assert.strictEqual(diagRes.json.bridge.protocolVersion, 32);
+    assert.strictEqual(diagRes.json.protocolVersion, 33);
+    assert.strictEqual(diagRes.json.bridge.protocolVersion, 33);
     assert.ok(diagRes.json.storage && diagRes.json.binary && diagRes.json.cdp && diagRes.json.autoStart);
+    assert.ok(diagRes.json.shortcuts && diagRes.json.proxy, 'diagnostics must include shortcuts and proxy health');
     assert.strictEqual(diagRes.json.bridgeLog.exists, true);
     assert.ok(!JSON.stringify(diagRes.json).includes('sk-user-key-1234567890'), 'diagnostics must mask API key');
     assert.ok(!JSON.stringify(diagRes.json).includes('gw-token-keep-abcdef'), 'diagnostics must mask gateway token');
+
+    // Startup health, shortcut patch (dryRun), and relaunch (dryRun) routes require strict desktop host auth
+    const gwStartupBlocked = await httpReq('GET', '/api/host/startup-health', {
+      'X-AGYPlus-Token': bridgeToken,
+      'x-agyplus-gateway-client': '1'
+    });
+    assert.strictEqual(gwStartupBlocked.status, 403, '/api/host/startup-health must block LAN gateway clients');
+    const startupRes = await httpReq('GET', '/api/host/startup-health', authHeaders);
+    assert.strictEqual(startupRes.status, 200);
+    assert.strictEqual(startupRes.json.ok, true);
+    assert.ok(startupRes.json.shortcuts && startupRes.json.proxy && startupRes.json.needsAttention);
+    const scDryRes = await httpReq('POST', '/api/host/shortcuts/patch', authHeaders, { dryRun: true });
+    assert.strictEqual(scDryRes.status, 200);
+    assert.strictEqual(scDryRes.json.dryRun, true);
+    const relaunchDryRes = await httpReq('POST', '/api/host/relaunch', authHeaders, { dryRun: true });
+    assert.ok(relaunchDryRes.status === 200 || relaunchDryRes.status === 400);
 
     const backupRes = await httpReq('GET', '/api/host/config-backup', authHeaders);
     assert.strictEqual(backupRes.status, 200);
@@ -5415,6 +5432,775 @@ function checkFullSiteUiUpgradeSuite() {
   }
 }
 
+async function checkUpdateResilienceAndNonTunProxySuite() {
+  const net = require('net');
+  const cfgStore = require('../src/core/config-store');
+  const launcher = require('../src/core/process-launcher');
+
+  // 1. Config schema defaults and proxy URL normalization
+  assert.strictEqual(
+    cfgStore.DEFAULT_CONFIG.autoHealShortcuts,
+    false,
+    'autoHealShortcuts must default to false (conservative opt-in)'
+  );
+  assert.strictEqual(cfgStore.normalizeProxyUrl('127.0.0.1:7897'), 'http://127.0.0.1:7897');
+  assert.strictEqual(cfgStore.normalizeProxyUrl('http://127.0.0.1:7897/'), 'http://127.0.0.1:7897');
+  assert.strictEqual(cfgStore.normalizeProxyUrl('socks5://127.0.0.1:10808'), 'socks5://127.0.0.1:10808');
+  assert.strictEqual(cfgStore.normalizeProxyUrl('auto'), '');
+  assert.strictEqual(cfgStore.normalizeProxyUrl('http://bad host\n'), '');
+
+  // 2. NO_PROXY loopback preservation & Windows/macOS proxy + PAC parsing
+  const mergedNoProxy = launcher.mergeNoProxy('*.corp.internal,10.0.0.0/8');
+  assert.ok(mergedNoProxy.includes('*.corp.internal'), 'mergeNoProxy must preserve existing entries');
+  for (const required of ['localhost', '127.0.0.1', '::1', '127.0.0.0/8']) {
+    assert.ok(
+      mergedNoProxy.includes(required),
+      `mergeNoProxy must guarantee loopback entry: ${required}`
+    );
+  }
+
+  const winDisabled = launcher.parseWindowsProxyRegistryDetails(
+    '    ProxyEnable    REG_DWORD    0x0\r\n    ProxyServer    REG_SZ    127.0.0.1:7897\r\n    AutoConfigURL    REG_SZ    http://127.0.0.1:7897/proxy.pac\r\n'
+  );
+  assert.strictEqual(winDisabled.enabled, false);
+  assert.strictEqual(winDisabled.proxyUrl, '');
+  assert.strictEqual(winDisabled.savedProxyUrl, 'http://127.0.0.1:7897');
+  assert.strictEqual(winDisabled.pacUrl, 'http://127.0.0.1:7897/proxy.pac');
+
+  const winEnabled = launcher.parseWindowsProxyRegistryDetails(
+    '    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    http=127.0.0.1:7890;https=127.0.0.1:7890\r\n'
+  );
+  assert.strictEqual(winEnabled.enabled, true);
+  assert.strictEqual(winEnabled.proxyUrl, 'http://127.0.0.1:7890');
+
+  const macScutil = launcher.parseMacScutilProxyOutput(
+    '<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 7897\n  HTTPProxy : 127.0.0.1\n  ProxyAutoConfigEnable : 0\n}\n'
+  );
+  assert.strictEqual(macScutil.enabled, true);
+  assert.strictEqual(macScutil.proxyUrl, 'http://127.0.0.1:7897');
+
+  // 3. Live TCP proxy reachability probe + inspectProxyRuntimeHealth
+  const dummyProxySrv = await new Promise((resolve, reject) => {
+    const srv = net.createServer((sock) => sock.end());
+    srv.listen(0, '127.0.0.1', () => resolve(srv));
+    srv.on('error', reject);
+  });
+  try {
+    const port = dummyProxySrv.address().port;
+    const probeOk = await launcher.probeTcpEndpoint('127.0.0.1', port, 500);
+    assert.strictEqual(probeOk.reachable, true, 'probeTcpEndpoint must detect listening localhost port');
+
+    const health = await launcher.inspectProxyRuntimeHealth(
+      { proxyUrl: `http://127.0.0.1:${port}` },
+      {
+        probeCommon: true,
+        _inspectSystem: () => ({
+          envProxyUrl: '',
+          systemProxyUrl: '',
+          savedWinProxyServer: `http://127.0.0.1:${port}`,
+          pacUrl: ''
+        })
+      }
+    );
+    assert.strictEqual(health.activeProxySource, 'config');
+    assert.strictEqual(health.reachable, true);
+    assert.ok(
+      health.detectedLocalProxies.some((item) => item.port === port),
+      'detectLocalProxies must discover reachable local proxy port'
+    );
+  } finally {
+    await new Promise((r) => dummyProxySrv.close(r));
+  }
+
+  // 4. relaunchHostWithCdp supports includeAllHosts + orphan cleanup
+  let detectPass = 0;
+  let orphanCleanupCalled = false;
+  let launchedWithFlags = null;
+  const relaunchRes = await launcher.relaunchHostWithCdp(
+    process.execPath,
+    { cdpPort: 9229, proxyUrl: 'http://127.0.0.1:7897' },
+    {
+      includeAllHosts: true,
+      _detect: () => {
+        detectPass += 1;
+        return detectPass === 1
+          ? { runningWithoutCdp: true, pids: [99991], commandLines: ['Antigravity.exe'] }
+          : { runningWithoutCdp: false, pids: [], commandLines: [] };
+      },
+      _gracefulStop: () => {},
+      _forceStop: () => {},
+      _sleep: async () => {},
+      _cleanupOrphans: async () => {
+        orphanCleanupCalled = true;
+        return { terminatedCount: 2 };
+      },
+      _launch: (bin, cfg) => {
+        launchedWithFlags = launcher.buildLaunchFlags(cfg);
+        return { binaryPath: bin, flags: launchedWithFlags, activeProxy: cfg.proxyUrl };
+      }
+    }
+  );
+  assert.strictEqual(relaunchRes.ok, true);
+  assert.strictEqual(relaunchRes.relaunched, true);
+  assert.strictEqual(relaunchRes.orphansCleaned, 2);
+  assert.strictEqual(orphanCleanupCalled, true, 'relaunchHostWithCdp must invoke orphan cleanup');
+  assert.ok(
+    Array.isArray(launchedWithFlags) && launchedWithFlags.includes('--proxy-server=http://127.0.0.1:7897'),
+    'relaunchHostWithCdp must preserve configured proxy flags on relaunch'
+  );
+
+  // 5. Launcher interactive exitCode==2 prompt, macOS launcher LF & prompt, Inno Setup patchshortcut task
+  const launcherBuildSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'build-launcher.js'), 'utf8');
+  assert.ok(
+    launcherBuildSrc.includes('exitCode == 2 && isStartCommand') &&
+      launcherBuildSrc.includes('--relaunch') &&
+      launcherBuildSrc.includes('--patch-shortcut') &&
+      launcherBuildSrc.includes('--enable-auto-heal'),
+    'build-launcher.js must offer interactive relaunch + shortcut protection on exitCode == 2'
+  );
+
+  const macCmdRaw = fs.readFileSync(path.join(ROOT, 'start-agy-plus.command'), 'utf8');
+  assert.strictEqual(macCmdRaw.includes('\r'), false, 'start-agy-plus.command must keep LF line endings');
+  assert.ok(
+    macCmdRaw.includes('EXIT_CODE" -eq 2') && macCmdRaw.includes('--relaunch'),
+    'start-agy-plus.command must offer interactive relaunch on exit code 2'
+  );
+
+  const issText = fs.readFileSync(path.join(ROOT, 'scripts', 'installer', 'agy-plus.iss'), 'utf8');
+  assert.ok(
+    issText.includes('Name: "patchshortcut"') &&
+      issText.includes('patch-shortcut --enable-auto-heal --no-dialog') &&
+      issText.includes('Tasks: patchshortcut; Check: not IsTestMode'),
+    'agy-plus.iss must include guarded patchshortcut task'
+  );
+
+  // 6. Bridge endpoints + UI wiring checks
+  const bridgeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge', 'bridge-server.js'), 'utf8');
+  assert.ok(
+    bridgeSrc.includes("'/api/host/startup-health'") &&
+      bridgeSrc.includes("'/api/host/shortcuts/patch'") &&
+      bridgeSrc.includes("'/api/host/relaunch'") &&
+      bridgeSrc.includes("'autoHealShortcuts'") &&
+      bridgeSrc.includes('checkAndAutoHealShortcuts'),
+    'bridge-server.js must expose startup-health/shortcuts/relaunch routes and background shortcut self-heal'
+  );
+
+  const panelSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '05-panel.js'), 'utf8');
+  const telSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '09-telemetry-and-autopilot.js'),
+    'utf8'
+  );
+  assert.ok(
+    panelSrc.includes('startup-network-section') &&
+      panelSrc.includes('shortcut-patch-btn') &&
+      panelSrc.includes('shortcut-autoheal-switch') &&
+      panelSrc.includes('startup-proxy-input') &&
+      panelSrc.includes('startup-proxy-probe-btn') &&
+      panelSrc.includes('host-relaunch-btn') &&
+      panelSrc.includes('host-recover-btn'),
+    '05-panel.js must render Startup & Network Proxy controls in System tab'
+  );
+  assert.ok(
+    telSrc.includes('error-open-proxy-btn') && telSrc.includes("scrollToRole: 'startup-network-section'"),
+    '09-telemetry-and-autopilot.js must link network/timeout error cards to Startup & Network Proxy settings'
+  );
+}
+
+function checkHost2351CompatSuite() {
+  const { normalizeModelPricingKey, calculateStepApiCost } = require('../src/core/usage-ledger');
+  assert.strictEqual(normalizeModelPricingKey('Gemini 4 Neon (XHigh)'), 'gemini-4-neon');
+  assert.strictEqual(normalizeModelPricingKey('Gemini 4 Carbon (High)'), 'gemini-4-carbon');
+  assert.strictEqual(normalizeModelPricingKey('Gemini 4 Argon (Medium)'), 'gemini-4-argon');
+  assert.strictEqual(normalizeModelPricingKey('Gemini 4 Hydrogen (Low)'), 'gemini-4-hydrogen');
+  assert.strictEqual(normalizeModelPricingKey('MODEL_PLACEHOLDER_M525'), 'gemini-4-hydrogen');
+  assert.strictEqual(normalizeModelPricingKey('Claude Opus 5.5 (Medium)'), 'claude-opus-5-5');
+  assert.strictEqual(normalizeModelPricingKey('Claude Sonnet 5.5 (Medium)'), 'claude-sonnet-5-5');
+  const neonCost = calculateStepApiCost({
+    model: 'Gemini 4 Neon (High)',
+    inputTokens: 1_000_000,
+    outputTokens: 1_000_000
+  });
+  assert.strictEqual(neonCost.pricingKey, 'gemini-4-neon');
+  assert.strictEqual(neonCost.costUsd, 18);
+
+  const obsSrc = fs.readFileSync(path.join(ROOT, 'src/injector/modules/02-observer.js'), 'utf8');
+  assert.ok(
+    obsSrc.includes("getHostPref('sendMessageShortcut'") && obsSrc.includes("hostSendShortcut === 'modEnter'"),
+    '02-observer.js must yield when host native sendMessageShortcut is already modEnter (2.34+)'
+  );
+
+  const optSrc = fs.readFileSync(path.join(ROOT, 'src/injector/modules/06-prompt-optimizer.js'), 'utf8');
+  assert.ok(
+    optSrc.includes('/hydrogen/i') && optSrc.includes('/leaving soon/i') && optSrc.includes('/orchestrator/i'),
+    '06-prompt-optimizer.js must prefer active Hydrogen/Flash models and exclude Orchestrator'
+  );
+
+  const dictSrc = fs.readFileSync(path.join(ROOT, 'src/injector/modules/03b-i18n-dict.js'), 'utf8');
+  for (const key of [
+    'Leaving Soon',
+    'Thinking effort',
+    'Input Box',
+    'Send message',
+    'Connect to SSH Host...',
+    'Pull Requests',
+    'Send Now',
+    'Insert into main conversation',
+    'Environment'
+  ]) {
+    assert.ok(dictSrc.includes(JSON.stringify(key)), `03b-i18n-dict.js must include 2.33-2.35.1 term: ${key}`);
+  }
+
+  const i18nSrc = fs.readFileSync(path.join(ROOT, 'src/injector/modules/04-i18n.js'), 'utf8');
+  assert.ok(
+    i18nSrc.includes('Select Sidebar Item') &&
+      i18nSrc.includes('Sends immediately') &&
+      i18nSrc.includes('Leaving on') &&
+      i18nSrc.includes('for better quality with lower quota usage') &&
+      i18nSrc.includes('Models within this group'),
+    '04-i18n.js must include 2.34-2.35.1 dynamic regexes and server-delivered model tooltip patterns'
+  );
+  assert.ok(
+    dictSrc.includes(JSON.stringify('Use Hydrogen for better quality with lower quota usage. Leaving on Nov 30.')) &&
+      dictSrc.includes(JSON.stringify('The original Gemini 4 model for advanced workflows. Leaving on Nov 30.')) &&
+      dictSrc.includes(JSON.stringify('Applies to /btw and messages sent after this turn')) &&
+      dictSrc.includes(JSON.stringify('Applies to messages sent after this turn')),
+    '03b-i18n-dict.js must include 2.35.1-2.35.2 server-delivered and running-turn model tooltip strings'
+  );
+
+  // Verify 2.35.2 Select model aria-label suffix translation in VM
+  const i18nSandbox = vm.createContext({
+    window: {},
+    document: { documentElement: { setAttribute() {} }, body: null },
+    location: { protocol: 'https:' },
+    ctx: { state: { language: 'zh-CN', nativePreviewMode: false }, isInsideExt: () => false },
+    Map, Set, WeakMap, RegExp, Object, Array, String, Number, Boolean
+  });
+  vm.runInContext(dictSrc, i18nSandbox, { filename: '03b-i18n-dict.js' });
+  vm.runInContext(i18nSrc, i18nSandbox, { filename: '04-i18n.js' });
+  const transWithSuffix = vm.runInContext(
+    'translateDynamicString("Select model, current: Gemini 4 Neon (XHigh). Applies to /btw and messages sent after this turn", null)',
+    i18nSandbox
+  );
+  assert.strictEqual(
+    transWithSuffix,
+    '选择模型，当前：Gemini 4 Neon (XHigh)。适用于 /btw 及本轮结束后发送的消息',
+    '04-i18n.js must translate 2.35.2 running-turn model selector aria-label suffix cleanly'
+  );
+  const transPlainModel = vm.runInContext(
+    'translateDynamicString("Select model, current: Claude Opus 5.5 (Medium)", null)',
+    i18nSandbox
+  );
+  assert.strictEqual(
+    transPlainModel,
+    '选择模型，当前：Claude Opus 5.5 (Medium)',
+    '04-i18n.js must preserve model version dots without trailing sentence suffix'
+  );
+
+  // Verify 2.35.2 cold-start late host hook retry guards
+  const stateSrc = fs.readFileSync(path.join(ROOT, 'src/injector/modules/01-state.js'), 'utf8');
+  assert.ok(
+    stateSrc.includes('ctx.areLateHostHooksReady') &&
+      stateSrc.includes('ctx.ensureLateHostHooksReady') &&
+      obsSrc.includes('ctx.ensureLateHostHooksReady'),
+    '01-state.js and 02-observer.js must lazily retry late host hooks after cold start / reload'
+  );
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const vaultSrc = fs.readFileSync(path.join(ROOT, 'src/core/account-vault.js'), 'utf8');
+  assert.ok(
+    vaultSrc.includes(`DEFAULT_HOST_VERSION_FALLBACK = '${pkg.agyPlus.testedHostVersion}'`),
+    `account-vault.js fallback host version must match package.json testedHostVersion (${pkg.agyPlus.testedHostVersion})`
+  );
+}
+
+function checkNativeRetryGuardSuite() {
+  const { DEFAULT_CONFIG, normalizeConfig } = require('../src/core/config-store');
+
+  assert.strictEqual(
+    DEFAULT_CONFIG.nativeRetryGuardEnabled,
+    false,
+    'nativeRetryGuardEnabled must default to false (conservative opt-in)'
+  );
+  assert.strictEqual(DEFAULT_CONFIG.nativeRetryMaxAttempts, 3);
+  assert.strictEqual(DEFAULT_CONFIG.nativeRetryMaxWaitSec, 30);
+  assert.strictEqual(DEFAULT_CONFIG.nativeRetryGuardAction, 'stop');
+
+  const lowNorm = normalizeConfig({
+    nativeRetryGuardEnabled: true,
+    nativeRetryMaxAttempts: -3,
+    nativeRetryMaxWaitSec: 17,
+    nativeRetryGuardAction: 'unknown'
+  });
+  assert.strictEqual(lowNorm.nativeRetryGuardEnabled, true);
+  assert.strictEqual(lowNorm.nativeRetryMaxAttempts, 0);
+  assert.strictEqual(lowNorm.nativeRetryMaxWaitSec, 20);
+  assert.strictEqual(lowNorm.nativeRetryGuardAction, 'stop');
+
+  const highNorm = normalizeConfig({
+    nativeRetryMaxAttempts: 99,
+    nativeRetryMaxWaitSec: 999,
+    nativeRetryGuardAction: 'cooldown-retry'
+  });
+  assert.strictEqual(highNorm.nativeRetryMaxAttempts, 8);
+  assert.strictEqual(highNorm.nativeRetryMaxWaitSec, 240);
+  assert.strictEqual(highNorm.nativeRetryGuardAction, 'cooldown-retry');
+
+  const telSrc = fs.readFileSync(
+    path.join(ROOT, 'src/injector/modules/09-telemetry-and-autopilot.js'),
+    'utf8'
+  );
+  const telCtx = {
+    state: {
+      language: 'zh-CN',
+      nativeRetryGuardEnabled: true,
+      nativeRetryMaxAttempts: 3,
+      nativeRetryMaxWaitSec: 30,
+      nativeRetryGuardAction: 'stop'
+    }
+  };
+  const telSandbox = vm.createContext({
+    ctx: telCtx,
+    window: { addEventListener: () => {}, removeEventListener: () => {} },
+    document: {
+      hidden: false,
+      querySelector: () => null,
+      querySelectorAll: () => []
+    },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    Date,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Map,
+    Set,
+    RegExp,
+    JSON,
+    console
+  });
+  new vm.Script(telSrc, { filename: '09-telemetry-and-autopilot.js' }).runInContext(telSandbox);
+
+  assert.strictEqual(typeof telCtx.parseNativeRetryBannerText, 'function');
+  assert.strictEqual(typeof telCtx.readActiveNativeRetryState, 'function');
+  assert.strictEqual(typeof telCtx.evaluateNativeRetryGuard, 'function');
+  assert.strictEqual(typeof telCtx.syncNativeRetryGuard, 'function');
+
+  const parsedEn = telCtx.parseNativeRetryBannerText('Model unavailable, retrying in 134s (attempt 8/9)');
+  assert.ok(parsedEn && parsedEn.active === true && parsedEn.remainingSec === 134 && parsedEn.attempt === 8 && parsedEn.maxAttempts === 9);
+
+  const parsedZh = telCtx.parseNativeRetryBannerText('模型暂不可用，134 秒后重试 (第 8/9 次)');
+  assert.ok(parsedZh && parsedZh.active === true && parsedZh.remainingSec === 134 && parsedZh.attempt === 8 && parsedZh.maxAttempts === 9);
+
+  const falsePos = telCtx.parseNativeRetryBannerText('为什么会出现Model unavailable,retrying in 134s (attempt 8/9)');
+  assert.strictEqual(falsePos, null, 'Must never false-trigger on prose containing retry text');
+
+  const baseNow = 1700000000000;
+  const fromProto = telCtx.readActiveNativeRetryState(
+    {
+      executionStatus: {
+        status: {
+          case: 'modelRequest',
+          value: {
+            attempt: 8,
+            maxAttempts: 9,
+            retryAt: { seconds: BigInt(1700000134), nanos: 0 }
+          }
+        }
+      }
+    },
+    baseNow
+  );
+  assert.strictEqual(fromProto.active, true);
+  assert.strictEqual(fromProto.source, 'state');
+  assert.strictEqual(fromProto.attempt, 8);
+  assert.strictEqual(fromProto.maxAttempts, 9);
+  assert.strictEqual(fromProto.remainingSec, 134);
+
+  const disabledDec = telCtx.evaluateNativeRetryGuard(fromProto, {
+    nativeRetryGuardEnabled: false,
+    nativeRetryMaxAttempts: 3,
+    nativeRetryMaxWaitSec: 30
+  });
+  assert.strictEqual(disabledDec.shouldTrip, false);
+
+  const withinDec = telCtx.evaluateNativeRetryGuard(
+    { active: true, attempt: 3, maxAttempts: 9, remainingSec: 4 },
+    { nativeRetryGuardEnabled: true, nativeRetryMaxAttempts: 3, nativeRetryMaxWaitSec: 30 }
+  );
+  assert.strictEqual(withinDec.shouldTrip, false);
+
+  const attemptTrip = telCtx.evaluateNativeRetryGuard(
+    { active: true, attempt: 4, maxAttempts: 9, remainingSec: 8 },
+    { nativeRetryGuardEnabled: true, nativeRetryMaxAttempts: 3, nativeRetryMaxWaitSec: 30 }
+  );
+  assert.strictEqual(attemptTrip.shouldTrip, true);
+  assert.strictEqual(attemptTrip.reason, 'attempts');
+
+  const zeroTrip = telCtx.evaluateNativeRetryGuard(
+    { active: true, attempt: 1, maxAttempts: 9, remainingSec: 1 },
+    { nativeRetryGuardEnabled: true, nativeRetryMaxAttempts: 0, nativeRetryMaxWaitSec: 30 }
+  );
+  assert.strictEqual(zeroTrip.shouldTrip, true);
+  assert.strictEqual(zeroTrip.reason, 'attempts');
+
+  const waitTrip = telCtx.evaluateNativeRetryGuard(
+    { active: true, attempt: 3, maxAttempts: 9, remainingSec: 134 },
+    { nativeRetryGuardEnabled: true, nativeRetryMaxAttempts: 8, nativeRetryMaxWaitSec: 30 }
+  );
+  assert.strictEqual(waitTrip.shouldTrip, true);
+  assert.strictEqual(waitTrip.reason, 'wait');
+
+  const i18nSrc = fs.readFileSync(path.join(ROOT, 'src/injector/modules/04-i18n.js'), 'utf8');
+  assert.ok(
+    i18nSrc.includes('模型暂不可用，') && i18nSrc.includes('Model unavailable,'),
+    '04-i18n.js must localize native model retry countdown banners'
+  );
+
+  const panelSrc = fs.readFileSync(path.join(ROOT, 'src/injector/modules/05-panel.js'), 'utf8');
+  assert.ok(
+    panelSrc.includes('nativeRetryGuardEnabled') &&
+      panelSrc.includes('nativeRetryMaxAttempts') &&
+      panelSrc.includes('nativeRetryMaxWaitSec') &&
+      panelSrc.includes('nativeRetryGuardAction'),
+    '05-panel.js must expose Native Retry Circuit Breaker controls in Autopilot tab'
+  );
+
+  const stateSrc = fs.readFileSync(path.join(ROOT, 'src/injector/modules/01-state.js'), 'utf8');
+  assert.ok(
+    stateSrc.includes('__AGYPLUS_NATIVE_RETRY_COOLDOWN_TIMER__') &&
+      stateSrc.includes('ctx.syncNativeRetryGuard()'),
+    '01-state.js must clean cooldown timers on hot reload and sync native retry guard on setting updates'
+  );
+}
+
+function checkHostUpgradeGovernanceSuite() {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.ok(
+    pkg.agyPlus &&
+      /^\d+\.\d+\.\d+$/.test(String(pkg.agyPlus.minHostVersion || '')) &&
+      /^\d+\.\d+\.\d+$/.test(String(pkg.agyPlus.testedHostVersion || '')),
+    'package.json must declare valid agyPlus.minHostVersion and agyPlus.testedHostVersion'
+  );
+  assert.strictEqual(pkg.scripts && pkg.scripts['audit:host'], 'node scripts/audit-host.js');
+  assert.strictEqual(pkg.scripts && pkg.scripts['version:sync'], 'node scripts/sync-version.js');
+  assert.ok(
+    !pkg.files.includes('scripts/audit-host.js') && !pkg.files.includes('scripts/sync-version.js'),
+    'package.json files whitelist must not pack internal audit-host.js or sync-version.js'
+  );
+  assert.strictEqual(Object.keys(pkg.dependencies || {}).length, 0, 'Must keep zero runtime dependencies');
+  assert.strictEqual(Object.keys(pkg.devDependencies || {}).length, 0, 'Must keep zero dev dependencies');
+
+  // 1. Dual-version single source of truth via scripts/sync-version.js
+  const syncVerMod = require('./sync-version');
+  assert.strictEqual(
+    typeof syncVerMod.syncVersionMetadata,
+    'function',
+    'scripts/sync-version.js must export syncVersionMetadata'
+  );
+  const syncRes = syncVerMod.syncVersionMetadata({ checkOnly: true });
+  assert.strictEqual(
+    syncRes.ok,
+    true,
+    `syncVersionMetadata({ checkOnly: true }) must pass cleanly, got errors: ${JSON.stringify(syncRes.errors)}`
+  );
+  assert.strictEqual(syncRes.version, pkg.version);
+  assert.strictEqual(syncRes.minHostVersion, pkg.agyPlus.minHostVersion);
+  assert.strictEqual(syncRes.testedHostVersion, pkg.agyPlus.testedHostVersion);
+  assert.deepStrictEqual(syncRes.driftedFiles, [], 'No managed doc/template/fallback may drift from package.json');
+  assert.deepStrictEqual(syncRes.errors, []);
+
+  // Cross-module consumption of package.json agyPlus.testedHostVersion
+  const vaultMod = require('../src/core/account-vault');
+  assert.strictEqual(
+    vaultMod.DEFAULT_HOST_VERSION_FALLBACK,
+    pkg.agyPlus.testedHostVersion,
+    'account-vault.js DEFAULT_HOST_VERSION_FALLBACK must match package.json agyPlus.testedHostVersion'
+  );
+  assert.strictEqual(
+    typeof vaultMod.resolveDefaultHostVersionFallback,
+    'function',
+    'account-vault.js must export resolveDefaultHostVersionFallback()'
+  );
+  assert.strictEqual(vaultMod.resolveDefaultHostVersionFallback(), pkg.agyPlus.testedHostVersion);
+
+  const bridgeMod = require('../src/bridge/bridge-server');
+  assert.strictEqual(
+    typeof bridgeMod.readHostCompatMeta,
+    'function',
+    'bridge-server.js must export readHostCompatMeta()'
+  );
+  const hostCompat = bridgeMod.readHostCompatMeta();
+  assert.strictEqual(hostCompat.minHostVersion, pkg.agyPlus.minHostVersion);
+  assert.strictEqual(hostCompat.testedHostVersion, pkg.agyPlus.testedHostVersion);
+
+  const bridgeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge', 'bridge-server.js'), 'utf8');
+  assert.ok(
+    bridgeSrc.includes('testedHostVersion: hostCompat.testedHostVersion') &&
+      bridgeSrc.includes('minHostVersion: hostCompat.minHostVersion'),
+    'bridge-server.js composeRuntimeScript() must pass testedHostVersion and minHostVersion to buildRuntimePayload'
+  );
+  const revFnMatch = bridgeSrc.match(/function computePayloadRevision\(\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(revFnMatch, 'bridge-server.js must define computePayloadRevision()');
+  assert.ok(
+    !/settings|testedHostVersion|minHostVersion|readConfig/.test(revFnMatch[0]),
+    'computePayloadRevision() must NEVER mix dynamic settings or host compat config into payload revision hash'
+  );
+
+  // 2. Labs lifecycle metadata & applyLabs() dead-flag cleanup while keeping DEFAULT_LABS parity
+  const { DEFAULT_LABS } = require('../src/core/config-store');
+  const labsSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '03-labs.js'), 'utf8');
+  const storageMap = new Map();
+  const storageEvents = [];
+  let persistCalls = 0;
+  const mockLocalStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k)
+  };
+  const labsCtx = {
+    state: { labs: { ...DEFAULT_LABS } },
+    persistState: () => {
+      persistCalls += 1;
+    }
+  };
+  const labsSandbox = vm.createContext({
+    ctx: labsCtx,
+    window: {
+      localStorage: mockLocalStorage,
+      dispatchEvent: (ev) => storageEvents.push(ev)
+    },
+    document: { querySelector: () => null },
+    localStorage: mockLocalStorage,
+    StorageEvent: function StorageEvent(type, init) {
+      this.type = type;
+      Object.assign(this, init || {});
+    },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    Object,
+    Array,
+    Set,
+    JSON,
+    Boolean
+  });
+  new vm.Script(labsSrc, { filename: '03-labs.js' }).runInContext(labsSandbox);
+
+  assert.ok(Array.isArray(labsCtx.LAB_FEATURES) && labsCtx.LAB_FEATURES.length > 0);
+  assert.deepStrictEqual(
+    Array.from(labsCtx.LAB_FEATURES, (item) => String(item.id)).sort(),
+    Object.keys(DEFAULT_LABS).sort(),
+    '03-labs.js LAB_FEATURES ids must remain 100% compatible with DEFAULT_LABS'
+  );
+  for (const item of labsCtx.LAB_FEATURES) {
+    assert.ok(
+      item.status === 'active' || item.status === 'graduated',
+      `LAB_FEATURES.${item.id} must declare status active|graduated`
+    );
+    assert.ok(
+      Array.isArray(item.graduatedFlags),
+      `LAB_FEATURES.${item.id} must declare graduatedFlags array`
+    );
+  }
+  assert.ok(Array.isArray(labsCtx.ACTIVE_LAB_FEATURES) && labsCtx.ACTIVE_LAB_FEATURES.length === 7);
+  assert.ok(Array.isArray(labsCtx.GRADUATED_LAB_FEATURES) && labsCtx.GRADUATED_LAB_FEATURES.length === 3);
+  assert.deepStrictEqual(
+    Array.from(labsCtx.GRADUATED_LAB_FEATURES, (x) => String(x.id)).sort(),
+    ['selectionQuoting', 'splitView', 'thoughtSteering'],
+    'Expected graduated lab features for Antigravity 2.35+'
+  );
+  for (const grad of labsCtx.GRADUATED_LAB_FEATURES) {
+    assert.strictEqual(grad.flags.length, 0, `Graduated feature ${grad.id} must have empty active flags`);
+    assert.ok(grad.graduatedFlags.length > 0, `Graduated feature ${grad.id} must record graduatedFlags`);
+    assert.ok(Boolean(grad.graduatedSince), `Graduated feature ${grad.id} must record graduatedSince`);
+    assert.strictEqual(
+      labsCtx.RECOMMENDED_LABS[grad.id],
+      false,
+      `RECOMMENDED_LABS.${grad.id} must be false for graduated features`
+    );
+  }
+
+  const FLAG_KEY = 'jetski.developer.customFlagOverrides';
+  const deadGraduatedFlags = [
+    'enable-conversation-selection-quoting',
+    'enable-split-view',
+    'enable-thought-editing',
+    'enable-thought-steering-from-selection',
+    'enable-aux-pane-redesign',
+    'enable-conversation-navigator',
+    'enable-jetbox-terminal-v2'
+  ];
+  const seeded = { 'enable-user-custom-flag': true };
+  for (const dead of deadGraduatedFlags) seeded[dead] = true;
+  mockLocalStorage.setItem(FLAG_KEY, JSON.stringify(seeded));
+
+  labsCtx.applyLabs({
+    ...DEFAULT_LABS,
+    selectionQuoting: true,
+    splitView: true,
+    thoughtSteering: true,
+    sideQuestionRework: true,
+    chapterNavigator: true,
+    bottomTerminal: true
+  });
+  const afterApply = JSON.parse(mockLocalStorage.getItem(FLAG_KEY) || '{}');
+  for (const dead of deadGraduatedFlags) {
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(afterApply, dead),
+      false,
+      `applyLabs() must not write and must purge graduated dead flag: ${dead}`
+    );
+  }
+  assert.strictEqual(afterApply['enable-side-question-rework'], true);
+  assert.strictEqual(afterApply['enable-conversation-navigator-chapter-titles'], true);
+  assert.strictEqual(afterApply['enable-bottom-terminal-panel'], true);
+  assert.strictEqual(afterApply['enable-user-custom-flag'], true);
+
+  // When only dead graduated flags remain in storage, applyLabs() must remove the storage key completely
+  mockLocalStorage.setItem(FLAG_KEY, JSON.stringify({ 'enable-split-view': true, 'enable-aux-pane-redesign': true }));
+  labsCtx.applyLabs({ ...DEFAULT_LABS, splitView: true, selectionQuoting: true });
+  assert.strictEqual(
+    mockLocalStorage.getItem(FLAG_KEY),
+    null,
+    'applyLabs() must remove FLAG_STORAGE_KEY when purging graduated dead flags leaves an empty object'
+  );
+
+  labsCtx.toggleLabFeature('splitView', true);
+  assert.strictEqual(persistCalls, 0, 'toggleLabFeature() must ignore graduated features');
+
+  // 3. Panel UI integration checks (graduated-labs-section & host-compat-row)
+  const panelSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '05-panel.js'), 'utf8');
+  assert.ok(
+    panelSrc.includes('graduated-labs-section') &&
+      panelSrc.includes('graduated-labs-toggle') &&
+      panelSrc.includes('graduated-labs-list') &&
+      panelSrc.includes('host-compat-row') &&
+      panelSrc.includes('host-compat-badge') &&
+      panelSrc.includes('function compareSemver(') &&
+      panelSrc.includes('Tested Host Baseline') &&
+      panelSrc.includes('Host Version'),
+    '05-panel.js must wire graduated-labs-section, host-compat-row, compareSemver(), and diagnostics host baseline lines'
+  );
+
+  // 4. scripts/audit-host.js syntax, exports & pure-function unit tests
+  const auditScriptPath = path.join(ROOT, 'scripts', 'audit-host.js');
+  const auditRaw = fs.readFileSync(auditScriptPath, 'utf8');
+  const auditSource = auditRaw.startsWith('#!') ? auditRaw.replace(/^#!.*\r?\n/, '\n') : auditRaw;
+  new vm.Script(auditSource, { filename: 'scripts/audit-host.js' });
+
+  const auditMod = require('./audit-host');
+  assert.strictEqual(typeof auditMod.runHostAudit, 'function', 'audit-host.js must export runHostAudit');
+  assert.strictEqual(typeof auditMod.diffLabFlags, 'function', 'audit-host.js must export diffLabFlags');
+  assert.strictEqual(
+    typeof auditMod.auditModelPricingCoverage,
+    'function',
+    'audit-host.js must export auditModelPricingCoverage'
+  );
+  const baseline = auditMod.readVersionBaseline(ROOT);
+  assert.strictEqual(baseline.testedHostVersion, pkg.agyPlus.testedHostVersion);
+  assert.strictEqual(baseline.testedHostVersionSource, 'package.json');
+
+  // Unit tests for diffLabFlags()
+  const cleanLabDiff = auditMod.diffLabFlags(
+    ['enable-side-question-rework', 'enable-new-composer-feature', 'enable-internal-test-dummy'],
+    [
+      {
+        id: 'sideQuestionRework',
+        status: 'active',
+        flags: ['enable-side-question-rework'],
+        graduatedFlags: ['enable-aux-pane-redesign']
+      },
+      {
+        id: 'splitView',
+        status: 'graduated',
+        flags: [],
+        graduatedFlags: ['enable-split-view']
+      }
+    ]
+  );
+  assert.strictEqual(cleanLabDiff.ok, true);
+  assert.deepStrictEqual(cleanLabDiff.staleActiveFlags, []);
+  assert.deepStrictEqual(cleanLabDiff.activeValidFlags, ['enable-side-question-rework']);
+  assert.deepStrictEqual(cleanLabDiff.graduatedTrackedFlags, [
+    'enable-aux-pane-redesign',
+    'enable-split-view'
+  ]);
+  assert.ok(cleanLabDiff.highValueNewFlags.includes('enable-new-composer-feature'));
+  assert.ok(!cleanLabDiff.highValueNewFlags.includes('enable-internal-test-dummy'));
+
+  const staleLabDiff = auditMod.diffLabFlags(
+    ['enable-split-view'],
+    [
+      {
+        id: 'staleFeat',
+        status: 'active',
+        flags: ['enable-removed-flag'],
+        prerequisiteFlags: ['enable-removed-prereq'],
+        graduatedFlags: []
+      },
+      {
+        id: 'splitView',
+        status: 'graduated',
+        flags: [],
+        graduatedFlags: ['enable-split-view']
+      }
+    ]
+  );
+  assert.strictEqual(staleLabDiff.ok, false);
+  assert.deepStrictEqual(staleLabDiff.staleActiveFlags, [
+    'enable-removed-flag',
+    'enable-removed-prereq'
+  ]);
+  assert.deepStrictEqual(staleLabDiff.reappearedGraduatedFlags, ['enable-split-view']);
+
+  // Unit tests for auditModelPricingCoverage()
+  const pricedRes = auditMod.auditModelPricingCoverage([
+    {
+      label: 'Gemini 4 Hydrogen (Low)',
+      modelId: '1527',
+      disabled: false,
+      tagTitle: '',
+      tagDescription: ''
+    },
+    {
+      label: 'Gemini 4 Neon',
+      modelId: '1520',
+      disabled: false,
+      tagTitle: 'Leaving Soon',
+      tagDescription: 'Leaving on Nov 30.'
+    },
+    {
+      label: 'Unknown Disabled Model XYZ',
+      modelId: '9999',
+      disabled: true
+    }
+  ]);
+  assert.strictEqual(pricedRes.ok, true);
+  assert.strictEqual(pricedRes.pricedCount, 2);
+  assert.strictEqual(pricedRes.unpricedCount, 0);
+  assert.strictEqual(pricedRes.leavingSoonOrNotice.length, 1);
+  assert.strictEqual(pricedRes.leavingSoonOrNotice[0].label, 'Gemini 4 Neon');
+
+  const unpricedRes = auditMod.auditModelPricingCoverage([
+    {
+      label: 'Brand New Quantum Mystery Model',
+      modelId: '99999',
+      disabled: false
+    }
+  ]);
+  assert.strictEqual(unpricedRes.ok, false);
+  assert.strictEqual(unpricedRes.unpricedCount, 1);
+  assert.strictEqual(unpricedRes.unpriced[0].label, 'Brand New Quantum Mystery Model');
+}
+
 async function main() {
   const fileCount = checkSyntax();
   checkConfigSchemaParity();
@@ -5433,6 +6219,10 @@ async function main() {
   await checkRequireCleanCliSwitchGuard();
   await checkHost2321CompatAndBlackScreenGuards();
   checkFullSiteUiUpgradeSuite();
+  await checkUpdateResilienceAndNonTunProxySuite();
+  checkHost2351CompatSuite();
+  checkNativeRetryGuardSuite();
+  checkHostUpgradeGovernanceSuite();
   const packedCount = checkPackagingHygiene();
   console.log(
     `[check] Verified ${fileCount} source files, config parity, security & account vault primitives, updater/i18n/compound guardrails, workbench/gateway isolation, P0+P1 release readiness suite, and ${packedCount} clean npm tarball files.`

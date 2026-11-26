@@ -42,6 +42,14 @@ ctx.boot = function boot() {
       safeCall('ensureSharedBrowserPartitionHook', () => ctx.ensureSharedBrowserPartitionHook());
     }
 
+    if (
+      typeof ctx.areLateHostHooksReady === 'function' &&
+      !ctx.areLateHostHooksReady() &&
+      typeof ctx.ensureLateHostHooksReady === 'function'
+    ) {
+      safeCall('ensureLateHostHooksReady', () => ctx.ensureLateHostHooksReady());
+    }
+
     if (typeof ctx.ensureEntryButton === 'function') {
       safeCall('ensureEntryButton', () => ctx.ensureEntryButton());
     }
@@ -91,6 +99,14 @@ ctx.boot = function boot() {
 
     if (!window.__AGYPLUS_BROWSER_PARTITION_HOOKED__ && typeof ctx.ensureSharedBrowserPartitionHook === 'function') {
       safeCall('ensureSharedBrowserPartitionHook', () => ctx.ensureSharedBrowserPartitionHook());
+    }
+
+    if (
+      typeof ctx.areLateHostHooksReady === 'function' &&
+      !ctx.areLateHostHooksReady() &&
+      typeof ctx.ensureLateHostHooksReady === 'function'
+    ) {
+      safeCall('ensureLateHostHooksReady', () => ctx.ensureLateHostHooksReady());
     }
 
     if (typeof ctx.ensureEntryButton === 'function') {
@@ -162,6 +178,11 @@ ctx.boot = function boot() {
       !e.__agyplusSynthetic &&
       ctx.state.sendKeyMode === 'ctrl-enter'
     ) {
+      const hostSendShortcut =
+        typeof ctx.getHostPref === 'function' ? ctx.getHostPref('sendMessageShortcut', 'enter') : 'enter';
+      if (hostSendShortcut === 'modEnter') {
+        return;
+      }
       const tEl = e.target && e.target.nodeType === 1 ? e.target : e.target?.parentElement;
       const lexEl = tEl && tEl.closest ? tEl.closest('[data-lexical-editor="true"]') : null;
       if (lexEl && lexEl.closest('.surface-composer-card')) {
@@ -403,6 +424,27 @@ ctx.boot = function boot() {
   document.addEventListener('click', onInlinePinClick, true);
   window.addEventListener('wheel', onWheelScrollLock, { capture: true, passive: true });
   document.addEventListener('scroll', onScrollGuard, true);
+
+  if (
+    typeof ctx.areLateHostHooksReady === 'function' &&
+    !ctx.areLateHostHooksReady() &&
+    typeof ctx.ensureLateHostHooksReady === 'function'
+  ) {
+    const onLateHooksLoad = () => {
+      if (ctx.state && ctx.state.nativePreviewMode) return;
+      safeCall('ensureLateHostHooksReady', () => ctx.ensureLateHostHooksReady(true));
+    };
+    window.__AGYPLUS_HOOK_LOAD_HANDLER__ = onLateHooksLoad;
+    document.addEventListener('DOMContentLoaded', onLateHooksLoad, { once: true });
+    window.addEventListener('load', onLateHooksLoad, { once: true });
+    window.__AGYPLUS_HOOK_RETRY_TIMERS__ = [800, 2200, 4500].map((delayMs) =>
+      setTimeout(() => {
+        if (ctx.state && ctx.state.nativePreviewMode) return;
+        if (typeof ctx.areLateHostHooksReady === 'function' && ctx.areLateHostHooksReady()) return;
+        safeCall('ensureLateHostHooksReady', () => ctx.ensureLateHostHooksReady(true));
+      }, delayMs)
+    );
+  }
   if (window.__AGYPLUS_WCV_HOLE_TIMER__) {
     clearInterval(window.__AGYPLUS_WCV_HOLE_TIMER__);
   }

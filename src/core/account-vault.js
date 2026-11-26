@@ -84,7 +84,19 @@ const activeOAuthSessions = new Map();
 let cachedMasterKey = null;
 let cachedHostVersion = { key: '', version: '', expiresAt: 0 };
 let preferredCloudCodeHost = '';
-const DEFAULT_HOST_VERSION_FALLBACK = '2.31.2';
+const STATIC_DEFAULT_HOST_VERSION_FALLBACK = '2.35.2';
+
+function resolveDefaultHostVersionFallback() {
+  try {
+    const pkgPath = path.resolve(__dirname, '..', '..', 'package.json');
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    const ver = String(parsed?.agyPlus?.testedHostVersion || '').trim();
+    if (/^\d+\.\d+\.\d+/.test(ver)) return ver;
+  } catch {}
+  return STATIC_DEFAULT_HOST_VERSION_FALLBACK;
+}
+
+const DEFAULT_HOST_VERSION_FALLBACK = resolveDefaultHostVersionFallback();
 
 function readPackageVersionFromAsarReadOnly(asarPath) {
   let fd = null;
@@ -3017,6 +3029,8 @@ module.exports = {
   writeRawVault,
   backupCorruptVaultSync,
   resolveOAuthClient,
+  DEFAULT_HOST_VERSION_FALLBACK,
+  resolveDefaultHostVersionFallback,
   getInstalledAntigravityVersion,
   requestHttpsViaHttpConnectProxy,
   clearProxyKeepAlivePool,

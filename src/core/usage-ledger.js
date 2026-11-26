@@ -12,6 +12,14 @@ const DEFAULT_LEDGER_FILE = path.join(CONFIG_DIR, 'usage-ledger.json');
 
 // Multi-vendor API public standard pricing table (USD per 1M tokens)
 const MODEL_PRICING_TIERS = {
+  'claude-opus-5-5': {
+    family: 'claude',
+    tiers: [{ input: 5.0, output: 25.0, cacheRead: 0.5, cacheWrite: 6.25 }]
+  },
+  'claude-sonnet-5-5': {
+    family: 'claude',
+    tiers: [{ input: 3.0, output: 15.0, cacheRead: 0.3, cacheWrite: 3.75 }]
+  },
   'claude-opus-4-6': {
     family: 'claude',
     tiers: [{ input: 5.0, output: 25.0, cacheRead: 0.5, cacheWrite: 6.25 }]
@@ -27,6 +35,22 @@ const MODEL_PRICING_TIERS = {
   'claude-haiku': {
     family: 'claude',
     tiers: [{ input: 1.0, output: 5.0, cacheRead: 0.1, cacheWrite: 1.25 }]
+  },
+  'gemini-4-neon': {
+    family: 'gemini',
+    tiers: [{ input: 3.0, output: 15.0, cacheRead: 0.3, cacheWrite: 3.0 }]
+  },
+  'gemini-4-carbon': {
+    family: 'gemini',
+    tiers: [{ input: 2.0, output: 10.0, cacheRead: 0.1, cacheWrite: 2.0 }]
+  },
+  'gemini-4-argon': {
+    family: 'gemini',
+    tiers: [{ input: 2.0, output: 10.0, cacheRead: 0.1, cacheWrite: 2.0 }]
+  },
+  'gemini-4-hydrogen': {
+    family: 'gemini',
+    tiers: [{ input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.5 }]
   },
   'gemini-3.1-pro': {
     family: 'gemini',
@@ -76,16 +100,25 @@ function normalizeModelPricingKey(rawModel) {
   if (s === 'model_placeholder_m36' || s === 'model_placeholder_m37') return 'gemini-3.1-pro';
   if (s === 'model_placeholder_m18' || s === 'model_placeholder_m47') return 'gemini-3-flash';
   if (s === 'model_placeholder_m12') return 'gpt-oss-120b';
+  if (/^model_placeholder_m52[5-8]$/.test(s)) return 'gemini-4-hydrogen';
 
   if (s.includes('opus')) {
+    if (/opus[\s_-]*5[._-]?5/.test(s)) return 'claude-opus-5-5';
     if (/opus[\s_-]*4[._-]?[56]/.test(s)) return 'claude-opus-4-6';
     return 'claude-opus-4';
   }
-  if (s.includes('sonnet')) return 'claude-sonnet-4';
+  if (s.includes('sonnet')) {
+    if (/sonnet[\s_-]*5[._-]?5/.test(s)) return 'claude-sonnet-5-5';
+    return 'claude-sonnet-4';
+  }
   if (s.includes('haiku')) return 'claude-haiku';
   if (s.includes('claude')) return 'claude-sonnet-4';
 
-  if (/3[._-]1[\s_-]*pro|3[\s_-]*pro|4[\s_-]*(?:argon|carbon)|\b(?:argon|carbon)\b/.test(s)) {
+  if (/4[\s_-]*neon|\bneon\b/.test(s)) return 'gemini-4-neon';
+  if (/4[\s_-]*carbon|\bcarbon\b/.test(s)) return 'gemini-4-carbon';
+  if (/4[\s_-]*argon|\bargon\b/.test(s)) return 'gemini-4-argon';
+  if (/4[\s_-]*hydrogen|\bhydrogen\b/.test(s)) return 'gemini-4-hydrogen';
+  if (/3[._-]1[\s_-]*pro|3[\s_-]*pro/.test(s)) {
     return 'gemini-3.1-pro';
   }
   if (/2[._-]5[\s_-]*pro/.test(s)) return 'gemini-2.5-pro';

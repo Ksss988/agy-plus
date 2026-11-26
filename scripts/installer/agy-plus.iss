@@ -56,11 +56,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [CustomMessages]
 english.AutostartTask=Start AGY+ companion silently at Windows login
 chinesesimplified.AutostartTask=开机后台静默随行启动 AGY+
+english.PatchShortcutTask=Protect Antigravity shortcuts for AGY+ & auto-heal after client updates (Recommended)
+chinesesimplified.PatchShortcutTask=保护官方 Antigravity 快捷方式启动参数并在客户端更新后自动修复（推荐）
 english.RemoveConfigPrompt=Do you also want to delete local configuration and the encrypted multi-account vault (config/)?
 chinesesimplified.RemoveConfigPrompt=是否同时删除本地配置与加密多账号保险库（config/）？
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
+Name: "patchshortcut"; Description: "{cm:PatchShortcutTask}"
 Name: "autostart"; Description: "{cm:AutostartTask}"; Flags: unchecked
 
 [InstallDelete]
@@ -87,6 +90,7 @@ Name: "{userdesktop}\AGY+"; Filename: "{app}\AGYPlus.exe"; WorkingDir: "{app}"; 
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AGYPlus"; ValueData: """{app}\AGYPlus.exe"" spawn-daemon --no-dialog"; Tasks: autostart; Check: not IsTestMode; Flags: uninsdeletevalue
 
 [Run]
+Filename: "{app}\AGYPlus.exe"; Parameters: "patch-shortcut --enable-auto-heal --no-dialog"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; Tasks: patchshortcut; Check: not IsTestMode
 Filename: "{app}\AGYPlus.exe"; Description: "{cm:LaunchProgram,AGY+}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: not IsTestMode
 
 [UninstallRun]

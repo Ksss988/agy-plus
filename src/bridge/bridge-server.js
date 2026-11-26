@@ -56,6 +56,11 @@ const {
 } = require('../core/cdp-client');
 const { listRunningAgyCliProcesses } = require('../core/credential-store');
 const processLauncher = require('../core/process-launcher');
+const {
+  findAntigravityShortcuts,
+  patchAntigravityShortcuts,
+  revertAntigravityShortcuts
+} = require('../core/shortcut-patcher');
 const { detectInstallMode, checkForUpdates, applyUpdate } = require('../core/updater');
 const { syncUsageLedger, inspectAttachments } = require('../core/usage-ledger');
 const {
@@ -75,7 +80,7 @@ const {
 } = require('../../scripts/serve-userscript');
 const { renderInstallGuideHtml } = require('./install-guide-page');
 
-const BRIDGE_PROTOCOL_VERSION = 32;
+const BRIDGE_PROTOCOL_VERSION = 33;
 const BRIDGE_LOG_PATH = path.join(CONFIG_DIR, 'bridge.log');
 const BRIDGE_LOG_BACKUP_PATH = path.join(CONFIG_DIR, 'bridge.log.1');
 const BRIDGE_LOG_MAX_BYTES = 256 * 1024;
@@ -93,6 +98,10 @@ let activeServerPort = 0;
 let syncInFlight = null;
 let daemonApplyPromise = null;
 let daemonBridgeToken = '';
+let lastHostBinaryStamp = '';
+let lastShortcutGuardCheckAt = 0;
+let lastShortcutFullScanAt = 0;
+let hostRelaunchInFlight = false;
 let crashGuardsRegistered = false;
 
 async function runSharedApplyUpdate(server) {
@@ -297,6 +306,11 @@ function isAllowedLoopbackOrigin(origin) {
   );
 }
 
+const DEFAULT_HOST_COMPAT_META = {
+  minHostVersion: '2.30.0',
+  testedHostVersion: '2.35.2'
+};
+
 function readCurrentPkgVersion() {
   try {
     const pkgPath = path.resolve(__dirname, '..', '..', 'package.json');
@@ -304,6 +318,24 @@ function readCurrentPkgVersion() {
     return String(parsed.version || '0.1.0').trim() || '0.1.0';
   } catch {
     return '0.1.0';
+  }
+}
+
+function readHostCompatMeta() {
+  try {
+    const pkgPath = path.resolve(__dirname, '..', '..', 'package.json');
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    const meta =
+      parsed && typeof parsed.agyPlus === 'object' && parsed.agyPlus ? parsed.agyPlus : {};
+    const minHostVersion =
+      String(meta.minHostVersion || DEFAULT_HOST_COMPAT_META.minHostVersion).trim() ||
+      DEFAULT_HOST_COMPAT_META.minHostVersion;
+    const testedHostVersion =
+      String(meta.testedHostVersion || DEFAULT_HOST_COMPAT_META.testedHostVersion).trim() ||
+      DEFAULT_HOST_COMPAT_META.testedHostVersion;
+    return { minHostVersion, testedHostVersion };
+  } catch {
+    return { ...DEFAULT_HOST_COMPAT_META };
   }
 }
 
@@ -440,9 +472,12 @@ function computePayloadRevision() {
 }
 
 function composeRuntimeScript(config, revision, activePort) {
+  const hostCompat = readHostCompatMeta();
   return buildRuntimePayload({
     ...config,
     appVersion: readCurrentPkgVersion(),
+    minHostVersion: hostCompat.minHostVersion,
+    testedHostVersion: hostCompat.testedHostVersion,
     installMode: detectInstallMode(),
     cdpPort: activePort || config.cdpPort,
     updatedAt: config.updatedAt || 0,
@@ -759,7 +794,9 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
                 params: {
                   expression: `(() => ({
                     ok: Boolean(
+                      location.href !== 'about:blank' &&
                       window.__AGYPLUS_SIDECAR_I18N__ === true &&
+                      Boolean(window.__AGYPLUS_SIDECAR_OBSERVER__ || document.readyState === 'loading') &&
                       window.__AGYPLUS_REVISION__ === ${JSON.stringify(revision)} &&
                       window.__AGYPLUS_LANG__ === ${JSON.stringify(targetLang)}
                     )
@@ -768,7 +805,7 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
                 }
               }
             ],
-            1000
+            1200
           );
           if (sidecarProbe[1]?.result?.result?.value?.ok) {
             if (!prevRecord || prevRecord.revision !== revision) {
@@ -782,9 +819,7 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
           }
           needsSidecarInject = true;
         } catch {
-          if (prevRecord && prevRecord.revision === revision) {
-            continue;
-          }
+          // OOPIF iframes can navigate/reload under the same targetKey; never permanently skip on probe failure
           needsSidecarInject = true;
         }
       }
@@ -811,7 +846,7 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
               if (addRes) nextScriptId = addRes.result.identifier;
             } catch {}
           }
-          await executeCdpBatch(
+          const evalRes = await executeCdpBatch(
             page.webSocketDebuggerUrl,
             [
               {
@@ -821,12 +856,22 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
             ],
             3000
           );
-          activeTargets.set(targetKey, {
-            revision,
-            scriptId: nextScriptId
-          });
-          injectedCount++;
-        } catch {}
+          const evalReply = evalRes && evalRes[1];
+          const evalFailed = Boolean(
+            !evalReply || evalReply.error || (evalReply.result && evalReply.result.exceptionDetails)
+          );
+          if (evalFailed) {
+            activeTargets.delete(targetKey);
+          } else {
+            activeTargets.set(targetKey, {
+              revision,
+              scriptId: nextScriptId
+            });
+            injectedCount++;
+          }
+        } catch {
+          activeTargets.delete(targetKey);
+        }
       }
       continue;
     }
@@ -971,6 +1016,196 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
   }
 
   return { connected: true, activePort, injectedCount, revision };
+}
+
+function summarizeHostShortcuts(config) {
+  const cfg = config || readConfig();
+  const targetPort = Number(cfg.cdpPort) || 9229;
+  if (process.platform !== 'win32') {
+    return {
+      supported: false,
+      total: 0,
+      patched: 0,
+      unpatched: 0,
+      targetPort,
+      autoHealShortcuts: false
+    };
+  }
+  try {
+    const scan = findAntigravityShortcuts();
+    const list = Array.isArray(scan && scan.shortcuts) ? scan.shortcuts : [];
+    let patched = 0;
+    for (const sc of list) {
+      if (sc && sc.hasDebugPort && Number(sc.debugPort) === targetPort) {
+        patched += 1;
+      }
+    }
+    return {
+      supported: true,
+      total: list.length,
+      patched,
+      unpatched: Math.max(0, list.length - patched),
+      targetPort,
+      autoHealShortcuts: Boolean(cfg.autoHealShortcuts)
+    };
+  } catch (err) {
+    return {
+      supported: true,
+      total: 0,
+      patched: 0,
+      unpatched: 0,
+      targetPort,
+      autoHealShortcuts: Boolean(cfg.autoHealShortcuts),
+      error: err && err.message ? err.message : String(err)
+    };
+  }
+}
+
+function checkAndAutoHealShortcuts(reason = 'periodic', { force = false } = {}) {
+  if (process.platform !== 'win32') {
+    return { checked: false, healed: 0, reason: 'unsupported-platform' };
+  }
+  const now = Date.now();
+  if (!force && now - lastShortcutGuardCheckAt < 25000) {
+    return { checked: false, healed: 0, reason: 'throttled' };
+  }
+  lastShortcutGuardCheckAt = now;
+
+  const latestCfg = readConfig();
+  const stampInfo =
+    typeof processLauncher.readHostBinaryStamp === 'function'
+      ? processLauncher.readHostBinaryStamp(latestCfg.executablePath)
+      : { exists: false, stamp: '' };
+  const binaryChanged = Boolean(
+    lastHostBinaryStamp && stampInfo.stamp && stampInfo.stamp !== lastHostBinaryStamp
+  );
+  if (stampInfo.stamp) {
+    lastHostBinaryStamp = stampInfo.stamp;
+  }
+
+  if (!latestCfg.autoHealShortcuts) {
+    return { checked: false, healed: 0, binaryChanged, reason: 'disabled' };
+  }
+
+  const periodicDue = now - lastShortcutFullScanAt >= 5 * 60 * 1000;
+  if (!force && !binaryChanged && !periodicDue) {
+    return { checked: false, healed: 0, binaryChanged, reason: 'unchanged' };
+  }
+  lastShortcutFullScanAt = now;
+
+  try {
+    const port = Number(latestCfg.cdpPort) || 9229;
+    const res = patchAntigravityShortcuts({ port });
+    const healedCount = Array.isArray(res && res.patched) ? res.patched.length : 0;
+    if (healedCount > 0) {
+      appendBridgeLog(
+        'INFO',
+        `Auto-healed ${healedCount} Antigravity shortcut(s) (reason=${binaryChanged ? 'client-update' : reason}, port=${port})`
+      );
+    }
+    return {
+      checked: true,
+      healed: healedCount,
+      binaryChanged,
+      ok: Boolean(res && res.ok)
+    };
+  } catch (err) {
+    appendBridgeLog('WARN', `Shortcut auto-heal failed (${reason})`, err);
+    return { checked: true, healed: 0, binaryChanged, ok: false };
+  }
+}
+
+async function collectStartupHealthSnapshot({ probeCommon = false } = {}) {
+  const latestCfg = readConfig();
+  const excludePorts = [Number(latestCfg.bridgePort) || 47835, ...getBoundGatewayPorts()];
+  const binary = processLauncher.resolveAntigravityBinary(latestCfg.executablePath);
+  const [discovery, proxy] = await Promise.all([
+    discoverInspectablePages(latestCfg.cdpPort, { excludePorts }).catch(() => ({
+      connected: false,
+      activePort: null,
+      pages: []
+    })),
+    typeof processLauncher.inspectProxyRuntimeHealth === 'function'
+      ? processLauncher
+          .inspectProxyRuntimeHealth(latestCfg, { probeCommon, bypassCache: true })
+          .catch(() => ({
+            configuredProxyUrl: latestCfg.proxyUrl || '',
+            systemProxyUrl: '',
+            envProxyUrl: '',
+            savedWinProxyServer: '',
+            pacUrl: '',
+            activeProxyUrl: latestCfg.proxyUrl || '',
+            activeProxySource: latestCfg.proxyUrl ? 'config' : 'none',
+            reachable: null,
+            latencyMs: 0,
+            detectedLocalProxies: []
+          }))
+      : Promise.resolve({
+          configuredProxyUrl: latestCfg.proxyUrl || '',
+          systemProxyUrl: '',
+          envProxyUrl: '',
+          savedWinProxyServer: '',
+          pacUrl: '',
+          activeProxyUrl: latestCfg.proxyUrl || '',
+          activeProxySource: latestCfg.proxyUrl ? 'config' : 'none',
+          reachable: null,
+          latencyMs: 0,
+          detectedLocalProxies: []
+        })
+  ]);
+  const hostFlags =
+    typeof processLauncher.inspectRunningHostFlags === 'function'
+      ? processLauncher.inspectRunningHostFlags(binary, latestCfg.cdpPort)
+      : {
+          runningPids: [],
+          cdpPids: [],
+          flaglessPids: [],
+          runningWithCdp: Boolean(discovery && discovery.connected),
+          runningWithProxyFlag: false
+        };
+  const shortcuts = summarizeHostShortcuts(latestCfg);
+  const hostRunningWithCdp = Boolean(
+    (discovery && discovery.connected) || hostFlags.runningWithCdp
+  );
+
+  return {
+    ok: true,
+    platform: process.platform,
+    cdpPort: Number(latestCfg.cdpPort) || 9229,
+    host: {
+      found: Boolean(binary),
+      runningWithCdp: hostRunningWithCdp,
+      runningWithProxyFlag: Boolean(hostFlags.runningWithProxyFlag),
+      flaglessCount: Array.isArray(hostFlags.flaglessPids) ? hostFlags.flaglessPids.length : 0,
+      windowCount: discovery && Array.isArray(discovery.pages) ? discovery.pages.length : 0
+    },
+    shortcuts,
+    proxy: {
+      configuredProxyUrl: proxy.configuredProxyUrl || '',
+      systemProxyUrl: proxy.systemProxyUrl || '',
+      envProxyUrl: proxy.envProxyUrl || '',
+      savedWinProxyServer: proxy.savedWinProxyServer || '',
+      pacUrl: proxy.pacUrl || '',
+      activeProxyUrl: proxy.activeProxyUrl || '',
+      activeProxySource: proxy.activeProxySource || 'none',
+      reachable: proxy.reachable,
+      latencyMs: Number(proxy.latencyMs) || 0,
+      detectedLocalProxies: Array.isArray(proxy.detectedLocalProxies)
+        ? proxy.detectedLocalProxies
+        : []
+    },
+    needsAttention: {
+      shortcutsUnpatched: Boolean(shortcuts.supported && shortcuts.total > 0 && shortcuts.unpatched > 0),
+      pacDetected: Boolean(!proxy.configuredProxyUrl && !proxy.activeProxyUrl && proxy.pacUrl),
+      proxyUnreachable: Boolean(proxy.activeProxyUrl && proxy.reachable === false),
+      proxyNotAppliedToRunningHost: Boolean(
+        proxy.activeProxyUrl &&
+          proxy.reachable !== false &&
+          hostRunningWithCdp &&
+          !hostFlags.runningWithProxyFlag
+      )
+    }
+  };
 }
 
 function attachHotReloadWatcher() {
@@ -1774,13 +2009,19 @@ function startBridgeServer() {
               'lanGatewayEnabled',
               'lanGatewayToken',
               'autoCheckUpdate',
-              'autoInstallUpdate'
+              'autoInstallUpdate',
+              'autoHealShortcuts'
             ];
             for (const key of hostPrivilegedKeys) {
               delete patch[key];
             }
           }
           const updated = updateConfig(patch);
+          if (isStrictDesktop && patch.autoHealShortcuts === true) {
+            try {
+              checkAndAutoHealShortcuts('settings-enable', { force: true });
+            } catch {}
+          }
           if (isStrictDesktop && 'lanGatewayEnabled' in patch) {
             if (updated.lanGatewayEnabled) {
               await startGatewayServer();
@@ -2251,6 +2492,190 @@ function startBridgeServer() {
         return;
       }
 
+      if (pathname === '/api/host/startup-health' && req.method === 'GET') {
+        const u = new URL(rawUrl, 'http://127.0.0.1');
+        const probeCommon =
+          u.searchParams.get('probe') === '1' || u.searchParams.get('probe') === 'true';
+        collectStartupHealthSnapshot({ probeCommon })
+          .then((snapshot) => {
+            res.writeHead(200, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store'
+            });
+            res.end(JSON.stringify(snapshot));
+          })
+          .catch((err) => {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: redactBridgeLogText(err) }));
+          });
+        return;
+      }
+
+      if (pathname === '/api/host/shortcuts/patch' && req.method === 'POST') {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', (chunk) => {
+          if (body.length < 16384) body += chunk;
+        });
+        req.on('end', () => {
+          try {
+            const input = body ? JSON.parse(body) : {};
+            const latestCfg = readConfig();
+            const isRevert = Boolean(input.revert);
+            const dryRun = Boolean(input.dryRun);
+            const port = Number(latestCfg.cdpPort) || 9229;
+
+            const result = isRevert
+              ? revertAntigravityShortcuts({ dryRun })
+              : patchAntigravityShortcuts({ port, dryRun });
+
+            let updatedCfg = latestCfg;
+            if (!dryRun && result.supported) {
+              if (isRevert) {
+                updatedCfg = updateConfig({ autoHealShortcuts: false });
+              } else if (input.enableAutoHeal !== false) {
+                updatedCfg = updateConfig({ autoHealShortcuts: true });
+              }
+            }
+
+            const shortcuts = summarizeHostShortcuts(updatedCfg);
+            res.writeHead(200, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store'
+            });
+            res.end(
+              JSON.stringify({
+                ok: Boolean(result.ok),
+                supported: Boolean(result.supported),
+                action: isRevert ? 'revert' : 'patch',
+                dryRun,
+                patchedCount: Array.isArray(result.patched) ? result.patched.length : 0,
+                revertedCount: Array.isArray(result.reverted) ? result.reverted.length : 0,
+                skippedCount: Array.isArray(result.skipped) ? result.skipped.length : 0,
+                errorCount: Array.isArray(result.errors) ? result.errors.length : 0,
+                message: result.message || '',
+                autoHealShortcuts: Boolean(updatedCfg.autoHealShortcuts),
+                shortcuts
+              })
+            );
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: redactBridgeLogText(err) }));
+          }
+        });
+        return;
+      }
+
+      if (pathname === '/api/host/relaunch' && req.method === 'POST') {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', (chunk) => {
+          if (body.length < 16384) body += chunk;
+        });
+        req.on('end', () => {
+          try {
+            const input = body ? JSON.parse(body) : {};
+            const dryRun = Boolean(input.dryRun);
+            if (!dryRun && hostRelaunchInFlight) {
+              res.writeHead(409, {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store'
+              });
+              res.end(JSON.stringify({ ok: false, error: 'Client relaunch is already in progress' }));
+              return;
+            }
+            const latestCfg = readConfig();
+            const binary = processLauncher.resolveAntigravityBinary(latestCfg.executablePath);
+            if (!binary) {
+              res.writeHead(400, {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store'
+              });
+              res.end(JSON.stringify({ ok: false, error: 'Antigravity executable not found' }));
+              return;
+            }
+            const activeProxy = processLauncher.resolveActiveProxyUrl(latestCfg.proxyUrl);
+            if (dryRun) {
+              res.writeHead(200, {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store'
+              });
+              res.end(
+                JSON.stringify({
+                  ok: true,
+                  dryRun: true,
+                  relaunching: false,
+                  binaryFound: true,
+                  cdpPort: Number(latestCfg.cdpPort) || 9229,
+                  activeProxy
+                })
+              );
+              return;
+            }
+
+            if (input.patchShortcuts && process.platform === 'win32') {
+              try {
+                patchAntigravityShortcuts({ port: Number(latestCfg.cdpPort) || 9229 });
+                if (input.enableAutoHeal !== false) {
+                  updateConfig({ autoHealShortcuts: true });
+                }
+              } catch {}
+            }
+
+            hostRelaunchInFlight = true;
+            appendBridgeLog(
+              'INFO',
+              `Scheduled graceful Antigravity relaunch (cdp=${latestCfg.cdpPort}, proxy=${activeProxy || 'direct'})`
+            );
+            res.writeHead(200, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store'
+            });
+            res.end(
+              JSON.stringify({
+                ok: true,
+                relaunching: true,
+                cdpPort: Number(latestCfg.cdpPort) || 9229,
+                activeProxy
+              })
+            );
+
+            setTimeout(() => {
+              const cfgForRelaunch = readConfig();
+              processLauncher
+                .relaunchHostWithCdp(binary, cfgForRelaunch, { includeAllHosts: true })
+                .then((outcome) => {
+                  if (!outcome || !outcome.ok) {
+                    appendBridgeLog(
+                      'ERROR',
+                      `Graceful relaunch failed: ${(outcome && outcome.error) || 'unknown error'}`
+                    );
+                  } else {
+                    appendBridgeLog(
+                      'INFO',
+                      `Graceful relaunch completed (orphansCleaned=${outcome.orphansCleaned || 0}, proxy=${outcome.activeProxy || 'direct'})`
+                    );
+                  }
+                  setTimeout(() => {
+                    syncRendererTargets(true).catch(() => {});
+                  }, 1800);
+                })
+                .catch((err) => {
+                  appendBridgeLog('ERROR', 'Graceful relaunch threw error', err);
+                })
+                .finally(() => {
+                  hostRelaunchInFlight = false;
+                });
+            }, 260);
+          } catch (err) {
+            hostRelaunchInFlight = false;
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: redactBridgeLogText(err) }));
+          }
+        });
+        return;
+      }
+
       if (pathname === '/api/host/recover' && req.method === 'POST') {
         let body = '';
         req.setEncoding('utf8');
@@ -2333,8 +2758,15 @@ function startBridgeServer() {
       if (pathname === '/api/host/diagnostics' && req.method === 'GET') {
         const latestCfg = readConfig();
         const excludePorts = [Number(latestCfg.bridgePort) || 47835, ...getBoundGatewayPorts()];
-        discoverInspectablePages(latestCfg.cdpPort, { excludePorts })
-          .then((discovery) => {
+        Promise.all([
+          discoverInspectablePages(latestCfg.cdpPort, { excludePorts }),
+          typeof processLauncher.inspectProxyRuntimeHealth === 'function'
+            ? processLauncher
+                .inspectProxyRuntimeHealth(latestCfg, { probeCommon: false, bypassCache: true })
+                .catch(() => null)
+            : Promise.resolve(null)
+        ])
+          .then(([discovery, proxyHealth]) => {
             const binary = processLauncher.resolveAntigravityBinary(latestCfg.executablePath);
             const isPortable = path.resolve(CONFIG_DIR).startsWith(path.resolve(PROJECT_ROOT));
             const rawAutoStart = getAutoStartStatus();
@@ -2344,10 +2776,14 @@ function startBridgeServer() {
               ...(rawAutoStart.command ? { command: redactBridgeLogText(rawAutoStart.command) } : {})
             };
             const rawLogTail = readBridgeLogTail(25);
+            const shortcutsSummary = summarizeHostShortcuts(latestCfg);
+            const hostCompat = readHostCompatMeta();
             const payload = {
               ok: true,
               generatedAt: Date.now(),
               version: readCurrentPkgVersion(),
+              minHostVersion: hostCompat.minHostVersion,
+              testedHostVersion: hostCompat.testedHostVersion,
               protocolVersion: BRIDGE_PROTOCOL_VERSION,
               pid: process.pid,
               uptimeSec: Math.round(process.uptime()),
@@ -2379,6 +2815,15 @@ function startBridgeServer() {
                 activePort: discovery ? discovery.activePort : null,
                 windowCount: discovery && Array.isArray(discovery.pages) ? discovery.pages.length : 0
               },
+              shortcuts: shortcutsSummary,
+              proxy: proxyHealth
+                ? {
+                    activeProxyUrl: proxyHealth.activeProxyUrl || '',
+                    activeProxySource: proxyHealth.activeProxySource || 'none',
+                    reachable: proxyHealth.reachable,
+                    pacDetected: Boolean(proxyHealth.pacUrl)
+                  }
+                : null,
               autoStart: safeAutoStart,
               gateway: getGatewayInfo(undefined, { includeToken: false }),
               settings: maskSensitiveConfig(latestCfg),
@@ -2661,6 +3106,9 @@ function startBridgeServer() {
       try {
         listRunningAgyCliProcesses({ force: true });
       } catch {}
+      try {
+        checkAndAutoHealShortcuts('startup', { force: true });
+      } catch {}
     }, 300);
     attachHotReloadWatcher();
     attachHostPortWatcher();
@@ -2673,6 +3121,14 @@ function startBridgeServer() {
     setInterval(() => {
       syncRendererTargets(false).catch(() => {});
     }, 1000);
+    const shortcutGuardTimer = setInterval(() => {
+      try {
+        checkAndAutoHealShortcuts('watch');
+      } catch {}
+    }, 30000);
+    if (typeof shortcutGuardTimer.unref === 'function') {
+      shortcutGuardTimer.unref();
+    }
     const updateCheckTimer = setInterval(() => {
       try {
         const currentCfg = readConfig();
@@ -2714,6 +3170,7 @@ module.exports = {
   registerBridgeCrashGuards,
   startBridgeServer,
   syncRendererTargets,
+  readHostCompatMeta,
   composeRuntimeScript,
   isAllowedLoopbackOrigin,
   isStrictDesktopHostRequest,
@@ -2724,5 +3181,8 @@ module.exports = {
   buildCustomOptimizerRequestSpec,
   extractCustomOptimizerResponseText,
   requestCustomPromptOptimization,
-  evaluateWatchdogPageState
+  evaluateWatchdogPageState,
+  summarizeHostShortcuts,
+  checkAndAutoHealShortcuts,
+  collectStartupHealthSnapshot
 };

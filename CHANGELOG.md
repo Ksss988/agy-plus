@@ -4,6 +4,27 @@ All notable changes to `agy-plus` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-11-26
+
+### Added
+- **Antigravity `2.35.0` – `2.35.2` Compatibility, Model Matrix & Upgrade Baseline**:
+  - Added `145+` localization entries and dynamic templates covering Antigravity `2.35.x` settings, server-delivered model deprecation/recommendation tooltips (`Leaving on <Date>`, `Use <Model> for better quality with lower quota usage`, `Models within this group:`), and `2.35.2` running-turn model-selector notices (`Applies to /btw and messages sent after this turn` / `Applies to messages sent after this turn` and `Select model, current:` suffix translation).
+  - Added dedicated token pricing tiers and placeholder mappings in `usage-ledger.js` for `Gemini 4` (`Neon`, `Carbon`, `Argon`, `Hydrogen`, including `MODEL_PLACEHOLDER_M525`–`M528`) and `Claude 5.5` (`Opus 5.5`, `Sonnet 5.5`), and updated the Built-in Prompt Optimizer to prefer active `Gemini 4 Hydrogen (Low)` while excluding `Leaving Soon` and `Orchestrator` entries.
+  - Added Labs lifecycle management (`status: 'active' | 'graduated'`), automatic cleanup of 7 graduated dead `localStorage` flags, a bottom collapsible graduated-features list in `Labs`, and a read-only **Host Compatibility Baseline** status row in `System & Maintenance` and copied diagnostics.
+  - Declared `agyPlus` compatibility metadata (`minHostVersion: 2.30.0`, `testedHostVersion: 2.35.2`) in `package.json` as a single source of truth synced across docs, templates, and fallback constants.
+- **Client Update Self-Heal & Non-TUN Network Proxy Controls**:
+  - Added cross-platform system proxy & PAC detection (Windows Registry and macOS `scutil`), concurrent local proxy TCP reachability probing, loopback-safe `NO_PROXY` merging with `ALL_PROXY` pass-through, and full-host relaunch with orphan cleanup (`relaunchHostWithCdp`).
+  - Added automatic post-update Windows shortcut self-healing (`autoHealShortcuts`), interactive relaunch + shortcut protection prompts in `AGYPlus.exe` and `start-agy-plus.command`, an optional shortcut-protection task in the Windows Setup installer (`agy-plus.iss`), and a **Startup & Network Proxy** control section in `System & Maintenance` linked directly from network/timeout error banners.
+- **Native Model Retry Circuit Breaker (`Autopilot`)**:
+  - Added opt-in **Native Retry Guard** (`nativeRetryGuardEnabled`, `nativeRetryMaxAttempts`, `nativeRetryMaxWaitSec`, `nativeRetryGuardAction: 'stop' | 'cooldown-retry'`) that monitors host `executionStatus` (`modelRequest`) and loading banners to interrupt runaway exponential retry waits, paired with localized countdown banners and an inline recovery bar.
+
+### Fixed
+- **Cold-Start / Reload Host Hook Resilience & Swarm Sidecar `iframe` Injection**:
+  - Added bounded lazy retry (`ensureLateHostHooksReady`) so native context-menu localization (`RYa`), sidebar project pagination (`FQb`/`eEc`), and project-pin menu hooks (`IDc`/`Qx`/`p4`) automatically attach after cold starts or client updates once `/main.js` finishes loading.
+  - Hardened Swarm sidecar `iframe` probing, observer readiness checks, and `Runtime.evaluate` exception handling in `bridge-server.js` and `runtime-payload.js` so OOPIF reloads remain reliably localized.
+- **Native `Ctrl/Cmd+Enter` Send Shortcut Coexistence (`2.34+`)**:
+  - Made `02-observer.js` automatically yield when the host's native `sendMessageShortcut` preference is set to `modEnter`, eliminating double-interception send deadlocks while preserving independent toggles on both sides.
+
 ## [0.2.0] - 2026-11-23
 
 ### Added

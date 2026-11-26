@@ -1,4 +1,5 @@
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const { fileURLToPath } = require('url');
@@ -258,73 +259,301 @@ function resolveAntigravityBinary(configuredPath) {
   return '';
 }
 
-let cachedWinSystemProxy = { value: '', expiresAt: 0 };
+let cachedSystemProxyDetails = { value: null, expiresAt: 0 };
 
-function parseWindowsProxyRegistryOutput(regOutput) {
-  const text = String(regOutput || '');
-  const enableMatch = text.match(/ProxyEnable\s+REG_DWORD\s+(0x[0-9a-f]+|\d+)/i);
-  if (enableMatch && Number(enableMatch[1]) === 0) {
-    return '';
+const REQUIRED_NO_PROXY_ENTRIES = ['localhost', '127.0.0.1', '::1', '127.0.0.0/8'];
+const COMMON_LOCAL_PROXY_PORTS = [7897, 7890, 7891, 10808, 10809, 2080, 17890, 8889];
+
+function mergeNoProxy(existing = '') {
+  const parts = String(existing || '')
+    .split(/[,;\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const seen = new Set(parts.map((s) => s.toLowerCase()));
+  for (const entry of REQUIRED_NO_PROXY_ENTRIES) {
+    if (!seen.has(entry.toLowerCase())) {
+      parts.push(entry);
+      seen.add(entry.toLowerCase());
+    }
   }
-  const serverMatch = text.match(/ProxyServer\s+REG_SZ\s+([^\r\n]+)/i);
-  if (!serverMatch || !serverMatch[1]) {
-    return '';
-  }
-  let raw = serverMatch[1].trim();
+  return parts.join(',');
+}
+
+function normalizeProxyServerToken(rawServer) {
+  let raw = String(rawServer || '').trim();
   if (!raw) return '';
   if (raw.includes(';')) {
     const httpMatch = raw.match(/https?=\s*([^;]+)/i);
-    if (httpMatch) raw = httpMatch[1].trim();
+    if (httpMatch) {
+      raw = httpMatch[1].trim();
+    } else {
+      const socksMatch = raw.match(/socks=\s*([^;]+)/i);
+      if (socksMatch) raw = `socks5://${socksMatch[1].trim().replace(/^socks5?:\/\//i, '')}`;
+    }
   }
   if (!raw) return '';
-  if (!/^https?:\/\//i.test(raw)) {
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
     raw = `http://${raw}`;
   }
-  return raw;
+  return raw.replace(/\/+$/, '');
 }
 
-function detectSystemProxyUrl() {
-  if (process.env.HTTP_PROXY || process.env.http_proxy) {
-    return process.env.HTTP_PROXY || process.env.http_proxy;
+function parseWindowsProxyRegistryDetails(regOutput) {
+  const text = String(regOutput || '');
+  const enableMatch = text.match(/ProxyEnable\s+REG_DWORD\s+(0x[0-9a-f]+|\d+)/i);
+  const enabled = enableMatch ? Number(enableMatch[1]) !== 0 : true;
+  const serverMatch = text.match(/ProxyServer\s+REG_SZ\s+([^\r\n]+)/i);
+  const pacMatch = text.match(/AutoConfigURL\s+REG_(?:EXPAND_)?SZ\s+([^\r\n]+)/i);
+  const savedProxyUrl = serverMatch && serverMatch[1] ? normalizeProxyServerToken(serverMatch[1]) : '';
+  const pacUrl = pacMatch && pacMatch[1] ? pacMatch[1].trim() : '';
+  return {
+    enabled: Boolean(enabled && savedProxyUrl),
+    proxyUrl: enabled ? savedProxyUrl : '',
+    savedProxyUrl,
+    pacUrl
+  };
+}
+
+function parseWindowsProxyRegistryOutput(regOutput) {
+  return parseWindowsProxyRegistryDetails(regOutput).proxyUrl;
+}
+
+function parseMacScutilProxyOutput(scutilOutput) {
+  const text = String(scutilOutput || '');
+  const getVal = (key) => {
+    const m = text.match(new RegExp(`^\\s*${key}\\s*:\\s*(.+)$`, 'mi'));
+    return m && m[1] ? m[1].trim() : '';
+  };
+  const httpEnable = getVal('HTTPEnable') === '1';
+  const httpProxy = getVal('HTTPProxy');
+  const httpPort = getVal('HTTPPort');
+  const httpsEnable = getVal('HTTPSEnable') === '1';
+  const httpsProxy = getVal('HTTPSProxy');
+  const httpsPort = getVal('HTTPSPort');
+  const pacEnable = getVal('ProxyAutoConfigEnable') === '1';
+  const pacUrl = pacEnable ? getVal('ProxyAutoConfigURLString') : '';
+
+  let proxyUrl = '';
+  if (httpEnable && httpProxy && httpPort) {
+    proxyUrl = `http://${httpProxy}:${httpPort}`;
+  } else if (httpsEnable && httpsProxy && httpsPort) {
+    proxyUrl = `http://${httpsProxy}:${httpsPort}`;
   }
-  if (process.env.HTTPS_PROXY || process.env.https_proxy) {
-    return process.env.HTTPS_PROXY || process.env.https_proxy;
+  return {
+    enabled: Boolean(proxyUrl),
+    proxyUrl,
+    pacUrl
+  };
+}
+
+function inspectSystemProxyDetails({ bypassCache = false } = {}) {
+  const envProxyUrl = normalizeProxyServerToken(
+    process.env.HTTP_PROXY ||
+      process.env.http_proxy ||
+      process.env.HTTPS_PROXY ||
+      process.env.https_proxy ||
+      ''
+  );
+  const now = Date.now();
+  if (!bypassCache && cachedSystemProxyDetails.value && now < cachedSystemProxyDetails.expiresAt) {
+    return { ...cachedSystemProxyDetails.value, envProxyUrl };
   }
 
+  let systemProxyUrl = '';
+  let savedWinProxyServer = '';
+  let pacUrl = '';
+
   if (process.platform === 'win32') {
-    const now = Date.now();
-    if (now < cachedWinSystemProxy.expiresAt) {
-      return cachedWinSystemProxy.value;
-    }
-    let parsed = '';
     try {
       const output = execFileSync(
         'reg.exe',
         ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
         { encoding: 'utf8', timeout: 1500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
       );
-      parsed = parseWindowsProxyRegistryOutput(output);
+      const details = parseWindowsProxyRegistryDetails(output);
+      systemProxyUrl = details.proxyUrl;
+      savedWinProxyServer = details.savedProxyUrl;
+      pacUrl = details.pacUrl;
     } catch {}
-    cachedWinSystemProxy = { value: parsed, expiresAt: now + 3000 };
-    return parsed;
+  } else if (process.platform === 'darwin') {
+    try {
+      const output = execFileSync('scutil', ['--proxy'], {
+        encoding: 'utf8',
+        timeout: 1500,
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+      const details = parseMacScutilProxyOutput(output);
+      systemProxyUrl = details.proxyUrl;
+      pacUrl = details.pacUrl;
+    } catch {}
   }
-  return '';
+
+  const snap = { systemProxyUrl, savedWinProxyServer, pacUrl };
+  cachedSystemProxyDetails = { value: snap, expiresAt: now + 3000 };
+  return { ...snap, envProxyUrl };
+}
+
+function detectSystemProxyUrl() {
+  const details = inspectSystemProxyDetails();
+  return details.envProxyUrl || details.systemProxyUrl || '';
 }
 
 function resolveActiveProxyUrl(configuredProxyUrl) {
   if (configuredProxyUrl && String(configuredProxyUrl).trim()) {
-    let p = String(configuredProxyUrl).trim();
-    if (!/^https?:\/\//i.test(p)) p = `http://${p}`;
-    return p;
+    return normalizeProxyServerToken(configuredProxyUrl);
   }
   return detectSystemProxyUrl();
+}
+
+function parseProxyHostPort(proxyUrl) {
+  const normalized = normalizeProxyServerToken(proxyUrl);
+  if (!normalized) return null;
+  try {
+    const parsed = new URL(normalized);
+    const host = parsed.hostname;
+    const port = Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 80);
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return { url: normalized, host, port };
+  } catch {
+    return null;
+  }
+}
+
+function probeTcpEndpoint(host, port, timeoutMs = 260) {
+  return new Promise((resolve) => {
+    const h = String(host || '').trim();
+    const p = Number(port);
+    if (!h || !Number.isInteger(p) || p < 1 || p > 65535) {
+      resolve({ reachable: false, latencyMs: 0 });
+      return;
+    }
+    const start = Date.now();
+    let settled = false;
+    const sock = net.connect({ host: h, port: p });
+    const done = (reachable) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        sock.destroy();
+      } catch {}
+      resolve({ reachable, latencyMs: Math.max(0, Date.now() - start) });
+    };
+    const timer = setTimeout(() => done(false), Math.max(80, Number(timeoutMs) || 260));
+    if (typeof timer.unref === 'function') timer.unref();
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
+
+async function detectLocalProxies(extraUrls = [], options = {}) {
+  const timeoutMs = Math.max(80, Number(options.timeoutMs) || 220);
+  const probeFn = typeof options._probe === 'function' ? options._probe : probeTcpEndpoint;
+  const candidates = [];
+  const seen = new Set();
+
+  const addCandidate = (rawUrl) => {
+    const parsed = parseProxyHostPort(rawUrl);
+    if (!parsed) return;
+    const key = `${parsed.host.toLowerCase()}:${parsed.port}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(parsed);
+  };
+
+  for (const extra of Array.isArray(extraUrls) ? extraUrls : []) {
+    if (extra) addCandidate(extra);
+  }
+  for (const port of COMMON_LOCAL_PROXY_PORTS) {
+    addCandidate(`http://127.0.0.1:${port}`);
+  }
+
+  const results = await Promise.all(
+    candidates.map(async (item) => {
+      const res = await Promise.resolve(probeFn(item.host, item.port, timeoutMs));
+      if (res && res.reachable) {
+        return {
+          url: item.url,
+          host: item.host,
+          port: item.port,
+          latencyMs: Number(res.latencyMs) || 0
+        };
+      }
+      return null;
+    })
+  );
+
+  return results.filter(Boolean);
+}
+
+async function inspectProxyRuntimeHealth(config = {}, options = {}) {
+  const bypassCache = options.bypassCache !== false;
+  const probeFn = typeof options._probe === 'function' ? options._probe : probeTcpEndpoint;
+  const sys =
+    typeof options._inspectSystem === 'function'
+      ? options._inspectSystem()
+      : inspectSystemProxyDetails({ bypassCache });
+  const configuredProxyUrl = normalizeProxyServerToken(config && config.proxyUrl);
+  const disableProxy = Boolean(config && config.disableProxy);
+
+  let activeProxyUrl = '';
+  let activeProxySource = 'none';
+  if (disableProxy) {
+    activeProxySource = 'disabled';
+  } else if (configuredProxyUrl) {
+    activeProxyUrl = configuredProxyUrl;
+    activeProxySource = 'config';
+  } else if (sys.envProxyUrl) {
+    activeProxyUrl = sys.envProxyUrl;
+    activeProxySource = 'env';
+  } else if (sys.systemProxyUrl) {
+    activeProxyUrl = sys.systemProxyUrl;
+    activeProxySource = 'system';
+  }
+
+  let reachable = null;
+  let latencyMs = 0;
+  if (activeProxyUrl) {
+    const parsed = parseProxyHostPort(activeProxyUrl);
+    if (parsed) {
+      const probe = await Promise.resolve(
+        probeFn(parsed.host, parsed.port, Number(options.timeoutMs) || 260)
+      );
+      reachable = Boolean(probe && probe.reachable);
+      latencyMs = Number(probe && probe.latencyMs) || 0;
+    } else {
+      reachable = false;
+    }
+  }
+
+  let detectedLocalProxies = [];
+  if (options.probeCommon) {
+    detectedLocalProxies = await detectLocalProxies([sys.savedWinProxyServer, configuredProxyUrl], {
+      timeoutMs: Number(options.timeoutMs) || 220,
+      _probe: probeFn
+    });
+  }
+
+  return {
+    configuredProxyUrl,
+    systemProxyUrl: sys.systemProxyUrl || '',
+    envProxyUrl: sys.envProxyUrl || '',
+    savedWinProxyServer: sys.savedWinProxyServer || '',
+    pacUrl: sys.pacUrl || '',
+    activeProxyUrl,
+    activeProxySource,
+    reachable,
+    latencyMs,
+    detectedLocalProxies
+  };
 }
 
 const LOOPBACK_PROXY_BYPASS_LIST = 'localhost;127.0.0.1;127.0.0.0/8;[::1];<local>';
 
 function buildLaunchFlags(config) {
   const flags = [`--remote-debugging-port=${config.cdpPort}`];
-  const activeProxy = config && config.disableProxy ? '' : resolveActiveProxyUrl(config && config.proxyUrl);
+  const activeProxy =
+    config && config.disableProxy ? '' : resolveActiveProxyUrl(config && config.proxyUrl);
   if (activeProxy) {
     flags.push(`--proxy-server=${activeProxy}`);
     flags.push(`--proxy-bypass-list=${LOOPBACK_PROXY_BYPASS_LIST}`);
@@ -334,16 +563,20 @@ function buildLaunchFlags(config) {
 
 function launchAntigravityClient(binaryPath, config) {
   const flags = buildLaunchFlags(config);
-  const activeProxy = resolveActiveProxyUrl(config.proxyUrl);
-  
+  const activeProxy =
+    config && config.disableProxy ? '' : resolveActiveProxyUrl(config && config.proxyUrl);
+
   const childEnv = { ...process.env };
   if (activeProxy) {
     childEnv.HTTP_PROXY = activeProxy;
     childEnv.HTTPS_PROXY = activeProxy;
     childEnv.http_proxy = activeProxy;
     childEnv.https_proxy = activeProxy;
-    childEnv.NO_PROXY = childEnv.NO_PROXY || 'localhost,127.0.0.1,::1';
-    childEnv.no_proxy = childEnv.no_proxy || 'localhost,127.0.0.1,::1';
+    childEnv.ALL_PROXY = activeProxy;
+    childEnv.all_proxy = activeProxy;
+    const mergedNoProxy = mergeNoProxy(childEnv.NO_PROXY || childEnv.no_proxy || '');
+    childEnv.NO_PROXY = mergedNoProxy;
+    childEnv.no_proxy = mergedNoProxy;
   }
 
   const child = spawn(binaryPath, flags, {
@@ -380,6 +613,34 @@ function runTempPowerShellScript(scriptContent, envOverrides = {}, timeoutMs = 8
 
 function hasRemoteDebuggingPortFlag(commandLine) {
   return /(?:^|\s)--remote-debugging-port(?:=|\s|$)/i.test(String(commandLine || ''));
+}
+
+function hasProxyServerFlag(commandLine) {
+  return /(?:^|\s)--proxy-server(?:=|\s|$)/i.test(String(commandLine || ''));
+}
+
+function readHostBinaryStamp(binaryPath = '') {
+  const effectiveBinary = String(binaryPath || '').trim() || resolveAntigravityBinary('');
+  if (!effectiveBinary) {
+    return { exists: false, binaryPath: '', mtimeMs: 0, size: 0, stamp: '' };
+  }
+  try {
+    const st = fs.statSync(effectiveBinary);
+    if (!st.isFile()) {
+      return { exists: false, binaryPath: effectiveBinary, mtimeMs: 0, size: 0, stamp: '' };
+    }
+    const mtimeMs = Math.round(Number(st.mtimeMs) || 0);
+    const size = Number(st.size) || 0;
+    return {
+      exists: true,
+      binaryPath: effectiveBinary,
+      mtimeMs,
+      size,
+      stamp: `${mtimeMs}:${size}`
+    };
+  } catch {
+    return { exists: false, binaryPath: effectiveBinary, mtimeMs: 0, size: 0, stamp: '' };
+  }
 }
 
 function isChildHostProcessCommandLine(commandLine) {
@@ -586,7 +847,7 @@ function listHostProcessCandidates(binaryPath) {
   }
 }
 
-function detectRunningHostWithoutCdp(binaryPath = '', cdpPort = 9229) {
+function inspectRunningHostFlags(binaryPath = '', cdpPort = 9229) {
   try {
     const effectiveBinary = String(binaryPath || '').trim() || resolveAntigravityBinary('');
     const targetExeName = effectiveBinary
@@ -595,33 +856,68 @@ function detectRunningHostWithoutCdp(binaryPath = '', cdpPort = 9229) {
         ? 'Antigravity.exe'
         : 'Antigravity';
     const candidates = listHostProcessCandidates(effectiveBinary);
-    const pids = [];
+    const runningPids = [];
+    const cdpPids = [];
+    const flaglessPids = [];
     const commandLines = [];
     const seen = new Set();
+    let runningWithProxyFlag = false;
 
     for (const row of candidates) {
       if (!matchesHostBinary(row, effectiveBinary, targetExeName)) continue;
       if (isChildHostProcessCommandLine(row.commandLine)) continue;
-      if (hasRemoteDebuggingPortFlag(row.commandLine)) continue;
       const pid = Number(row.pid);
       if (seen.has(pid)) continue;
       seen.add(pid);
-      pids.push(pid);
-      commandLines.push(String(row.commandLine || '').trim());
+      const cmd = String(row.commandLine || '').trim();
+      runningPids.push(pid);
+      commandLines.push(cmd);
+      if (hasRemoteDebuggingPortFlag(cmd)) {
+        cdpPids.push(pid);
+      } else {
+        flaglessPids.push(pid);
+      }
+      if (hasProxyServerFlag(cmd)) {
+        runningWithProxyFlag = true;
+      }
     }
 
     return {
-      runningWithoutCdp: pids.length > 0,
-      pids,
+      runningPids,
+      cdpPids,
+      flaglessPids,
+      runningWithoutCdp: flaglessPids.length > 0,
+      runningWithCdp: cdpPids.length > 0,
+      runningWithProxyFlag,
       commandLines
     };
   } catch {
     return {
+      runningPids: [],
+      cdpPids: [],
+      flaglessPids: [],
       runningWithoutCdp: false,
-      pids: [],
+      runningWithCdp: false,
+      runningWithProxyFlag: false,
       commandLines: []
     };
   }
+}
+
+function detectRunningHostWithoutCdp(binaryPath = '', cdpPort = 9229) {
+  const inspected = inspectRunningHostFlags(binaryPath, cdpPort);
+  const flaglessSet = new Set(inspected.flaglessPids);
+  const flaglessCmds = [];
+  for (let i = 0; i < inspected.runningPids.length; i++) {
+    if (flaglessSet.has(inspected.runningPids[i])) {
+      flaglessCmds.push(inspected.commandLines[i]);
+    }
+  }
+  return {
+    runningWithoutCdp: inspected.flaglessPids.length > 0,
+    pids: inspected.flaglessPids,
+    commandLines: flaglessCmds
+  };
 }
 
 function requestGracefulHostExit(pids) {
@@ -717,8 +1013,20 @@ async function relaunchHostWithCdp(binaryPath, config = {}, options = {}) {
     Math.min(timeoutMs - 500, Number(options.gracefulTimeoutMs) || 5000)
   );
 
+  const includeAllHosts = Boolean(options.includeAllHosts);
   const detectFn =
-    typeof options._detect === 'function' ? options._detect : detectRunningHostWithoutCdp;
+    typeof options._detect === 'function'
+      ? options._detect
+      : includeAllHosts
+        ? (bin, port) => {
+            const inspected = inspectRunningHostFlags(bin, port);
+            return {
+              runningWithoutCdp: inspected.runningPids.length > 0,
+              pids: inspected.runningPids,
+              commandLines: inspected.commandLines
+            };
+          }
+        : detectRunningHostWithoutCdp;
   const launchFn =
     typeof options._launch === 'function' ? options._launch : launchAntigravityClient;
   const sleepFn =
@@ -731,6 +1039,12 @@ async function relaunchHostWithCdp(binaryPath, config = {}, options = {}) {
       : requestGracefulHostExit;
   const forceStopFn =
     typeof options._forceStop === 'function' ? options._forceStop : forceKillHostProcesses;
+  const cleanupOrphansFn =
+    typeof options._cleanupOrphans === 'function'
+      ? options._cleanupOrphans
+      : options.skipOrphanCleanup
+        ? null
+        : (bin, port) => cleanupOrphanHostProcesses(bin, { cdpPort: port });
 
   const initial = await Promise.resolve(detectFn(effectiveBinary, effectiveConfig.cdpPort));
   const terminatedPids = [];
@@ -771,11 +1085,24 @@ async function relaunchHostWithCdp(binaryPath, config = {}, options = {}) {
     await sleepFn(Math.min(400, pollIntervalMs * 2));
   }
 
+  let orphansCleaned = 0;
+  if (typeof cleanupOrphansFn === 'function') {
+    try {
+      const recovered = await Promise.resolve(
+        cleanupOrphansFn(effectiveBinary, effectiveConfig.cdpPort)
+      );
+      if (recovered && Number(recovered.terminatedCount) > 0) {
+        orphansCleaned = Number(recovered.terminatedCount) || 0;
+      }
+    } catch {}
+  }
+
   const launched = launchFn(effectiveBinary, effectiveConfig);
   return {
     ok: true,
     relaunched: terminatedPids.length > 0,
     terminatedPids,
+    orphansCleaned,
     binaryPath: launched.binaryPath,
     flags: launched.flags,
     activeProxy: launched.activeProxy
@@ -1601,13 +1928,9 @@ function buildAgyCliEnv({ proxyUrl = '' } = {}, baseEnv = process.env) {
     env.HTTPS_PROXY = activeProxy;
     env.http_proxy = activeProxy;
     env.https_proxy = activeProxy;
-    const baseNoProxy = String(env.NO_PROXY || env.no_proxy || '').trim();
-    const mergedNoProxy = baseNoProxy
-      ? Array.from(new Set([...baseNoProxy.split(','), 'localhost', '127.0.0.1', '::1']))
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .join(',')
-      : 'localhost,127.0.0.1,::1';
+    env.ALL_PROXY = activeProxy;
+    env.all_proxy = activeProxy;
+    const mergedNoProxy = mergeNoProxy(env.NO_PROXY || env.no_proxy || '');
     env.NO_PROXY = mergedNoProxy;
     env.no_proxy = mergedNoProxy;
   }
@@ -1777,13 +2100,25 @@ function launchAgyCliTerminal(options = {}) {
 
 module.exports = {
   LOOPBACK_PROXY_BYPASS_LIST,
+  REQUIRED_NO_PROXY_ENTRIES,
+  COMMON_LOCAL_PROXY_PORTS,
+  mergeNoProxy,
   probeWindowsAntigravityInstallPaths,
   resolveAntigravityBinary,
+  parseWindowsProxyRegistryDetails,
   parseWindowsProxyRegistryOutput,
+  parseMacScutilProxyOutput,
+  inspectSystemProxyDetails,
   detectSystemProxyUrl,
   resolveActiveProxyUrl,
+  parseProxyHostPort,
+  probeTcpEndpoint,
+  detectLocalProxies,
+  inspectProxyRuntimeHealth,
   buildLaunchFlags,
   launchAntigravityClient,
+  readHostBinaryStamp,
+  inspectRunningHostFlags,
   detectRunningHostWithoutCdp,
   relaunchHostWithCdp,
   resolveSafeInstallDir,

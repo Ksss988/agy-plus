@@ -223,13 +223,16 @@ Commands:
 
 Options:
   --relaunch            Gracefully restart running flagless Antigravity with CDP (with 'start')
+  --patch-shortcut      Also patch Windows Antigravity shortcuts during 'start --relaunch'
+  --enable-auto-heal    Enable automatic shortcut self-heal after client updates
+  --no-auto-heal        Patch shortcuts without enabling automatic post-update self-heal
   --revert              Remove --remote-debugging-port from shortcuts (with 'patch-shortcut')
   --dry-run             Preview changes without modifying shortcuts or processes
   --port=<port>         Override CDP port for 'patch-shortcut' (defaults to config.cdpPort)
   --lang=zh-CN|en-US    Set display language
   --font-size=<12..20>  Set UI & chat font size
   --code-font-size=<px> Set code & terminal font size
-  --proxy=<url>         Set network proxy URL for launched client subprocess
+  --proxy=<url|auto>    Set local proxy URL (or 'auto' to follow system proxy)
   --repo=<owner/repo>   Configure or override GitHub repository for release updates
   --check               Check for available updates without installing (used with 'update')
   --exe=<path>          Explicit path to Antigravity executable
@@ -419,6 +422,46 @@ async function runCli() {
     const autoStart = getAutoStartStatus();
     const isPortable = path.resolve(CONFIG_DIR).startsWith(path.resolve(PROJECT_ROOT));
     const logTail = readBridgeLogTail(15);
+    const proxyHealth =
+      typeof processLauncher.inspectProxyRuntimeHealth === 'function'
+        ? await processLauncher
+            .inspectProxyRuntimeHealth(config, { probeCommon: false, bypassCache: true })
+            .catch(() => null)
+        : null;
+    let shortcutStatusLine = 'n/a (non-Windows)';
+    if (process.platform === 'win32') {
+      try {
+        const { findAntigravityShortcuts } = require('../src/core/shortcut-patcher');
+        const scan = findAntigravityShortcuts();
+        const list = Array.isArray(scan && scan.shortcuts) ? scan.shortcuts : [];
+        const patchedCount = list.filter(
+          (sc) => sc && sc.hasDebugPort && Number(sc.debugPort) === (Number(config.cdpPort) || 9229)
+        ).length;
+        const autoHealTag = config.autoHealShortcuts ? 'auto-heal: on' : 'auto-heal: off';
+        shortcutStatusLine =
+          list.length === 0
+            ? `none found (${autoHealTag})`
+            : patchedCount === list.length
+              ? `protected ${patchedCount}/${list.length} (${autoHealTag})`
+              : `unpatched ${list.length - patchedCount}/${list.length} (${autoHealTag}; run agy-plus patch-shortcut)`;
+      } catch {
+        shortcutStatusLine = 'unavailable';
+      }
+    }
+    let proxyStatusLine = 'direct (no proxy detected)';
+    if (proxyHealth) {
+      if (proxyHealth.activeProxyUrl) {
+        const reachTag =
+          proxyHealth.reachable === true
+            ? `reachable ${proxyHealth.latencyMs}ms`
+            : proxyHealth.reachable === false
+              ? 'UNREACHABLE'
+              : 'unknown';
+        proxyStatusLine = `${proxyHealth.activeProxyUrl} (source=${proxyHealth.activeProxySource}, ${reachTag})`;
+      } else if (proxyHealth.pacUrl) {
+        proxyStatusLine = `PAC detected (${proxyHealth.pacUrl}); configure a fixed local HTTP proxy or system proxy for Go backend without TUN`;
+      }
+    }
     let cdpEndpointStatus;
     if (discovery.connected) {
       cdpEndpointStatus = `connected (127.0.0.1:${discovery.activePort}, ${discovery.pages.length} inspectable window(s))`;
@@ -445,6 +488,8 @@ async function runCli() {
           : `offline (127.0.0.1:${config.bridgePort})`
       }`,
       `CDP Endpoint   : ${cdpEndpointStatus}`,
+      `Host Shortcuts : ${shortcutStatusLine}`,
+      `Network Proxy  : ${proxyStatusLine}`,
       `Login AutoStart: ${autoStart.enabled ? 'enabled' : 'disabled'} (${redactPath(autoStart.target)})`,
       `LAN Gateway    : ${config.lanGatewayEnabled ? 'enabled (authenticated)' : 'disabled (default safe mode)'}`,
       `Bridge Log     : ${redactPath(logTail.path || BRIDGE_LOG_PATH)}${
@@ -608,6 +653,9 @@ async function runCli() {
       console.log(
         `${prefix} Summary: ${reverted.length} reverted, ${skipped.length} skipped, ${errors.length} error(s).`
       );
+      if (!dryRun && res.ok) {
+        updateConfig({ autoHealShortcuts: false });
+      }
       if (!res.ok) {
         process.exit(1);
       }
@@ -626,6 +674,9 @@ async function runCli() {
     const errors = Array.isArray(res.errors) ? res.errors : [];
     if (patched.length === 0 && skipped.length === 0 && errors.length === 0) {
       console.log(`${prefix} No Antigravity shortcuts (.lnk) found.`);
+      if (!dryRun && args.includes('--enable-auto-heal') && !args.includes('--no-auto-heal')) {
+        updateConfig({ autoHealShortcuts: true });
+      }
       return;
     }
     for (const item of patched) {
@@ -642,7 +693,12 @@ async function runCli() {
     console.log(
       `${prefix} Summary: ${patched.length} patched (port=${res.port || port}), ${skipped.length} skipped, ${errors.length} error(s).`
     );
-    if (patched.length > 0 && !dryRun) {
+    if (!dryRun && res.ok && !args.includes('--no-auto-heal')) {
+      updateConfig({ autoHealShortcuts: true });
+      console.log(
+        `[agy-plus] Post-update shortcut auto-heal enabled; launching Antigravity from its shortcut will keep --remote-debugging-port=${res.port || port}.`
+      );
+    } else if (patched.length > 0 && !dryRun) {
       console.log(
         `[agy-plus] Launching Antigravity from its shortcut will now enable --remote-debugging-port=${res.port || port} automatically.`
       );
@@ -683,6 +739,23 @@ async function runCli() {
 
   if (hostCheck.runningWithoutCdp) {
     if (args.includes('--relaunch')) {
+      if (args.includes('--patch-shortcut') && process.platform === 'win32') {
+        try {
+          const { patchAntigravityShortcuts } = require('../src/core/shortcut-patcher');
+          const patchRes = patchAntigravityShortcuts({ port: config.cdpPort });
+          const patchedCount = Array.isArray(patchRes && patchRes.patched)
+            ? patchRes.patched.length
+            : 0;
+          if (!args.includes('--no-auto-heal')) {
+            updateConfig({ autoHealShortcuts: true });
+          }
+          if (patchedCount > 0) {
+            console.log(
+              `[agy-plus] Patched ${patchedCount} Antigravity shortcut(s) and enabled post-update auto-heal.`
+            );
+          }
+        } catch {}
+      }
       console.log(
         `[agy-plus] Antigravity is running without --remote-debugging-port (PID: ${hostCheck.pids.join(', ')}). Gracefully relaunching with CDP port ${config.cdpPort}...`
       );
@@ -690,6 +763,11 @@ async function runCli() {
       if (!relaunchRes.ok) {
         console.error(`[agy-plus] Failed to relaunch Antigravity: ${relaunchRes.error || 'unknown error'}`);
         process.exit(1);
+      }
+      if (relaunchRes.orphansCleaned > 0) {
+        console.log(
+          `[agy-plus] Cleaned up ${relaunchRes.orphansCleaned} orphan Antigravity background process(es).`
+        );
       }
       console.log(
         `[agy-plus] Relaunched Antigravity: ${relaunchRes.binaryPath} ${(relaunchRes.flags || []).join(' ')}`

@@ -300,6 +300,43 @@ function buildCSharpRunSection() {
             int exitCode = RunCliOnce(nodeExe, appDir, cliScript, forwardedArgs, out outText, out errText);
 
             bool userDeclinedPicker = false;
+            if (!suppressDialogs && exitCode == 2 && isStartCommand)
+            {
+                string relaunchPrompt = "检测到 Antigravity 已在运行，但未开启本地调试端口（常见于客户端刚刚更新，或直接点击原版图标启动）。\\r\\n"
+                    + "Antigravity is already running without a debug port (common after a client update or launching from the original icon).\\r\\n\\r\\n"
+                    + "是否立即平滑重启 Antigravity 以启用 AGY+，并自动修复桌面/开始菜单快捷方式以防止后续更新失效？\\r\\n"
+                    + "Gracefully restart Antigravity now to enable AGY+ and protect shortcuts against future updates?";
+                DialogResult relaunchChoice = MessageBox.Show(
+                    relaunchPrompt,
+                    "AGY+ — Restart Antigravity",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question
+                );
+                if (relaunchChoice == DialogResult.Yes)
+                {
+                    List<string> relaunchArgs = new List<string>();
+                    bool hasRelaunch = false;
+                    bool hasPatchShortcut = false;
+                    bool hasAutoHeal = false;
+                    for (int i = 0; i < forwardedArgs.Count; i++)
+                    {
+                        string argItem = forwardedArgs[i];
+                        relaunchArgs.Add(argItem);
+                        if (string.Equals(argItem, "--relaunch", StringComparison.OrdinalIgnoreCase)) hasRelaunch = true;
+                        if (string.Equals(argItem, "--patch-shortcut", StringComparison.OrdinalIgnoreCase)) hasPatchShortcut = true;
+                        if (string.Equals(argItem, "--enable-auto-heal", StringComparison.OrdinalIgnoreCase)) hasAutoHeal = true;
+                    }
+                    if (!hasRelaunch) relaunchArgs.Add("--relaunch");
+                    if (!hasPatchShortcut) relaunchArgs.Add("--patch-shortcut");
+                    if (!hasAutoHeal) relaunchArgs.Add("--enable-auto-heal");
+                    exitCode = RunCliOnce(nodeExe, appDir, cliScript, relaunchArgs, out outText, out errText);
+                }
+                else
+                {
+                    userDeclinedPicker = true;
+                }
+            }
+
             if (!suppressDialogs && exitCode == 3 && isStartCommand)
             {
                 string pickPrompt = "未在默认安装目录检测到 Antigravity 客户端（Antigravity.exe）。\\r\\n"
