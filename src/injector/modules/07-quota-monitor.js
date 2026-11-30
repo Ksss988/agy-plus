@@ -958,10 +958,12 @@ ctx.openQuotaPopover = function openQuotaPopover(anchorEl, activeModelName = '')
 
   const overlay = document.createElement('div');
   overlay.setAttribute('data-agyplus-ext', QUOTA_POPOVER_ATTR);
+  overlay.setAttribute('data-popover-popup', 'true');
   overlay.setAttribute('translate', 'no');
   overlay.style.cssText = 'position:fixed;inset:0;z-index:5120;-webkit-app-region:no-drag;';
 
   const card = document.createElement('div');
+  card.setAttribute('role', 'dialog');
   card.setAttribute('data-browser-occluder', 'true');
   card.className = 'bg-background text-foreground rounded-xl border border-border shadow-2xl select-none';
   card.style.cssText =
@@ -1067,6 +1069,8 @@ ctx.openQuotaPopover = function openQuotaPopover(anchorEl, activeModelName = '')
 
   quotaPopoverEscHandler = (e) => {
     if (e && e.key === 'Escape') {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof e.stopPropagation === 'function') e.stopPropagation();
       ctx.closeQuotaPopover();
     }
   };
@@ -1164,9 +1168,49 @@ ctx.renderMiniQuotaSection = function renderMiniQuotaSection(containerEl) {
   ctx.fetchQuotaData(!quotaCache).then((d) => render(d, true));
 };
 
+function isQuotaCollapsedFloatingCard(cardEl) {
+  if (!cardEl) return false;
+  if (typeof ctx.isCollapsedFloatingComposerCard === 'function') {
+    return ctx.isCollapsedFloatingComposerCard(cardEl);
+  }
+  return Boolean(
+    typeof cardEl.closest === 'function' &&
+      cardEl.closest('[data-testid="aux-pane-floating-composer"][data-mode="collapsed"]')
+  );
+}
+
+function isQuotaFloatingCard(cardEl) {
+  if (!cardEl) return false;
+  if (typeof ctx.isFloatingComposerCard === 'function') {
+    return ctx.isFloatingComposerCard(cardEl);
+  }
+  return Boolean(
+    typeof cardEl.closest === 'function' &&
+      cardEl.closest('[data-testid="aux-pane-floating-composer"]')
+  );
+}
+
 function syncSingleComposerQuotaPill(cardEl) {
+  if (!cardEl || isQuotaCollapsedFloatingCard(cardEl)) {
+    if (cardEl && typeof cardEl.querySelectorAll === 'function') {
+      cardEl
+        .querySelectorAll(
+          `[data-agyplus-ext="${QUOTA_PILL_ATTR}"], [data-agyplus-ext="${QUOTA_SWITCH_BANNER_ATTR}"]`
+        )
+        .forEach((el) => el.remove());
+    }
+    return;
+  }
   const footer = cardEl.querySelector('.agy-composer-footer');
   if (!footer || !footer.firstElementChild) return;
+
+  const isFloating = isQuotaFloatingCard(cardEl);
+  const footerWidth =
+    typeof footer.getBoundingClientRect === 'function'
+      ? Math.round(footer.getBoundingClientRect().width || 0)
+      : 0;
+  const hideForUltraNarrow = footerWidth > 0 && footerWidth < 400;
+  const compactMode = isFloating || (footerWidth > 0 && footerWidth < 580);
 
   const leftGroup = footer.firstElementChild;
   const modelBtn = leftGroup.querySelector(
@@ -1208,6 +1252,17 @@ function syncSingleComposerQuotaPill(cardEl) {
     leftGroup.appendChild(pill);
   }
 
+  const nextDisplay = hideForUltraNarrow ? 'none' : '';
+  if (pill.style.display !== nextDisplay) {
+    pill.style.display = nextDisplay;
+  }
+  const nextPillCls = compactMode
+    ? 'flex items-center h-7 gap-1 rounded-full px-1 text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none shrink-0 tabular-nums'
+    : 'flex items-center h-7 gap-1 rounded-full px-1.5 text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none shrink-0 tabular-nums';
+  if (pill.className !== nextPillCls) {
+    pill.className = nextPillCls;
+  }
+
   if (!matchedGroup) {
     if (pill.getAttribute('data-agyplus-sig') !== 'loading') {
       pill.setAttribute('data-agyplus-sig', 'loading');
@@ -1226,18 +1281,22 @@ function syncSingleComposerQuotaPill(cardEl) {
   const periodTag = isWeeklyBinding ? qT('周', 'W') : '5h';
   const nextTitle = buildQuotaPillTooltip(matchedGroup, bindingBucket);
   const isCjkPeriod = isWeeklyBinding && ctx.state.language !== 'en-US';
-  const nextSig = `v5:${quotaCache?.accountEmail || ''}:${groupId}:${
+  const nextSig = `v6:${quotaCache?.accountEmail || ''}:${groupId}:${
     isWeeklyBinding ? 'w' : '5h'
-  }:${pct}:${ctx.state.language}:${colorMode}`;
+  }:${pct}:${ctx.state.language}:${colorMode}:${compactMode ? 'c' : 'f'}`;
 
   if (pill.getAttribute('data-agyplus-sig') !== nextSig) {
     pill.setAttribute('data-agyplus-sig', nextSig);
-    pill.style.gap = '4.5px';
-    const periodStyle = `font-weight:500;opacity:0.88;${
-      isCjkPeriod ? 'position:relative;top:-0.06em;' : ''
-    }`;
+    pill.style.gap = compactMode ? '3px' : '4.5px';
     const valStyle = pct < 20 ? ` style="color:${color};font-weight:600;"` : ' style="font-weight:500;"';
-    pill.innerHTML = `<span data-agyplus-part="quota-period" style="${periodStyle}">${periodTag}</span><span style="width:6px;height:6px;border-radius:9999px;background:${color};display:inline-block;flex-shrink:0;"></span><span data-agyplus-part="quota-val"${valStyle}>${pct}%</span>`;
+    if (compactMode) {
+      pill.innerHTML = `<span style="width:6px;height:6px;border-radius:9999px;background:${color};display:inline-block;flex-shrink:0;"></span><span data-agyplus-part="quota-val"${valStyle}>${pct}%</span>`;
+    } else {
+      const periodStyle = `font-weight:500;opacity:0.88;${
+        isCjkPeriod ? 'position:relative;top:-0.06em;' : ''
+      }`;
+      pill.innerHTML = `<span data-agyplus-part="quota-period" style="${periodStyle}">${periodTag}</span><span style="width:6px;height:6px;border-radius:9999px;background:${color};display:inline-block;flex-shrink:0;"></span><span data-agyplus-part="quota-val"${valStyle}>${pct}%</span>`;
+    }
   }
   bindQuotaTooltip(pill, nextTitle);
 
@@ -1299,7 +1358,10 @@ function syncComposerLowQuotaBanner(cardEl, groupId, matchedGroup, pct, bindingB
   banner.setAttribute('data-agyplus-ignore', '1');
   banner.setAttribute('translate', 'no');
   banner.setAttribute('data-agyplus-sig', sig);
-  banner.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);background:${bannerBg};border-top-left-radius:11px;border-top-right-radius:11px;font-size:11.5px;user-select:none;`;
+  const isFloatingBanner = isQuotaFloatingCard(cardEl);
+  banner.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:8px;${
+    isFloatingBanner ? 'flex-wrap:wrap;padding:5px 8px;' : 'padding:6px 10px;'
+  }border-bottom:1px solid var(--border);background:${bannerBg};border-top-left-radius:11px;border-top-right-radius:11px;font-size:11.5px;user-select:none;`;
 
   const left = document.createElement('div');
   left.style.cssText =

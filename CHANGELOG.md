@@ -4,6 +4,26 @@ All notable changes to `agy-plus` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-11-30
+
+### Added
+- **Post-Update Automatic Seamless Relaunch & Takeover (`autoRelaunchAfterUpdate`)**:
+  - Added `autoRelaunchAfterUpdate` (default `true`) across `config-store.js`, `01-state.js`, `bridge-server.js`, and `05-panel.js` (**System & Maintenance -> Startup & Network Proxy**), automatically re-attaching `AGY+` after Antigravity self-updates and restarts without `--remote-debugging-port`.
+  - Added cross-platform installer/updater process detection (`isHostUpdaterRunning`) and pending update directory inspection (`inspectHostPendingUpdate`) in `process-launcher.js`, paired with a 180-second fast disconnect watcher, shortcut self-healing, single-shot per-binary-stamp lock, 10-minute cooldown circuit breaker, and re-entrancy guards in `bridge-server.js`.
+- **Antigravity `v2.36.0` Compatibility & Incremental Localization**:
+  - Added `143` new `v2.36.0` localization entries and `12` dynamic templates across `03b-i18n-dict.js` and `04-i18n.js` covering the new maximized-panel Floating Composer, expanded Auto permissions, Voice call transcript & dictation, Settings search, Swarm thread replies, MCP offline OAuth, Cloud permissions, and Git Worktree flows.
+  - Updated `agyPlus.testedHostVersion` to `2.36.0` and verified all `105` host `enable-*` flags, `11/11` runtime hooks, and `27/27` model pricing entries.
+
+### Fixed
+- **Maximized-Panel Floating Composer (`2.36.0`) Compatibility**:
+  - Added `isFloatingComposerCard`, `isCollapsedFloatingComposerCard`, `isEditableComposerCard`, and `getActiveComposerCard` in `02-observer.js`, skipping injection into the collapsed `42px` pill across `06-prompt-optimizer.js`, `07-quota-monitor.js`, `08-efficiency-suite.js`, and `09-telemetry-and-autopilot.js` while adapting expanded footer badges to narrow widths without overflow.
+  - Tagged `AGY+` popovers and optimizer toasts with `data-popover-popup="true"` (and `role="dialog"` / `Escape` isolation on the quota popover) so interacting with them never collapses the expanded Floating Composer.
+- **Standalone Conversations Stuck Pinned & Unread Pill Count Not Clearing (`2.36.0`)**:
+  - Removed unsafe bare `window.Qcb` / `window.Pcb` global fallbacks (which collided with a constant `() => true` symbol in `v2.36.0`), upgraded `resolveHostHooks()` signature verification, and added a unified `ctx.isConversationUnread()` evaluator with native-equivalent JS fallback and clock-skew-safe local read floors in `01-state.js` and `08-efficiency-suite.js`.
+  - Fixed `markConversationsAsRead()` dispatching a malformed raw string to `conversation/markViewedLocally` (`localLastViewedTimes["undefined"]`), added 3-arg positional fallback for `updateConversationAnnotations`, and supported `collapsedSectionHeaderIds` when collapsing the unread section.
+- **In-Place Self-Update Bridge Respawn Reliability**:
+  - Hardened portable self-update daemon respawn on Windows (`Invoke-CimMethod` + extended `EADDRINUSE` retry window) and surfaced clean reload timeout feedback in `05-panel.js`.
+
 ## [0.2.2] - 2026-11-26
 
 ### Fixed

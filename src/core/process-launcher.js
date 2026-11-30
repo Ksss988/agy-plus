@@ -643,6 +643,355 @@ function readHostBinaryStamp(binaryPath = '') {
   }
 }
 
+function resolveHostPendingUpdateDirs(platform = process.platform) {
+  const home = os.homedir();
+  if (platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    return [path.join(localAppData, 'antigravity-updater', 'pending')];
+  }
+  if (platform === 'darwin') {
+    return [
+      path.join(home, 'Library', 'Caches', 'antigravity-updater', 'pending'),
+      path.join(home, 'Library', 'Caches', 'com.google.antigravity.ShipIt')
+    ];
+  }
+  const xdgCache = process.env.XDG_CACHE_HOME || path.join(home, '.cache');
+  return [path.join(xdgCache, 'antigravity-updater', 'pending')];
+}
+
+function inspectHostPendingUpdate(options = {}) {
+  const platform = options.platform || process.platform;
+  const dirs = Array.isArray(options.pendingDirs)
+    ? options.pendingDirs
+    : resolveHostPendingUpdateDirs(platform);
+
+  for (const dir of dirs) {
+    if (!dir) continue;
+    try {
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
+      const updateInfoPath = path.join(dir, 'update-info.json');
+      if (fs.existsSync(updateInfoPath) && fs.statSync(updateInfoPath).isFile()) {
+        const infoStat = fs.statSync(updateInfoPath);
+        let fileName = '';
+        let sha512 = '';
+        try {
+          const parsed = JSON.parse(fs.readFileSync(updateInfoPath, 'utf8'));
+          if (parsed && typeof parsed === 'object') {
+            fileName = String(parsed.fileName || '').trim();
+            sha512 = String(parsed.sha512 || '').trim();
+          }
+        } catch {}
+        const mtimeMs = Math.round(Number(infoStat.mtimeMs) || 0);
+        const stamp = sha512
+          ? `sha512:${sha512.slice(0, 24)}`
+          : `info:${fileName || 'pending'}:${mtimeMs}:${Number(infoStat.size) || 0}`;
+        return {
+          hasPending: true,
+          pendingDir: dir,
+          fileName,
+          sha512,
+          mtimeMs,
+          stamp
+        };
+      }
+
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      const candidates = [];
+      for (const entry of entries) {
+        if (!entry || !entry.isFile()) continue;
+        if (!/\.(?:exe|dmg|zip|pkg|appimage|deb|rpm|nupkg)$/i.test(entry.name)) continue;
+        const full = path.join(dir, entry.name);
+        try {
+          const st = fs.statSync(full);
+          if (st.size > 0) {
+            candidates.push({
+              name: entry.name,
+              mtimeMs: Math.round(Number(st.mtimeMs) || 0),
+              size: Number(st.size) || 0
+            });
+          }
+        } catch {}
+      }
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        const latest = candidates[0];
+        return {
+          hasPending: true,
+          pendingDir: dir,
+          fileName: latest.name,
+          sha512: '',
+          mtimeMs: latest.mtimeMs,
+          stamp: `file:${latest.name}:${latest.mtimeMs}:${latest.size}`
+        };
+      }
+    } catch {}
+  }
+
+  return {
+    hasPending: false,
+    pendingDir: dirs[0] || '',
+    fileName: '',
+    sha512: '',
+    mtimeMs: 0,
+    stamp: ''
+  };
+}
+
+const HOST_UPDATER_IGNORED_EXECUTABLES = new Set([
+  'node',
+  'node.exe',
+  'powershell',
+  'powershell.exe',
+  'pwsh',
+  'pwsh.exe',
+  'cmd',
+  'cmd.exe',
+  'wmic',
+  'wmic.exe',
+  'tasklist',
+  'tasklist.exe',
+  'conhost',
+  'conhost.exe',
+  'ps',
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'grep',
+  'rg',
+  'rg.exe',
+  'findstr',
+  'findstr.exe'
+]);
+
+const DIRECT_UPDATER_EXE_RE =
+  /^antigravity-(?:x64|arm64|ia32|x86|win32|setup|installer|updater)(?:[-._a-z0-9]+)?(?:\.exe)?$|^antigravity(?:user)?setup(?:[-._a-z0-9]+)?(?:\.exe)?$|^antigravity[_-]?updater(?:\.exe)?$|^uninstall\s+antigravity(?:\.exe)?$/i;
+
+const AMBIGUOUS_UPDATER_EXE_RE =
+  /^(?:installer|setup|update|au_|un_a|nsis[_-]?installer)(?:\.exe)?$/i;
+
+function isHostUpdaterProcessRow(row, platform = process.platform) {
+  if (!row || typeof row !== 'object') return false;
+  const pid = Number(row.pid);
+  if (Number.isInteger(pid) && pid > 0 && (pid === process.pid || pid === process.ppid)) {
+    return false;
+  }
+
+  const rawName = String(row.name || '').trim();
+  const rawExe = String(row.exePath || '').trim();
+  const rawCmd = String(row.commandLine || '').trim();
+  const inferredExe = rawExe || extractLeadingExecutableFromCommandLine(rawCmd);
+  const baseName = String(rawName || (inferredExe ? path.basename(inferredExe) : ''))
+    .trim()
+    .toLowerCase();
+
+  if (!baseName) return false;
+  if (HOST_UPDATER_IGNORED_EXECUTABLES.has(baseName)) return false;
+  if (/agy[-_]?plus/i.test(baseName) || /agy[-_]?plus/i.test(rawExe)) return false;
+
+  const isInUpdaterDir = /[\\/]antigravity-updater(?:[\\/]|$)/i.test(inferredExe);
+  if ((baseName === 'antigravity.exe' || baseName === 'antigravity') && !isInUpdaterDir) {
+    return false;
+  }
+
+  if (isInUpdaterDir) {
+    return true;
+  }
+
+  if (DIRECT_UPDATER_EXE_RE.test(baseName)) {
+    return true;
+  }
+
+  const contextText = `${inferredExe} ${rawCmd}`;
+  if (
+    platform === 'win32' &&
+    AMBIGUOUS_UPDATER_EXE_RE.test(baseName) &&
+    /antigravity/i.test(contextText) &&
+    !/agy[-_]?plus/i.test(contextText)
+  ) {
+    return true;
+  }
+
+  if (platform === 'darwin' && baseName === 'shipit' && /antigravity/i.test(contextText)) {
+    return true;
+  }
+
+  if (
+    platform !== 'win32' &&
+    /antigravity/i.test(baseName) &&
+    /(?:^|\s)--updated(?:\s|$)/i.test(rawCmd)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function queryWindowsProcessDetailsByPids(pids) {
+  const validPids = (Array.isArray(pids) ? pids : [])
+    .map((p) => Number(p))
+    .filter((p) => Number.isInteger(p) && p > 0 && p !== process.pid && p !== process.ppid)
+    .slice(0, 32);
+  if (validPids.length === 0) return [];
+
+  const psScript = [
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    "$ErrorActionPreference = 'Stop'",
+    '$rawPids = [string]$env:AGYPLUS_TARGET_PIDS',
+    '$ids = @()',
+    'foreach ($item in ($rawPids -split ",")) {',
+    '  $n = 0',
+    '  if ([int]::TryParse($item.Trim(), [ref]$n) -and $n -gt 0) { $ids += $n }',
+    '}',
+    'if ($ids.Count -eq 0) { Write-Output "[]"; exit 0 }',
+    '$filter = ($ids | ForEach-Object { "ProcessId=$_" }) -join " OR "',
+    '$procs = @(Get-CimInstance Win32_Process -Filter $filter | ForEach-Object {',
+    '  [PSCustomObject]@{',
+    '    pid = [int]$_.ProcessId',
+    '    name = [string]$_.Name',
+    '    exePath = [string]$_.ExecutablePath',
+    '    commandLine = [string]$_.CommandLine',
+    '  }',
+    '})',
+    'if ($procs.Count -eq 0) { Write-Output "[]" } else { Write-Output ($procs | ConvertTo-Json -Compress) }'
+  ].join('\n');
+
+  try {
+    const raw = String(
+      runTempPowerShellScript(psScript, { AGYPLUS_TARGET_PIDS: validPids.join(',') }, 5000) || ''
+    ).trim();
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    const rows = Array.isArray(parsed) ? parsed : [parsed];
+    return rows.filter((r) => r && Number.isInteger(Number(r.pid)) && Number(r.pid) > 0);
+  } catch {
+    return [];
+  }
+}
+
+function listRunningHostUpdaterProcesses(options = {}) {
+  const platform = options.platform || process.platform;
+  if (typeof options._listProcesses === 'function') {
+    try {
+      const rows = options._listProcesses() || [];
+      return rows.filter((row) => isHostUpdaterProcessRow(row, platform));
+    } catch {
+      return [];
+    }
+  }
+
+  if (platform === 'win32') {
+    const excludedPids = new Set([process.pid, process.ppid]);
+    try {
+      const csvOut = execFileSync('tasklist.exe', ['/FO', 'CSV', '/NH'], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 3000,
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+      const directMatches = [];
+      const ambiguousPids = [];
+      const seenPids = new Set();
+      for (const line of String(csvOut || '').split(/\r?\n/)) {
+        const m = line.match(/^"([^"]+)","(\d+)"/);
+        if (!m) continue;
+        const imageName = m[1].trim();
+        const pid = Number(m[2]);
+        if (!Number.isInteger(pid) || pid <= 0 || excludedPids.has(pid) || seenPids.has(pid)) {
+          continue;
+        }
+        const row = { pid, name: imageName, exePath: '', commandLine: '' };
+        if (isHostUpdaterProcessRow(row, 'win32')) {
+          seenPids.add(pid);
+          directMatches.push(row);
+        } else if (AMBIGUOUS_UPDATER_EXE_RE.test(imageName.toLowerCase())) {
+          ambiguousPids.push(pid);
+        }
+      }
+      if (ambiguousPids.length === 0) {
+        return directMatches;
+      }
+      const detailed = queryWindowsProcessDetailsByPids(ambiguousPids);
+      for (const row of detailed) {
+        const pid = Number(row.pid);
+        if (seenPids.has(pid)) continue;
+        if (isHostUpdaterProcessRow(row, 'win32')) {
+          seenPids.add(pid);
+          directMatches.push(row);
+        }
+      }
+      return directMatches;
+    } catch {
+      const fallbackPs = [
+        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+        "$ErrorActionPreference = 'Stop'",
+        '$filter = "Name LIKE \'%Antigravity%\' OR Name = \'installer.exe\' OR Name = \'Au_.exe\' OR Name = \'Un_A.exe\'"',
+        '$procs = @(Get-CimInstance Win32_Process -Filter $filter | ForEach-Object {',
+        '  [PSCustomObject]@{',
+        '    pid = [int]$_.ProcessId',
+        '    name = [string]$_.Name',
+        '    exePath = [string]$_.ExecutablePath',
+        '    commandLine = [string]$_.CommandLine',
+        '  }',
+        '})',
+        'if ($procs.Count -eq 0) { Write-Output "[]" } else { Write-Output ($procs | ConvertTo-Json -Compress) }'
+      ].join('\n');
+      try {
+        const raw = String(runTempPowerShellScript(fallbackPs, {}, 6000) || '').trim();
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        const rows = Array.isArray(parsed) ? parsed : [parsed];
+        return rows.filter((row) => isHostUpdaterProcessRow(row, 'win32'));
+      } catch {
+        return [];
+      }
+    }
+  }
+
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const psArgs = uid !== null ? ['-u', String(uid), '-o', 'pid=,args='] : ['-ax', '-o', 'pid=,args='];
+  try {
+    const psOut = execFileSync('ps', psArgs, {
+      encoding: 'utf8',
+      timeout: 4000,
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    const matches = [];
+    for (const line of String(psOut || '').split(/\r?\n/)) {
+      const m = line.match(/^\s*(\d+)\s+(.*)$/);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      const commandLine = m[2].trim();
+      if (!pid || !commandLine) continue;
+      let exePath = '';
+      if (platform === 'linux') {
+        try {
+          exePath = fs.readlinkSync(`/proc/${pid}/exe`);
+        } catch {}
+      }
+      if (!exePath) {
+        exePath = extractLeadingExecutableFromCommandLine(commandLine);
+      }
+      const name = exePath ? path.basename(exePath) : '';
+      const row = { pid, name, exePath, commandLine };
+      if (isHostUpdaterProcessRow(row, platform)) {
+        matches.push(row);
+      }
+    }
+    return matches;
+  } catch {
+    return [];
+  }
+}
+
+function isHostUpdaterRunning(options = {}) {
+  try {
+    return listRunningHostUpdaterProcesses(options).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function isChildHostProcessCommandLine(commandLine) {
   const cmd = String(commandLine || '');
   return /(?:^|\s)--type=/i.test(cmd) || /(?:^|\s)--import=/i.test(cmd);
@@ -1049,6 +1398,19 @@ async function relaunchHostWithCdp(binaryPath, config = {}, options = {}) {
   const initial = await Promise.resolve(detectFn(effectiveBinary, effectiveConfig.cdpPort));
   const terminatedPids = [];
 
+  if (
+    options.requireRunningTarget &&
+    (!initial || !initial.runningWithoutCdp || !Array.isArray(initial.pids) || initial.pids.length === 0)
+  ) {
+    return {
+      ok: false,
+      relaunched: false,
+      skipped: true,
+      reason: 'no-running-target',
+      terminatedPids: []
+    };
+  }
+
   if (initial && initial.runningWithoutCdp && Array.isArray(initial.pids) && initial.pids.length > 0) {
     terminatedPids.push(...initial.pids);
     await Promise.resolve(gracefulStopFn(initial.pids));
@@ -1088,6 +1450,8 @@ async function relaunchHostWithCdp(binaryPath, config = {}, options = {}) {
   let orphansCleaned = 0;
   if (typeof cleanupOrphansFn === 'function') {
     try {
+      const safeDir = resolveSafeInstallDir(effectiveBinary);
+      if (safeDir) installExeSetCache.delete(safeDir);
       const recovered = await Promise.resolve(
         cleanupOrphansFn(effectiveBinary, effectiveConfig.cdpPort)
       );
@@ -2118,6 +2482,11 @@ module.exports = {
   buildLaunchFlags,
   launchAntigravityClient,
   readHostBinaryStamp,
+  resolveHostPendingUpdateDirs,
+  inspectHostPendingUpdate,
+  isHostUpdaterProcessRow,
+  listRunningHostUpdaterProcesses,
+  isHostUpdaterRunning,
   inspectRunningHostFlags,
   detectRunningHostWithoutCdp,
   relaunchHostWithCdp,

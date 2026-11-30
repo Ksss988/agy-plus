@@ -84,7 +84,7 @@ const activeOAuthSessions = new Map();
 let cachedMasterKey = null;
 let cachedHostVersion = { key: '', version: '', expiresAt: 0 };
 let preferredCloudCodeHost = '';
-const STATIC_DEFAULT_HOST_VERSION_FALLBACK = '2.35.2';
+const STATIC_DEFAULT_HOST_VERSION_FALLBACK = '2.36.0';
 
 function resolveDefaultHostVersionFallback() {
   try {

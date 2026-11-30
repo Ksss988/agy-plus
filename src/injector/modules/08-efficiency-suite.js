@@ -224,10 +224,51 @@ function restoreQueueItemIntoComposer(ed, item) {
   return false;
 }
 
+function isCollapsedFloatingCard(cardEl) {
+  if (!cardEl) return false;
+  if (typeof ctx.isCollapsedFloatingComposerCard === 'function') {
+    return Boolean(ctx.isCollapsedFloatingComposerCard(cardEl));
+  }
+  return Boolean(
+    typeof cardEl.closest === 'function' &&
+      cardEl.closest('[data-testid="aux-pane-floating-composer"][data-mode="collapsed"]')
+  );
+}
+
+function resolveActiveComposerCard(preferredCard) {
+  if (typeof ctx.getActiveComposerCard === 'function') {
+    return ctx.getActiveComposerCard(preferredCard);
+  }
+  if (
+    preferredCard &&
+    !isCollapsedFloatingCard(preferredCard) &&
+    typeof preferredCard.querySelector === 'function' &&
+    preferredCard.querySelector('[data-lexical-editor="true"]')
+  ) {
+    return preferredCard;
+  }
+  if (typeof document.querySelectorAll === 'function') {
+    const cards = document.querySelectorAll('.surface-composer-card');
+    for (const c of cards) {
+      if (
+        c &&
+        !isCollapsedFloatingCard(c) &&
+        typeof c.querySelector === 'function' &&
+        c.querySelector('[data-lexical-editor="true"]')
+      ) {
+        return c;
+      }
+    }
+  }
+  return typeof document.querySelector === 'function'
+    ? document.querySelector('.surface-composer-card')
+    : null;
+}
+
 ctx.enqueueCurrentComposerDraft = function enqueueCurrentComposerDraft(cardEl) {
   if (ctx.state.draftQueueEnabled === false) return false;
-  const card = cardEl || document.querySelector('.surface-composer-card');
-  if (!card) return false;
+  const card = resolveActiveComposerCard(cardEl);
+  if (!card || isCollapsedFloatingCard(card)) return false;
   const ed = card.querySelector('[data-lexical-editor="true"]');
   if (!ed) return false;
 
@@ -253,7 +294,12 @@ function renderQueueStripOnCard(cardEl) {
   const queue = getQueueForCurrentConvo();
   let bar = cardEl.querySelector(`[data-agyplus-ext="${DRAFT_QUEUE_BAR_ATTR}"]`);
 
-  if (ctx.state.draftQueueEnabled === false || queue.length === 0) {
+  if (
+    ctx.state.draftQueueEnabled === false ||
+    queue.length === 0 ||
+    isCollapsedFloatingCard(cardEl) ||
+    !cardEl.querySelector('[data-lexical-editor="true"]')
+  ) {
     if (bar) bar.remove();
     return;
   }
@@ -421,6 +467,11 @@ function renderQueueStripOnCard(cardEl) {
 }
 
 function syncQueueButtonOnCard(cardEl) {
+  if (isCollapsedFloatingCard(cardEl)) {
+    const staleBtn = cardEl.querySelector(`[data-agyplus-ext="${DRAFT_QUEUE_BTN_ATTR}"]`);
+    if (staleBtn) staleBtn.remove();
+    return;
+  }
   const footer = cardEl.querySelector('.agy-composer-footer');
   const ed = cardEl.querySelector('[data-lexical-editor="true"]');
   if (!footer || !ed) return;
@@ -483,8 +534,8 @@ function tryFlushNextQueuedDraft() {
   const queue = getQueueForCurrentConvo();
   if (queue.length === 0) return;
 
-  const card = document.querySelector('.surface-composer-card');
-  if (!card) return;
+  const card = resolveActiveComposerCard();
+  if (!card || isCollapsedFloatingCard(card)) return;
   if (card.querySelector('[data-testid="input-cancel-button"]')) return;
 
   const ed = card.querySelector('[data-lexical-editor="true"]');
@@ -498,9 +549,14 @@ function tryFlushNextQueuedDraft() {
     if (autoSendPaused || ctx.state.draftQueueEnabled === false) return;
     const latestQueue = getQueueForCurrentConvo();
     if (latestQueue.length === 0) return;
-    const liveCard = document.querySelector('.surface-composer-card');
+    const liveCard = resolveActiveComposerCard();
     const liveEd = liveCard?.querySelector('[data-lexical-editor="true"]');
-    if (!liveCard || !liveEd || liveCard.querySelector('[data-testid="input-cancel-button"]')) {
+    if (
+      !liveCard ||
+      isCollapsedFloatingCard(liveCard) ||
+      !liveEd ||
+      liveCard.querySelector('[data-testid="input-cancel-button"]')
+    ) {
       return;
     }
     if (readPlainComposerText(liveEd).length > 0) return;
@@ -1339,8 +1395,9 @@ function collectSidebarMonitorData() {
     null;
   const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
   const hostHooks = typeof ctx.resolveHostHooks === 'function' ? ctx.resolveHostHooks() || {} : {};
-  const qcbFn = (hostHooks.Qcb && hostHooks.Qcb.fn) || window.Qcb;
-  const pcbFn = (hostHooks.Pcb && hostHooks.Pcb.fn) || window.Pcb;
+  const qcbFn = hostHooks.Qcb && typeof hostHooks.Qcb.fn === 'function' ? hostHooks.Qcb.fn : null;
+  const pcbFn = hostHooks.Pcb && typeof hostHooks.Pcb.fn === 'function' ? hostHooks.Pcb.fn : null;
+  const unreadEvalOpts = { activeCid, hasFocus, hostHooks };
 
   let byParentMap = indexes.byParent || null;
   if (!byParentMap) {
@@ -1386,32 +1443,65 @@ function collectSidebarMonitorData() {
   };
 
   const checkCidUnread = (cid, sum) => {
-    if (!cid || !sum || (sum.annotations && sum.annotations.archived)) return false;
-    if (typeof qcbFn === 'function' && st && st.trajectorySummaries) {
+    if (typeof ctx.isConversationUnread === 'function') {
+      return Boolean(ctx.isConversationUnread(st, cid, sum, unreadEvalOpts));
+    }
+    if (!cid || !sum || (sum.annotations && (sum.annotations.archived || sum.annotations.deleted))) {
+      return false;
+    }
+    if (
+      sum.trajectoryMetadata &&
+      sum.trajectoryMetadata.sourceMetadata &&
+      sum.trajectoryMetadata.sourceMetadata.hideFromConversationList
+    ) {
+      return false;
+    }
+    const localSec = Number(localTimes[cid]) || 0;
+    const localArg = localSec > 0 ? localSec : undefined;
+    if (typeof qcbFn === 'function' && st && st.trajectorySummaries && st.trajectorySummaries.summaries?.[cid]) {
       try {
         return Boolean(
-          qcbFn(st.trajectorySummaries, cid, cid === activeCid, localTimes[cid], hasFocus)
+          qcbFn(st.trajectorySummaries, cid, cid === activeCid, localArg, hasFocus)
         );
       } catch {}
     }
+    if (sum.notFullyIdle) return false;
     if (sum.annotations && sum.annotations.markedAsUnread) return true;
+    if (cid === activeCid && hasFocus) return false;
     const serverUnread = indexes.serverUnread;
     if (serverUnread && !serverUnread[cid]) return false;
     if (typeof pcbFn === 'function') {
       try {
-        if (cid === activeCid && hasFocus) return false;
-        return Boolean(pcbFn(sum, localTimes[cid]));
+        return Boolean(pcbFn(sum, localArg));
       } catch {}
     }
-    return false;
+    const modSec = Number(
+      sum.lastModifiedTime && sum.lastModifiedTime.seconds != null ? sum.lastModifiedTime.seconds : 0
+    );
+    if (!Number.isFinite(modSec) || modSec <= 0) return false;
+    const viewTs = sum.annotations && sum.annotations.lastUserViewTime;
+    const viewSec = viewTs
+      ? Number(viewTs.seconds || 0) + Math.round(Number(viewTs.nanos || 0) / 1e6) / 1000
+      : 0;
+    if (!(modSec > viewSec)) return false;
+    return modSec > localSec;
   };
 
   for (const cid of Object.keys(summaries)) {
     const s = summaries[cid];
-    if (!s || (s.annotations && s.annotations.archived)) continue;
+    if (!s || (s.annotations && (s.annotations.archived || s.annotations.deleted))) continue;
+    if (
+      s.trajectoryMetadata &&
+      s.trajectoryMetadata.sourceMetadata &&
+      s.trajectoryMetadata.sourceMetadata.hideFromConversationList
+    ) {
+      continue;
+    }
     const isTop = indexes.topLevel
       ? Boolean(indexes.topLevel[cid])
-      : !s.trajectoryMetadata?.parentConversationId && !s.forkParentConversationId;
+      : !s.trajectoryMetadata?.parentConversationId &&
+        !s.forkParentConversationId &&
+        !s.trajectoryMetadata?.isBattleModeFork;
     if (!isTop) continue;
 
     const title =
@@ -1769,7 +1859,7 @@ function resolveMarkReadThunk() {
   }
   try {
     for (const k of Object.getOwnPropertyNames(window)) {
-      if (!k || /^\d+$/.test(k) || k.length > 6 || k.startsWith('__')) continue;
+      if (!k || /^\d+$/.test(k) || k.length > 8 || k.startsWith('__')) continue;
       let fn = null;
       try {
         fn = window[k];
@@ -1789,21 +1879,30 @@ function resolveMarkReadThunk() {
 }
 
 ctx.markConversationsAsRead = async function markConversationsAsRead(cids) {
-  const list = (Array.isArray(cids) ? cids : [cids]).filter(Boolean);
+  const list = [...new Set((Array.isArray(cids) ? cids : [cids]).filter(Boolean))];
   if (list.length === 0) return false;
   let store = null;
+  let st = null;
   try {
     const hs = typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : {};
     store = hs && hs.store;
+    if (store && typeof store.getState === 'function') st = store.getState();
   } catch {}
+  const summaries = (st && st.trajectorySummaries && st.trajectorySummaries.summaries) || {};
   const svc = getEfficiencyAgentService();
   const markReadThunk = resolveMarkReadThunk();
+  const pendingOps = [];
 
-  if (store && typeof store.dispatch === 'function') {
-    for (const cid of list) {
+  for (const cid of list) {
+    const sum = summaries[cid] || null;
+    if (typeof ctx.recordLocalReadFloor === 'function') {
+      try {
+        ctx.recordLocalReadFloor(cid, sum);
+      } catch {}
+    }
+    if (store && typeof store.dispatch === 'function') {
       try {
         store.dispatch({ type: 'conversation/markViewedLocally', payload: { cascadeId: cid } });
-        store.dispatch({ type: 'conversation/markViewedLocally', payload: cid });
       } catch {}
       try {
         store.dispatch({
@@ -1811,31 +1910,58 @@ ctx.markConversationsAsRead = async function markConversationsAsRead(cids) {
           payload: { cascadeId: cid, annotations: { markedAsUnread: false } }
         });
       } catch {}
-      if (
-        typeof markReadThunk === 'function' &&
-        svc &&
-        typeof svc.updateConversationAnnotations === 'function'
-      ) {
-        try {
-          store.dispatch(
-            markReadThunk({
-              cascadeId: cid,
-              agentService: {
-                updateConversationAnnotations: svc.updateConversationAnnotations.bind(svc)
-              }
-            })
+    }
+
+    if (
+      store &&
+      typeof store.dispatch === 'function' &&
+      typeof markReadThunk === 'function' &&
+      svc &&
+      typeof svc.updateConversationAnnotations === 'function'
+    ) {
+      try {
+        const op = store.dispatch(
+          markReadThunk({
+            cascadeId: cid,
+            agentService: {
+              updateConversationAnnotations: svc.updateConversationAnnotations.bind(svc)
+            }
+          })
+        );
+        if (op && typeof op.then === 'function') pendingOps.push(op);
+      } catch {}
+    } else if (svc && typeof svc.updateConversationAnnotations === 'function') {
+      try {
+        let op;
+        if (svc.updateConversationAnnotations.length >= 2) {
+          const modSec = Number(
+            sum && sum.lastModifiedTime && sum.lastModifiedTime.seconds != null
+              ? sum.lastModifiedTime.seconds
+              : 0
           );
-        } catch {}
-      } else if (svc && typeof svc.updateConversationAnnotations === 'function') {
-        try {
-          Promise.resolve(
-            svc.updateConversationAnnotations({
-              cascadeId: cid,
-              annotations: { markedAsUnread: false }
-            })
-          ).catch(() => {});
-        } catch {}
-      }
+          const safeMs = Math.max(
+            Date.now(),
+            Number.isFinite(modSec) && modSec > 0 ? (modSec + 1) * 1000 : 0
+          );
+          const secInt = Math.floor(safeMs / 1000);
+          const nanos = (safeMs % 1000) * 1e6;
+          const lastUserViewTime = {
+            seconds: typeof BigInt === 'function' ? BigInt(secInt) : secInt,
+            nanos
+          };
+          op = svc.updateConversationAnnotations(
+            cid,
+            { markedAsUnread: false, lastUserViewTime },
+            true
+          );
+        } else {
+          op = svc.updateConversationAnnotations({
+            cascadeId: cid,
+            annotations: { markedAsUnread: false }
+          });
+        }
+        if (op && typeof op.then === 'function') pendingOps.push(op);
+      } catch {}
     }
   }
 
@@ -1844,6 +1970,18 @@ ctx.markConversationsAsRead = async function markConversationsAsRead(cids) {
   }
   if (typeof ctx.syncSidebarStatusMonitorBar === 'function') {
     ctx.syncSidebarStatusMonitorBar();
+  }
+
+  if (pendingOps.length > 0) {
+    await Promise.allSettled(pendingOps);
+    if (typeof ctx.refreshSidebarConvoList === 'function') {
+      ctx.refreshSidebarConvoList();
+    } else if (typeof ctx.applySidebarConvoLimit === 'function') {
+      ctx.applySidebarConvoLimit();
+    }
+    if (typeof ctx.syncSidebarStatusMonitorBar === 'function') {
+      ctx.syncSidebarStatusMonitorBar();
+    }
   }
   return true;
 };
@@ -2529,7 +2667,7 @@ ctx.resumeConversationWithPrompt = function resumeConversationWithPrompt(
   const pollTimer = setInterval(() => {
     attempts += 1;
     const matchedRoute = getCurrentConvoKey() === cid;
-    const card = document.querySelector('.surface-composer-card');
+    const card = resolveActiveComposerCard();
     const ed = card ? card.querySelector('[data-lexical-editor="true"]') : null;
     if ((matchedRoute && ed) || attempts >= 18) {
       clearInterval(pollTimer);

@@ -3557,6 +3557,10 @@ ctx.checkSoftwareUpdate = async function checkSoftwareUpdate(force = false) {
     ...prev,
     silentChecked: true,
     checking: true,
+    applying: false,
+    applyDone: false,
+    restarting: false,
+    applyReloadTimedOut: false,
     feedbackError: ''
   };
   refreshSystemUpdateSlotIfOpen();
@@ -3573,6 +3577,10 @@ ctx.checkSoftwareUpdate = async function checkSoftwareUpdate(force = false) {
       ...(data && typeof data === 'object' ? data : { ok: false }),
       silentChecked: true,
       checking: false,
+      applying: false,
+      applyDone: false,
+      restarting: false,
+      applyReloadTimedOut: false,
       checkedAt: Date.now()
     };
   } catch {
@@ -3580,6 +3588,9 @@ ctx.checkSoftwareUpdate = async function checkSoftwareUpdate(force = false) {
       ...window.__AGYPLUS_UPDATE_CACHE__,
       ok: false,
       checking: false,
+      applying: false,
+      applyDone: false,
+      restarting: false,
       silentChecked: true,
       feedbackError: t('无法连接本机桥接服务', 'Local bridge unreachable')
     };
@@ -3593,10 +3604,17 @@ ctx.applySoftwareUpdate = async function applySoftwareUpdate() {
   if (ctx.hostMode === 'web' || window.__AGYPLUS_GATEWAY_ACTIVE__) return null;
   const prev = window.__AGYPLUS_UPDATE_CACHE__ || {};
   if (prev.applying) return prev;
+  if (window.__AGYPLUS_UPDATE_RELOAD_TIMER__) {
+    clearInterval(window.__AGYPLUS_UPDATE_RELOAD_TIMER__);
+    clearTimeout(window.__AGYPLUS_UPDATE_RELOAD_TIMER__);
+    delete window.__AGYPLUS_UPDATE_RELOAD_TIMER__;
+  }
   window.__AGYPLUS_UPDATE_CACHE__ = {
     ...prev,
     applying: true,
     applyDone: false,
+    restarting: false,
+    applyReloadTimedOut: false,
     feedbackError: ''
   };
   refreshSystemUpdateSlotIfOpen();
@@ -3622,6 +3640,7 @@ ctx.applySoftwareUpdate = async function applySoftwareUpdate() {
       const nextVer = String(data.updatedVersion || prev.latestVersion || ctx.appVersion || '')
         .replace(/^[vV]/, '')
         .trim();
+      const willReload = Boolean(data.updated && data.restarting);
       if (nextVer) {
         ctx.appVersion = nextVer;
       }
@@ -3629,24 +3648,56 @@ ctx.applySoftwareUpdate = async function applySoftwareUpdate() {
         ...prev,
         ...data,
         currentVersion: nextVer || prev.currentVersion,
+        latestVersion: nextVer || prev.latestVersion,
         manualCommand: String((data && (data.manualCommand || data.command)) || ''),
         hasUpdate: false,
         applying: false,
-        applyDone: true,
+        applyDone: willReload,
+        restarting: willReload,
+        applyReloadTimedOut: false,
+        applyBootSeq: ctx.bootSeq || Number(window.__AGYPLUS_BOOT_SEQ__) || 0,
+        checkedAt: Date.now(),
         feedbackError: ''
       };
       syncEntryUpdateDot();
       refreshSystemUpdateSlotIfOpen();
-      setTimeout(() => {
-        if (typeof ctx.bridgeFetch === 'function') {
-          ctx.bridgeFetch('/api/reload', { method: 'POST' }).catch(() => {});
-        }
-      }, 1100);
+      if (willReload) {
+        const reloadStartedBootSeq = ctx.bootSeq || Number(window.__AGYPLUS_BOOT_SEQ__) || 0;
+        let reloadAttempts = 0;
+        const maxReloadAttempts = 14;
+        window.__AGYPLUS_UPDATE_RELOAD_TIMER__ = setInterval(() => {
+          if ((Number(window.__AGYPLUS_BOOT_SEQ__) || 0) > reloadStartedBootSeq) {
+            clearInterval(window.__AGYPLUS_UPDATE_RELOAD_TIMER__);
+            delete window.__AGYPLUS_UPDATE_RELOAD_TIMER__;
+            return;
+          }
+          reloadAttempts += 1;
+          if (typeof ctx.bridgeFetch === 'function') {
+            ctx.bridgeFetch('/api/reload', { method: 'POST' }).catch(() => {});
+          }
+          if (reloadAttempts >= maxReloadAttempts) {
+            clearInterval(window.__AGYPLUS_UPDATE_RELOAD_TIMER__);
+            delete window.__AGYPLUS_UPDATE_RELOAD_TIMER__;
+            const curCache = window.__AGYPLUS_UPDATE_CACHE__ || {};
+            if (curCache.applyDone) {
+              window.__AGYPLUS_UPDATE_CACHE__ = {
+                ...curCache,
+                applyDone: false,
+                restarting: false,
+                applyReloadTimedOut: true
+              };
+              refreshSystemUpdateSlotIfOpen();
+            }
+          }
+        }, 1200);
+      }
     } else {
       window.__AGYPLUS_UPDATE_CACHE__ = {
         ...prev,
         applying: false,
         applyDone: false,
+        restarting: false,
+        applyReloadTimedOut: false,
         manualCommand:
           data && (data.manualCommand || data.command)
             ? String(data.manualCommand || data.command)
@@ -3661,6 +3712,8 @@ ctx.applySoftwareUpdate = async function applySoftwareUpdate() {
       ...prev,
       applying: false,
       applyDone: false,
+      restarting: false,
+      applyReloadTimedOut: false,
       feedbackError: (err && err.message) || t('更新请求异常', 'Update request failed')
     };
     refreshSystemUpdateSlotIfOpen();
@@ -3757,9 +3810,9 @@ function getTestedHostVersion(diagData) {
   const raw = String(
     (diagData && diagData.testedHostVersion) ||
       (window.__AGYPLUS_BOOTSTRAP__ && window.__AGYPLUS_BOOTSTRAP__.testedHostVersion) ||
-      '2.35.2'
+      '2.36.0'
   ).trim();
-  return raw.replace(/^v/i, '') || '2.35.2';
+  return raw.replace(/^v/i, '') || '2.36.0';
 }
 
 function formatGraduatedVersionTag(rawSince) {
@@ -3801,15 +3854,18 @@ function renderSoftwareUpdateCardRows(cardEl) {
   if (isApplying) {
     statusText = t('正在应用更新…', 'Applying update…');
     statusColor = 'var(--agyplus-accent)';
-  } else if (updCache.applyDone) {
-    statusText = t('已更新，正在重载…', 'Updated, reloading…');
-    statusColor = 'var(--agyplus-success)';
-  } else if (updCache.feedbackError) {
-    statusText = String(updCache.feedbackError);
-    statusColor = 'var(--agyplus-danger)';
   } else if (isChecking) {
     statusText = t('检查中…', 'Checking…');
     statusColor = 'var(--agyplus-accent)';
+  } else if (updCache.applyDone) {
+    statusText = t('已更新，正在重载…', 'Updated, reloading…');
+    statusColor = 'var(--agyplus-success)';
+  } else if (updCache.applyReloadTimedOut) {
+    statusText = t('已更新，请重启生效', 'Updated, restart to apply');
+    statusColor = 'var(--agyplus-warning)';
+  } else if (updCache.feedbackError) {
+    statusText = String(updCache.feedbackError);
+    statusColor = 'var(--agyplus-danger)';
   } else if (!hasUpd && updCache.checkedAt && updCache.ok !== false) {
     statusText = t('已是最新', 'Up to date');
     statusColor = 'var(--agyplus-success)';
@@ -4638,6 +4694,13 @@ async function refreshStartupNetworkHealth(cardEl, { probe = false } = {}) {
     const data = await resp.json().catch(() => null);
     if (resp.ok && data && data.ok) {
       startupNetUiState.health = data;
+      if (
+        typeof data.autoRelaunchAfterUpdate === 'boolean' &&
+        ctx.state.autoRelaunchAfterUpdate !== data.autoRelaunchAfterUpdate &&
+        typeof ctx.persistState === 'function'
+      ) {
+        ctx.persistState({ autoRelaunchAfterUpdate: data.autoRelaunchAfterUpdate }, false);
+      }
       const att = data.needsAttention || {};
       window.__AGYPLUS_STARTUP_ATTENTION__ = Boolean(
         att.shortcutsUnpatched || att.proxyUnreachable || att.pacDetected
@@ -4906,6 +4969,35 @@ function renderStartupNetworkCardRows(cardEl) {
     healRow.setAttribute('data-agyplus-role', 'shortcut-autoheal-row');
     cardEl.appendChild(healRow);
   }
+
+  // 2b. Post-update seamless auto-relaunch switch (adjacent to shortcut auto-heal)
+  const resolvedAutoRelaunch =
+    h && typeof h.autoRelaunchAfterUpdate === 'boolean'
+      ? h.autoRelaunchAfterUpdate
+      : ctx.state.autoRelaunchAfterUpdate !== false;
+  const autoRelaunchSwitch = createSwitch(resolvedAutoRelaunch, (next) => {
+    if (startupNetUiState.health && typeof startupNetUiState.health === 'object') {
+      startupNetUiState.health.autoRelaunchAfterUpdate = next;
+    }
+    ctx.updateSetting({ autoRelaunchAfterUpdate: next });
+    setStartupNetStatus(
+      next
+        ? t('已开启客户端更新后自动无缝重启接管', 'Post-update auto-relaunch enabled')
+        : t('已关闭更新后自动重启接管', 'Post-update auto-relaunch disabled'),
+      next ? 'ok' : 'muted'
+    );
+  });
+  autoRelaunchSwitch.setAttribute('data-agyplus-role', 'auto-relaunch-update-switch');
+  const autoRelaunchRow = createRow(
+    t('更新后自动重启接管', 'Auto-Relaunch After Updates'),
+    autoRelaunchSwitch,
+    t(
+      '检测到客户端自动更新并重启后，自动以兼容模式重新启动客户端，让 AGY+ 无需手动操作即可继续生效',
+      'When the client updates and restarts on its own, automatically relaunches it in compatible mode so AGY+ stays active without manual steps'
+    )
+  );
+  autoRelaunchRow.setAttribute('data-agyplus-role', 'auto-relaunch-update-row');
+  cardEl.appendChild(autoRelaunchRow);
 
   // 3. Non-TUN Network Proxy row
   const proxyWrap = document.createElement('div');

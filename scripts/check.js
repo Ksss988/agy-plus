@@ -6009,6 +6009,43 @@ function checkHostUpgradeGovernanceSuite() {
     !/settings|testedHostVersion|minHostVersion|readConfig/.test(revFnMatch[0]),
     'computePayloadRevision() must NEVER mix dynamic settings or host compat config into payload revision hash'
   );
+  // Post-update hot-reload state hygiene: applyDone must clear on new runtime boot & re-check,
+  // backend-only patch bumps must still trigger renderer reload via verMatches, and old dying daemon
+  // must flush HTTP response before respawning rather than reloading prematurely mid-request.
+  const applyFnMatch = bridgeSrc.match(/async function runSharedApplyUpdate\([\s\S]*?\n\}/);
+  assert.ok(applyFnMatch, 'bridge-server.js must define runSharedApplyUpdate()');
+  assert.ok(
+    !applyFnMatch[0].includes('await syncRendererTargets(true)'),
+    'runSharedApplyUpdate() must not hot-reload renderer before flushing /api/update/apply response'
+  );
+  assert.ok(
+    bridgeSrc.includes('verMatches') &&
+      bridgeSrc.includes('revMatches && verMatches && tokenMatches && bootOk && hasThemePatch') &&
+      bridgeSrc.includes('$r.ReturnValue -ne 0'),
+    'bridge-server.js must check appVersion (verMatches) during sync probe and validate WMI ReturnValue on respawn'
+  );
+  const stateModSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '01-state.js'),
+    'utf8'
+  );
+  const panelModSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'injector', 'modules', '05-panel.js'),
+    'utf8'
+  );
+  assert.ok(
+    stateModSrc.includes('__AGYPLUS_BOOT_SEQ__') &&
+      stateModSrc.includes('__AGYPLUS_UPDATE_RELOAD_TIMER__') &&
+      stateModSrc.includes('bootedAfterApply') &&
+      stateModSrc.includes('applyDone: false'),
+    '01-state.js must increment __AGYPLUS_BOOT_SEQ__, clear __AGYPLUS_UPDATE_RELOAD_TIMER__, and reset stale applyDone after hot-reload'
+  );
+  assert.ok(
+    panelModSrc.includes('willReload = Boolean(data.updated && data.restarting)') &&
+      panelModSrc.includes('applyReloadTimedOut') &&
+      panelModSrc.includes('已更新，请重启生效') &&
+      panelModSrc.indexOf('} else if (isChecking) {') < panelModSrc.indexOf('} else if (updCache.applyDone) {'),
+    '05-panel.js must gate applyDone on updated&&restarting, clear applyDone on re-check, prioritize isChecking, and recover gracefully on reload timeout'
+  );
 
   // 2. Labs lifecycle metadata & applyLabs() dead-flag cleanup while keeping DEFAULT_LABS parity
   const { DEFAULT_LABS } = require('../src/core/config-store');
@@ -6256,6 +6293,910 @@ function checkHostUpgradeGovernanceSuite() {
   assert.strictEqual(unpricedRes.unpriced[0].label, 'Brand New Quantum Mystery Model');
 }
 
+async function checkPostUpdateAutoRelaunchSuite() {
+  const cfgStore = require('../src/core/config-store');
+  const launcher = require('../src/core/process-launcher');
+  const bridgeMod = require('../src/bridge/bridge-server');
+
+  // 1. Config schema defaults & normalization for autoRelaunchAfterUpdate
+  assert.strictEqual(
+    cfgStore.DEFAULT_CONFIG.autoRelaunchAfterUpdate,
+    true,
+    'DEFAULT_CONFIG.autoRelaunchAfterUpdate must default to true'
+  );
+  assert.strictEqual(cfgStore.normalizeConfig({}).autoRelaunchAfterUpdate, true);
+  assert.strictEqual(cfgStore.normalizeConfig({ autoRelaunchAfterUpdate: false }).autoRelaunchAfterUpdate, false);
+  assert.strictEqual(cfgStore.normalizeConfig({ autoRelaunchAfterUpdate: true }).autoRelaunchAfterUpdate, true);
+
+  // 2. Host updater process detection (positive + negative cases) & pending update dir inspection
+  assert.strictEqual(typeof launcher.isHostUpdaterProcessRow, 'function');
+  assert.strictEqual(typeof launcher.isHostUpdaterRunning, 'function');
+  assert.strictEqual(typeof launcher.inspectHostPendingUpdate, 'function');
+
+  assert.strictEqual(
+    launcher.isHostUpdaterProcessRow({ pid: 4001, name: 'Antigravity-x64.exe', exePath: '', commandLine: '' }, 'win32'),
+    true,
+    'Antigravity-x64.exe must be recognized as host updater'
+  );
+  assert.strictEqual(
+    launcher.isHostUpdaterProcessRow(
+      {
+        pid: 4002,
+        name: 'installer.exe',
+        exePath: 'C:\\Users\\demo\\AppData\\Local\\antigravity-updater\\pending\\installer.exe',
+        commandLine: '"installer.exe" --updated --force-run'
+      },
+      'win32'
+    ),
+    true,
+    'antigravity-updater/pending/installer.exe must be recognized as host updater'
+  );
+  assert.strictEqual(
+    launcher.isHostUpdaterProcessRow(
+      { pid: 4003, name: 'Au_.exe', exePath: 'C:\\Temp\\Au_.exe', commandLine: 'Au_.exe _?=C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity' },
+      'win32'
+    ),
+    true,
+    'NSIS Au_.exe targeting Antigravity must be recognized as host updater'
+  );
+  assert.strictEqual(
+    launcher.isHostUpdaterProcessRow(
+      { pid: 4004, name: 'ShipIt', exePath: '/Users/demo/Library/Caches/com.google.antigravity.ShipIt/ShipIt', commandLine: '' },
+      'darwin'
+    ),
+    true,
+    'macOS ShipIt updater for Antigravity must be recognized'
+  );
+  assert.strictEqual(
+    launcher.isHostUpdaterProcessRow(
+      { pid: 4005, name: 'Antigravity.exe', exePath: 'C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe', commandLine: '"Antigravity.exe"' },
+      'win32'
+    ),
+    false,
+    'Normal running Antigravity.exe must NOT be treated as updater'
+  );
+  assert.strictEqual(
+    launcher.isHostUpdaterProcessRow(
+      { pid: 4006, name: 'AGYPlus.exe', exePath: 'C:\\Tools\\AGYPlus.exe', commandLine: '' },
+      'win32'
+    ),
+    false,
+    'AGYPlus.exe must NOT be treated as host updater'
+  );
+  assert.strictEqual(
+    launcher.isHostUpdaterProcessRow(
+      { pid: 4007, name: 'installer.exe', exePath: 'C:\\OtherVendor\\installer.exe', commandLine: 'installer.exe /S' },
+      'win32'
+    ),
+    false,
+    'Unrelated third-party installer.exe must NOT be treated as host updater'
+  );
+  assert.strictEqual(
+    launcher.isHostUpdaterRunning({
+      platform: 'win32',
+      _listProcesses: () => [{ pid: 4010, name: 'Antigravity-x64.exe', exePath: '', commandLine: '' }]
+    }),
+    true
+  );
+  assert.strictEqual(
+    launcher.isHostUpdaterRunning({
+      platform: 'win32',
+      _listProcesses: () => [{ pid: 4011, name: 'Antigravity.exe', exePath: 'C:\\Programs\\Antigravity\\Antigravity.exe', commandLine: '' }]
+    }),
+    false
+  );
+
+  const tmpPendingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agyplus-pending-test-'));
+  try {
+    const emptyInfo = launcher.inspectHostPendingUpdate({ pendingDirs: [tmpPendingDir] });
+    assert.strictEqual(emptyInfo.hasPending, false);
+    fs.writeFileSync(
+      path.join(tmpPendingDir, 'update-info.json'),
+      JSON.stringify({ fileName: 'Antigravity-x64.exe', sha512: 'abcdef0123456789abcdef0123456789' }),
+      'utf8'
+    );
+    const pendingInfo = launcher.inspectHostPendingUpdate({ pendingDirs: [tmpPendingDir] });
+    assert.strictEqual(pendingInfo.hasPending, true);
+    assert.strictEqual(pendingInfo.fileName, 'Antigravity-x64.exe');
+    assert.ok(pendingInfo.stamp.startsWith('sha512:abcdef0123456789'));
+  } finally {
+    fs.rmSync(tmpPendingDir, { recursive: true, force: true });
+  }
+
+  // requireRunningTarget guard in relaunchHostWithCdp
+  let launchAttempted = false;
+  const skipNoTarget = await launcher.relaunchHostWithCdp(
+    process.execPath,
+    { cdpPort: 9229 },
+    {
+      requireRunningTarget: true,
+      _detect: () => ({ runningWithoutCdp: false, pids: [], commandLines: [] }),
+      _launch: () => {
+        launchAttempted = true;
+        return { binaryPath: process.execPath, flags: [] };
+      }
+    }
+  );
+  assert.strictEqual(skipNoTarget.ok, false);
+  assert.strictEqual(skipNoTarget.skipped, true);
+  assert.strictEqual(skipNoTarget.reason, 'no-running-target');
+  assert.strictEqual(launchAttempted, false);
+
+  // 3. Bridge evaluator guardrails (all 11 branches)
+  assert.strictEqual(bridgeMod.POST_UPDATE_RELAUNCH_COOLDOWN_MS, 10 * 60 * 1000);
+  const baseEval = {
+    autoRelaunchAfterUpdate: true,
+    hadConnectedCdp: true,
+    cdpConnected: false,
+    binaryChanged: true,
+    currentBinaryStamp: 'stamp-2360',
+    pendingUpdateDetected: true,
+    updaterRunning: false,
+    runningWithoutCdp: true,
+    runningWithCdp: false,
+    autoRelaunchInFlight: false,
+    lastAutoRelaunchStamp: '',
+    lastAutoRelaunchAt: 0,
+    now: 2_000_000
+  };
+  assert.strictEqual(
+    bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, autoRelaunchAfterUpdate: false }).reason,
+    'disabled'
+  );
+  assert.strictEqual(
+    bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, hadConnectedCdp: false }).reason,
+    'never-connected-cdp'
+  );
+  assert.strictEqual(
+    bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, cdpConnected: true }).reason,
+    'cdp-already-connected'
+  );
+  assert.strictEqual(
+    bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, autoRelaunchInFlight: true }).reason,
+    'in-flight'
+  );
+  assert.strictEqual(
+    bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, binaryChanged: false, pendingUpdateDetected: false }).reason,
+    'binary-unchanged'
+  );
+  assert.strictEqual(
+    bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, binaryChanged: false, pendingUpdateDetected: true }).reason,
+    'awaiting-binary-change'
+  );
+  assert.strictEqual(
+    bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, updaterRunning: true }).reason,
+    'updater-running'
+  );
+  assert.strictEqual(
+    bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, runningWithCdp: true }).reason,
+    'host-already-has-cdp'
+  );
+  assert.strictEqual(
+    bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, runningWithoutCdp: false }).reason,
+    'no-flagless-host'
+  );
+  assert.strictEqual(
+    bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, lastAutoRelaunchStamp: 'stamp-2360' }).reason,
+    'already-relaunched-stamp'
+  );
+  const cooldownRes = bridgeMod.evaluatePostUpdateAutoRelaunch({
+    ...baseEval,
+    lastAutoRelaunchStamp: 'stamp-old',
+    lastAutoRelaunchAt: 2_000_000 - 3 * 60 * 1000
+  });
+  assert.strictEqual(cooldownRes.shouldRelaunch, false);
+  assert.strictEqual(cooldownRes.reason, 'cooldown-active');
+  assert.strictEqual(cooldownRes.cooldownRemainingMs, 7 * 60 * 1000);
+
+  const allowRes = bridgeMod.evaluatePostUpdateAutoRelaunch(baseEval);
+  assert.strictEqual(allowRes.shouldRelaunch, true);
+  assert.strictEqual(allowRes.reason, 'post-update-flagless-host');
+  assert.strictEqual(allowRes.targetStamp, 'stamp-2360');
+
+  // 4. executePostUpdateAutoRelaunch full 3-step orchestration + dedup lock + settle abort branches
+  const callLog = [];
+  const customState = {
+    binaryChanged: true,
+    detectedBinaryStamp: 'stamp-v2360',
+    pendingUpdateDetected: true,
+    autoRelaunchInFlight: false,
+    lastAutoRelaunchAt: 0,
+    lastAutoRelaunchStamp: '',
+    lastAutoRelaunchResult: '',
+    lastAutoRelaunchReason: ''
+  };
+  const execOk = await bridgeMod.executePostUpdateAutoRelaunch({
+    state: customState,
+    hadConnectedCdp: true,
+    cdpConnected: false,
+    settleDelayMs: 10,
+    _readConfig: () => ({ autoRelaunchAfterUpdate: true, cdpPort: 9229, bridgePort: 47835, executablePath: '' }),
+    _resolveBinary: () => process.execPath,
+    _isUpdaterRunning: () => false,
+    _detectFlagless: () => ({ runningWithoutCdp: true, pids: [55551], commandLines: ['Antigravity.exe'] }),
+    _discoverPages: async () => ({ connected: false, activePort: null, pages: [] }),
+    _healShortcuts: (reason, opts) => {
+      callLog.push(`heal:${reason}:${Boolean(opts && opts.force)}`);
+      return { checked: true, healed: 1 };
+    },
+    _sleep: async (ms) => {
+      callLog.push(`sleep:${ms}`);
+    },
+    _relaunch: async (bin, cfg, opts) => {
+      callLog.push(`relaunch:${Boolean(opts && opts.includeAllHosts)}:${Boolean(opts && opts.requireRunningTarget)}`);
+      return { ok: true, relaunched: true, terminatedPids: [55551], orphansCleaned: 0, activeProxy: '' };
+    },
+    _now: () => 5_000_000,
+    _log: () => {}
+  });
+  assert.strictEqual(execOk.ok, true);
+  assert.strictEqual(execOk.relaunched, true);
+  assert.deepStrictEqual(callLog, ['heal:client-update:true', 'sleep:10', 'relaunch:false:true']);
+  assert.strictEqual(customState.lastAutoRelaunchStamp, 'stamp-v2360');
+  assert.strictEqual(customState.lastAutoRelaunchAt, 5_000_000);
+  assert.strictEqual(customState.autoRelaunchInFlight, false);
+
+  // Re-triggering same stamp must be blocked by single-stamp dedup lock
+  customState.binaryChanged = true;
+  customState.detectedBinaryStamp = 'stamp-v2360';
+  const execDedup = await bridgeMod.executePostUpdateAutoRelaunch({
+    state: customState,
+    hadConnectedCdp: true,
+    cdpConnected: false,
+    settleDelayMs: 0,
+    _readConfig: () => ({ autoRelaunchAfterUpdate: true, cdpPort: 9229 }),
+    _resolveBinary: () => process.execPath,
+    _isUpdaterRunning: () => false,
+    _detectFlagless: () => ({ runningWithoutCdp: true, pids: [55551] }),
+    _now: () => 5_000_000 + 15 * 60 * 1000,
+    _log: () => {}
+  });
+  assert.strictEqual(execDedup.relaunched, false);
+  assert.strictEqual(execDedup.reason, 'already-relaunched-stamp');
+
+  // Abort if updater starts or CDP reconnects during settle buffer
+  let updaterTick = 0;
+  let relaunchCalledOnAbort = false;
+  const abortUpdaterState = {
+    binaryChanged: true,
+    detectedBinaryStamp: 'stamp-v2361',
+    pendingUpdateDetected: false,
+    autoRelaunchInFlight: false,
+    lastAutoRelaunchAt: 0,
+    lastAutoRelaunchStamp: ''
+  };
+  const abortUpdaterRes = await bridgeMod.executePostUpdateAutoRelaunch({
+    state: abortUpdaterState,
+    hadConnectedCdp: true,
+    cdpConnected: false,
+    settleDelayMs: 5,
+    _readConfig: () => ({ autoRelaunchAfterUpdate: true, cdpPort: 9229 }),
+    _resolveBinary: () => process.execPath,
+    _isUpdaterRunning: () => {
+      updaterTick += 1;
+      return updaterTick >= 2;
+    },
+    _detectFlagless: () => ({ runningWithoutCdp: true, pids: [55552] }),
+    _discoverPages: async () => ({ connected: false, activePort: null, pages: [] }),
+    _healShortcuts: () => ({ checked: true, healed: 0 }),
+    _sleep: async () => {},
+    _relaunch: async () => {
+      relaunchCalledOnAbort = true;
+      return { ok: true };
+    },
+    _now: () => 6_000_000,
+    _log: () => {}
+  });
+  assert.strictEqual(abortUpdaterRes.relaunched, false);
+  assert.strictEqual(abortUpdaterRes.reason, 'updater-running-during-settle');
+  assert.strictEqual(relaunchCalledOnAbort, false);
+
+  const abortCdpRes = await bridgeMod.executePostUpdateAutoRelaunch({
+    state: { ...abortUpdaterState, detectedBinaryStamp: 'stamp-v2362' },
+    hadConnectedCdp: true,
+    cdpConnected: false,
+    settleDelayMs: 5,
+    _readConfig: () => ({ autoRelaunchAfterUpdate: true, cdpPort: 9229 }),
+    _resolveBinary: () => process.execPath,
+    _isUpdaterRunning: () => false,
+    _detectFlagless: () => ({ runningWithoutCdp: true, pids: [55553] }),
+    _discoverPages: async () => ({ connected: true, activePort: 9229, pages: [{}] }),
+    _healShortcuts: () => ({ checked: true, healed: 0 }),
+    _sleep: async () => {},
+    _relaunch: async () => {
+      relaunchCalledOnAbort = true;
+      return { ok: true };
+    },
+    _now: () => 7_000_000,
+    _log: () => {}
+  });
+  assert.strictEqual(abortCdpRes.relaunched, false);
+  assert.strictEqual(abortCdpRes.reason, 'cdp-reconnected-during-settle');
+  assert.strictEqual(relaunchCalledOnAbort, false);
+
+  // 5. Wiring & Clean-Room tooltip contract across bridge-server.js, 01-state.js, and 05-panel.js
+  const bridgeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge', 'bridge-server.js'), 'utf8');
+  const stateSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '01-state.js'), 'utf8');
+  const panelSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '05-panel.js'), 'utf8');
+  assert.ok(
+    bridgeSrc.includes('autoRelaunchAfterUpdate: autoRelaunch.autoRelaunchAfterUpdate') &&
+      bridgeSrc.includes('lastAutoRelaunchAt: autoRelaunch.lastAutoRelaunchAt') &&
+      bridgeSrc.includes('lastAutoRelaunchStamp: autoRelaunch.lastAutoRelaunchStamp') &&
+      bridgeSrc.includes('postUpdateWatchActive: autoRelaunch.postUpdateWatchActive') &&
+      bridgeSrc.includes("'autoRelaunchAfterUpdate'"),
+    'bridge-server.js must expose autoRelaunchAfterUpdate status on /api/host/startup-health and guard it in hostPrivilegedKeys'
+  );
+  assert.ok(
+    stateSrc.includes('autoRelaunchAfterUpdate: true') &&
+      stateSrc.includes('merged.autoRelaunchAfterUpdate = merged.autoRelaunchAfterUpdate !== false') &&
+      stateSrc.includes('ctx.state.autoRelaunchAfterUpdate = ctx.state.autoRelaunchAfterUpdate !== false'),
+    '01-state.js must hydrate and persist autoRelaunchAfterUpdate'
+  );
+  const autoRowIdx = panelSrc.indexOf('auto-relaunch-update-row');
+  assert.ok(
+    autoRowIdx > 0 &&
+      panelSrc.includes('auto-relaunch-update-switch') &&
+      panelSrc.includes('ctx.updateSetting({ autoRelaunchAfterUpdate: next })') &&
+      panelSrc.includes("typeof data.autoRelaunchAfterUpdate === 'boolean'"),
+    '05-panel.js must wire auto-relaunch-update-switch to /api/host/startup-health and ctx.updateSetting'
+  );
+  const autoRowSnippet = panelSrc.slice(Math.max(0, autoRowIdx - 650), autoRowIdx + 80);
+  const rowCallMatch = autoRowSnippet.match(/createRow\([\s\S]*?\);/);
+  assert.ok(rowCallMatch, '05-panel.js must create auto-relaunch-update-row via createRow()');
+  assert.ok(
+    !/autoRelaunchAfterUpdate|2\.36\.0|persist:|--remote-debugging-port/.test(rowCallMatch[0]),
+    '05-panel.js auto-relaunch user Tooltip must not leak internal config keys, host versions, or CLI flags'
+  );
+}
+
+function checkHost2360CompatSuite() {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.strictEqual(
+    pkg.agyPlus && pkg.agyPlus.testedHostVersion,
+    '2.36.0',
+    'package.json agyPlus.testedHostVersion must be 2.36.0'
+  );
+
+  const auditSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'audit-host.js'), 'utf8');
+  const bridgeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge', 'bridge-server.js'), 'utf8');
+  const panelSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '05-panel.js'), 'utf8');
+  assert.ok(
+    auditSrc.includes("FALLBACK_TESTED_HOST_VERSION = '2.36.0'") &&
+      bridgeSrc.includes("testedHostVersion: '2.36.0'") &&
+      panelSrc.includes("'2.36.0'"),
+    'audit-host.js, bridge-server.js, and 05-panel.js fallbacks must match testedHostVersion 2.36.0'
+  );
+
+  // 1. v2.36.0 dictionary terms & dynamic regexes in VM sandbox + 04-i18n invariants
+  const dictSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '03b-i18n-dict.js'), 'utf8');
+  const i18nSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '04-i18n.js'), 'utf8');
+  assert.ok(
+    i18nSrc.includes('lastZh === raw') && i18nSrc.includes('CODE_ISOLATION_SELECTOR'),
+    '04-i18n.js must preserve lastZh === raw O(1) short-circuit and CODE_ISOLATION_SELECTOR isolation'
+  );
+
+  const i18nSandbox = vm.createContext({
+    window: {},
+    document: { documentElement: { setAttribute() {} }, body: null },
+    location: { protocol: 'https:' },
+    ctx: { state: { language: 'zh-CN', nativePreviewMode: false }, isInsideExt: () => false },
+    Map,
+    Set,
+    WeakMap,
+    RegExp,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean
+  });
+  vm.runInContext(dictSrc, i18nSandbox, { filename: '03b-i18n-dict.js' });
+  vm.runInContext(i18nSrc, i18nSandbox, { filename: '04-i18n.js' });
+
+  const dictObj = i18nSandbox.window.__AGYPLUS_I18N_DICT__;
+  for (const key of [
+    'Ask anything',
+    'Conversation input',
+    'Subagent needs approval',
+    'Question waiting',
+    'Open the Swarm UI',
+    'Reply in Thread',
+    'Search settings',
+    'Summarizing call...',
+    'Dictation languages',
+    'Cloud Permissions',
+    'Authorization code'
+  ]) {
+    assert.ok(
+      typeof dictObj[key] === 'string' && dictObj[key].length > 0,
+      `03b-i18n-dict.js must translate v2.36.0 term: ${key}`
+    );
+  }
+
+  const dynCases = [
+    ['2 subagents running', '2 个子智能体运行中'],
+    ['Ask anything — restore split view', '随便问点什么 — 恢复分屏视图'],
+    ['Reply in thread to Alice', '在话题中回复 Alice'],
+    ['Started voice chat · 09:30', '开始语音通话 · 09:30'],
+    ['Stopped voice chat · 09:35', '结束语音通话 · 09:35'],
+    ['Open Live transcript, 2m 10s. Summarizing call', '打开实时语音转写，2m 10s。正在总结通话'],
+    ['Open Voice transcript, 1m 05s', '打开语音通话记录，1m 05s'],
+    [
+      "Browser tool needs the terminal sandbox, which isn't available on this host.",
+      'Browser tool 需要终端沙盒，但当前主机不可用。'
+    ],
+    ['No settings match "proxy"', '未找到匹配 "proxy" 的设置'],
+    ['Show in Sidebar (3/8)', '在侧边栏显示 (3/8)'],
+    ['Hide non-admin (4)', '隐藏非管理员 (4)'],
+    ['Show all (4 hidden)', '显示全部（已隐藏 4 项）'],
+    ['Resume 2 comment drafts', '继续编辑 2 条评论草稿']
+  ];
+  for (const [raw, expected] of dynCases) {
+    const actual = vm.runInContext(`translateDynamicString(${JSON.stringify(raw)}, null)`, i18nSandbox);
+    assert.strictEqual(actual, expected, `v2.36.0 dynamic i18n mismatch for: ${raw}`);
+  }
+
+  // Contextual floating composer badge translations
+  const commentBadgeNode = {
+    parentElement: {
+      closest: (sel) => (sel === '[data-testid="aux-pane-floating-composer-comment-badge"]' ? {} : null)
+    }
+  };
+  const attachBadgeNode = {
+    parentElement: {
+      closest: (sel) => (sel === '[data-testid="aux-pane-floating-composer-attachment-badge"]' ? {} : null)
+    }
+  };
+  i18nSandbox.__commentNode = commentBadgeNode;
+  i18nSandbox.__attachNode = attachBadgeNode;
+  assert.strictEqual(
+    vm.runInContext('translateDynamicString("comments", __commentNode)', i18nSandbox),
+    '条评论'
+  );
+  assert.strictEqual(
+    vm.runInContext('translateDynamicString("attached", __attachNode)', i18nSandbox),
+    '个附件'
+  );
+
+  // 2. Floating composer pill helpers in 02-observer.js (collapsed skip + expanded priority)
+  const obsSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '02-observer.js'), 'utf8');
+  const makeCard = ({ floating = false, mode = '', visible = true, hasEditor = true } = {}) => ({
+    nodeType: 1,
+    isConnected: true,
+    offsetParent: visible ? {} : null,
+    getBoundingClientRect: () => (visible ? { width: 520, height: 120 } : { width: 0, height: 0 }),
+    querySelector: (sel) => (hasEditor && sel.includes('data-lexical-editor') ? { nodeType: 1 } : null),
+    closest: (sel) => {
+      if (sel === '[data-testid="aux-pane-floating-composer"]' && floating) return {};
+      if (sel === '[data-testid="aux-pane-floating-composer"][data-mode="collapsed"]' && floating && mode === 'collapsed') {
+        return {};
+      }
+      if (sel === '[data-testid="aux-pane-floating-composer-presence"][data-visible="false"]' && floating && !visible) {
+        return {};
+      }
+      return null;
+    }
+  });
+  const collapsedCard = makeCard({ floating: true, mode: 'collapsed', visible: true, hasEditor: false });
+  const expandedCard = makeCard({ floating: true, mode: 'expanded', visible: true, hasEditor: true });
+  const mainCard = makeCard({ floating: false, visible: true, hasEditor: true });
+
+  const obsCtx = { state: { language: 'zh-CN' } };
+  const obsSandbox = vm.createContext({
+    ctx: obsCtx,
+    window: { getComputedStyle: () => ({ display: 'flex', visibility: 'visible' }) },
+    document: {
+      activeElement: null,
+      querySelector: (sel) => (sel.includes('data-mode="expanded"') ? expandedCard : null),
+      querySelectorAll: (sel) => (sel === '.surface-composer-card' ? [collapsedCard, mainCard, expandedCard] : [])
+    },
+    Array,
+    Boolean,
+    Object,
+    String
+  });
+  new vm.Script(obsSrc, { filename: '02-observer.js' }).runInContext(obsSandbox);
+
+  assert.strictEqual(obsCtx.isFloatingComposerCard(collapsedCard), true);
+  assert.strictEqual(obsCtx.isCollapsedFloatingComposerCard(collapsedCard), true);
+  assert.strictEqual(obsCtx.isEditableComposerCard(collapsedCard), false);
+  assert.strictEqual(obsCtx.isFloatingComposerCard(expandedCard), true);
+  assert.strictEqual(obsCtx.isCollapsedFloatingComposerCard(expandedCard), false);
+  assert.strictEqual(obsCtx.isEditableComposerCard(expandedCard), true);
+  assert.strictEqual(
+    obsCtx.getActiveComposerCard(),
+    expandedCard,
+    'getActiveComposerCard() must skip collapsed floating pill and prioritize visible expanded floating composer'
+  );
+  assert.strictEqual(
+    obsCtx.getActiveComposerCard(collapsedCard),
+    expandedCard,
+    'getActiveComposerCard(collapsedCard) must fall through collapsed floating pill to active editable card'
+  );
+
+  // 3. Guardrails across 06/07/08/09 (collapsed pill skip, compact widths, data-popover-popup outside-click protection)
+  const optSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '06-prompt-optimizer.js'), 'utf8');
+  const quotaSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '07-quota-monitor.js'), 'utf8');
+  const effSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '08-efficiency-suite.js'), 'utf8');
+  const telSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '09-telemetry-and-autopilot.js'), 'utf8');
+  assert.ok(
+    optSrc.includes('isOptCollapsedFloatingCard') &&
+      optSrc.includes('isOptCompactComposerFooter') &&
+      optSrc.includes("toast.setAttribute('data-popover-popup', 'true')"),
+    '06-prompt-optimizer.js must guard collapsed floating composer, compact footer, and popover outside-click'
+  );
+  assert.ok(
+    quotaSrc.includes('aux-pane-floating-composer') &&
+      quotaSrc.includes("overlay.setAttribute('data-popover-popup', 'true')") &&
+      quotaSrc.includes("card.setAttribute('role', 'dialog')") &&
+      quotaSrc.includes('footerWidth < 400') &&
+      quotaSrc.includes('footerWidth < 580'),
+    '07-quota-monitor.js must guard floating composer, adapt compact/ultra-narrow widths, and protect popover from auto-collapse'
+  );
+  assert.ok(
+    effSrc.includes('isCollapsedFloatingCard') && effSrc.includes('resolveActiveComposerCard'),
+    '08-efficiency-suite.js must skip collapsed floating composer card in draft queue and resume flows'
+  );
+  assert.ok(
+    telSrc.includes('isTmCollapsedFloatingCard') &&
+      telSrc.includes('resolveTmActiveComposerCard') &&
+      telSrc.includes("overlay.setAttribute('data-popover-popup', 'true')") &&
+      telSrc.includes('footerWidth < 360') &&
+      telSrc.includes('footerWidth < 430'),
+    '09-telemetry-and-autopilot.js must guard collapsed floating composer, adapt telemetry pill widths, and protect popovers'
+  );
+}
+
+async function checkUnreadAndStandalonePinFixSuite() {
+  const stateSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '01-state.js'), 'utf8');
+  const effSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '08-efficiency-suite.js'), 'utf8');
+
+  // 1. Static guard: zero bare || window.Qcb / || window.Pcb fallbacks
+  assert.strictEqual(
+    /\|\|\s*window\.Qcb\b|\|\|\s*window\.Pcb\b/.test(stateSrc),
+    false,
+    '01-state.js must never fall back to unverified raw window.Qcb / window.Pcb'
+  );
+  assert.strictEqual(
+    /\|\|\s*window\.Qcb\b|\|\|\s*window\.Pcb\b/.test(effSrc),
+    false,
+    '08-efficiency-suite.js must never fall back to unverified raw window.Qcb / window.Pcb'
+  );
+
+  // 2. VM test simulating v2.36.0 polluted window.Qcb = () => true & window.Pcb = () => ({})
+  const makeTestHarness = ({ withRealHooks = true, withThunk = true } = {}) => {
+    const dispatches = [];
+    const annotationCalls = [];
+    const thunkCalls = [];
+    const nowSec = Math.floor(Date.now() / 1000);
+    const storeState = {
+      conversation: {
+        convoState: { cascadeId: 'active-1' },
+        localLastViewedTimes: {
+          'sa-read': nowSec,
+          'sa-unread': nowSec - 600,
+          'sa-skew': nowSec - 10
+        }
+      },
+      sidebarProjects: { projects: [{ id: 'proj-1', name: 'DemoProj' }] },
+      trajectorySummaries: {
+        summaries: {
+          'active-1': {
+            summary: 'Active Convo',
+            lastModifiedTime: { seconds: nowSec + 50, nanos: 0 },
+            annotations: { archived: false, markedAsUnread: false, lastUserViewTime: { seconds: nowSec - 10, nanos: 0 } }
+          },
+          'sa-read': {
+            summary: 'Standalone Read',
+            lastModifiedTime: { seconds: nowSec - 300, nanos: 0 },
+            annotations: { archived: false, markedAsUnread: false, lastUserViewTime: { seconds: nowSec - 100, nanos: 0 } }
+          },
+          'sa-unread': {
+            summary: 'Standalone Unread',
+            lastModifiedTime: { seconds: nowSec - 50, nanos: 0 },
+            annotations: { archived: false, markedAsUnread: false, lastUserViewTime: { seconds: nowSec - 600, nanos: 0 } }
+          },
+          'sa-skew': {
+            summary: 'Standalone Clock Skew',
+            lastModifiedTime: { seconds: nowSec + 120, nanos: 500000000 },
+            annotations: { archived: false, markedAsUnread: false, lastUserViewTime: { seconds: nowSec - 20, nanos: 0 } }
+          },
+          'sa-idle-busy': {
+            summary: 'Busy Not Fully Idle',
+            notFullyIdle: true,
+            lastModifiedTime: { seconds: nowSec + 50, nanos: 0 },
+            annotations: { archived: false, markedAsUnread: true }
+          },
+          'sa-archived': {
+            summary: 'Archived Convo',
+            lastModifiedTime: { seconds: nowSec + 50, nanos: 0 },
+            annotations: { archived: true, markedAsUnread: true }
+          },
+          'sa-deleted': {
+            summary: 'Deleted Convo',
+            lastModifiedTime: { seconds: nowSec + 50, nanos: 0 },
+            annotations: { deleted: true, markedAsUnread: true }
+          }
+        },
+        indexes: {
+          topLevel: {
+            'active-1': true,
+            'sa-read': true,
+            'sa-unread': true,
+            'sa-skew': true,
+            'sa-idle-busy': true,
+            'sa-archived': true,
+            'sa-deleted': true
+          },
+          serverUnread: {
+            'sa-unread': true,
+            'sa-skew': true
+          }
+        }
+      }
+    };
+
+    const store = {
+      getState: () => storeState,
+      dispatch: (action) => {
+        if (typeof action === 'function') {
+          return action(store.dispatch, store.getState);
+        }
+        dispatches.push(action);
+        if (action && action.type === 'conversation/markViewedLocally' && action.payload && action.payload.cascadeId) {
+          storeState.conversation.localLastViewedTimes[action.payload.cascadeId] = Date.now() / 1000;
+        }
+        if (action && action.type === 'trajectorySummaries/applyOptimisticAnnotation' && action.payload) {
+          const sum = storeState.trajectorySummaries.summaries[action.payload.cascadeId];
+          if (sum) sum.annotations = { ...(sum.annotations || {}), ...(action.payload.annotations || {}) };
+        }
+        return action;
+      },
+      subscribe: () => () => {}
+    };
+
+    const agentService = {
+      updateConversationAnnotations: function (cidOrObj, annotations, merge) {
+        annotationCalls.push({ args: Array.from(arguments), cidOrObj, annotations, merge });
+        return Promise.resolve({ ok: true });
+      }
+    };
+
+    const NR = (a) => Boolean(a && !(a.annotations && (a.annotations.archived || a.annotations.deleted)));
+    const Ao = (a) => {
+      if (!a) return false;
+      const mod = Number((a.lastModifiedTime && a.lastModifiedTime.seconds) || 0);
+      const view = Number((a.annotations && a.annotations.lastUserViewTime && a.annotations.lastUserViewTime.seconds) || 0);
+      return Boolean((a.annotations && a.annotations.markedAsUnread) || mod > view);
+    };
+    const oPb = function oPb(a, b) {
+      return a && Ao(a) ? (a.annotations?.markedAsUnread ? true : (a.lastModifiedTime?.seconds ?? 0) > (b ?? 0)) : false;
+    };
+    const sPb = function sPb(a, b, c, d, f) {
+      if (!b) return false;
+      a = a.summaries[b];
+      return !NR(a) || a.notFullyIdle ? false : a.annotations?.markedAsUnread ? true : c && f ? false : oPb(a, d);
+    };
+    const zCc = function zCc(a) {
+      // Minimal native flat items builder matching 'show-more-' + 'See all (' signature
+      const out = [{ type: 'section-header', id: 'main-section-header', title: 'Projects' }];
+      for (const g of a.groups || []) {
+        if (g.id === 'standalone') {
+          out.push({ type: 'section-header', id: 'section-standalone', title: 'Conversations' });
+          for (const it of g.items) {
+            out.push({ type: 'row', id: it.cascadeId, cascadeId: it.cascadeId, groupId: 'standalone' });
+          }
+          if (g.items.length > 99) out.push({ type: 'show-more', id: 'show-more-standalone', label: 'See all (' + g.items.length + ')' });
+        }
+      }
+      return out;
+    };
+    const Mxc = function Mxc(params) {
+      return async () => {
+        thunkCalls.push(params.cascadeId);
+        if (params && params.agentService && params.agentService.updateConversationAnnotations) {
+          return params.agentService.updateConversationAnnotations(params.cascadeId, { markedAsUnread: false }, true);
+        }
+        return { ok: true };
+      };
+    };
+    Mxc.typePrefix = 'trajectorySummaries/markConversationAsReadThunk';
+
+    const win = {
+      __AGYPLUS_BOOTSTRAP__: { appVersion: '0.2.2', revision: 'test-rev' },
+      // Polluted v2.36.0 globals that previously caused 194 stuck unread + 39 stuck standalone!
+      Qcb: function Qcb() {
+        return true;
+      },
+      Pcb: function Pcb() {
+        return { polluted: true };
+      },
+      zCc,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => {},
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+    };
+    if (withRealHooks) {
+      win.sPb = sPb;
+      win.oPb = oPb;
+    }
+    if (withThunk) {
+      win.Mxc = Mxc;
+    }
+
+    const sandbox = vm.createContext({
+      window: win,
+      self: win,
+      globalThis: win,
+      document: {
+        hasFocus: () => true,
+        hidden: false,
+        documentElement: { setAttribute() {}, removeAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+        body: { appendChild() {}, querySelectorAll: () => [], hasAttribute: () => false },
+        head: { appendChild() {} },
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: () => ({
+          setAttribute() {},
+          removeAttribute() {},
+          appendChild() {},
+          addEventListener() {},
+          remove() {},
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          style: {}
+        }),
+        addEventListener: () => {},
+        removeEventListener: () => {}
+      },
+      location: { pathname: '/c/active-1', protocol: 'http:', host: '127.0.0.1' },
+      localStorage: win.localStorage,
+      MutationObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      clearInterval: () => {},
+      fetch: async () => ({ ok: true, json: async () => ({}) }),
+      Date,
+      Math,
+      Number,
+      BigInt,
+      String,
+      Array,
+      Object,
+      Map,
+      Set,
+      WeakMap,
+      RegExp,
+      JSON,
+      Promise,
+      console
+    });
+    const ctxObj = {};
+    sandbox.ctx = ctxObj;
+    new vm.Script(stateSrc, { filename: '01-state.js' }).runInContext(sandbox);
+    ctxObj.getHostServices = () => ({ store, agentService });
+    ctxObj._quotaAgentSvc = agentService;
+    new vm.Script(effSrc, { filename: '08-efficiency-suite.js' }).runInContext(sandbox);
+    return { ctx: ctxObj, win, store, storeState, dispatches, annotationCalls, thunkCalls, nowSec };
+  };
+
+  // Case A: Real v2.36.0 hooks coexist with polluted window.Qcb = () => true
+  const h1 = makeTestHarness({ withRealHooks: true, withThunk: true });
+  const hooks1 = h1.ctx.resolveHostHooks(true);
+  assert.strictEqual(hooks1.Qcb && hooks1.Qcb.name, 'sPb', 'resolveHostHooks must bind sPb and ignore polluted window.Qcb');
+  assert.strictEqual(hooks1.Pcb && hooks1.Pcb.name, 'oPb', 'resolveHostHooks must bind oPb and ignore polluted window.Pcb');
+
+  assert.strictEqual(h1.ctx.isConversationUnread(h1.storeState, 'sa-read'), false);
+  assert.strictEqual(h1.ctx.isConversationUnread(h1.storeState, 'sa-unread'), true);
+  assert.strictEqual(h1.ctx.isConversationUnread(h1.storeState, 'sa-skew'), true);
+  assert.strictEqual(h1.ctx.isConversationUnread(h1.storeState, 'active-1'), false, 'Active focused convo must not be unread');
+  assert.strictEqual(h1.ctx.isConversationUnread(h1.storeState, 'sa-idle-busy'), false, 'notFullyIdle convo must not be unread');
+  assert.strictEqual(h1.ctx.isConversationUnread(h1.storeState, 'sa-archived'), false);
+  assert.strictEqual(h1.ctx.isConversationUnread(h1.storeState, 'sa-deleted'), false);
+
+  // Sidebar hook (zCc): when 0 standalone convos are unread, section-unread must NOT be inserted
+  assert.strictEqual(h1.ctx.installSidebarConvoLimitHook(), true);
+  const onlyReadGroups = [{ id: 'standalone', items: [{ cascadeId: 'sa-read' }] }];
+  const flatRead = h1.win.zCc({ groups: onlyReadGroups, groupBy: 'project', collapsedSectionHeaderIds: [] });
+  assert.strictEqual(
+    flatRead.some((it) => it && it.id === 'section-unread'),
+    false,
+    'Must not create section-unread when all standalone conversations are read'
+  );
+  assert.ok(
+    flatRead.some((it) => it && it.type === 'row' && it.cascadeId === 'sa-read' && it.groupId === 'standalone'),
+    'Read standalone conversation must remain in bottom standalone section'
+  );
+
+  // When 1 standalone convo is unread, only that 1 item is promoted, and collapsedSectionHeaderIds=['unread'] collapses it
+  const mixedGroups = [{ id: 'standalone', items: [{ cascadeId: 'sa-read' }, { cascadeId: 'sa-unread' }] }];
+  const flatMixed = h1.win.zCc({ groups: mixedGroups, groupBy: 'project', collapsedSectionHeaderIds: [] });
+  const unreadRows = flatMixed.filter((it) => it && it.type === 'row' && it.groupId === 'unread');
+  assert.deepStrictEqual(
+    Array.from(unreadRows, (it) => String(it.cascadeId)),
+    ['sa-unread'],
+    'Only truly unread standalone conversation should appear in section-unread'
+  );
+  const flatCollapsed = h1.win.zCc({ groups: mixedGroups, groupBy: 'project', collapsedSectionHeaderIds: ['unread'] });
+  assert.strictEqual(
+    flatCollapsed.filter((it) => it && it.type === 'row' && it.groupId === 'unread').length,
+    0,
+    'collapsedSectionHeaderIds containing "unread" must collapse section-unread rows'
+  );
+
+  // markConversationsAsRead: no localLastViewedTimes["undefined"] pollution + clock-skew read floor + auto-invalidation
+  await h1.ctx.markConversationsAsRead(['sa-unread', 'sa-skew']);
+  assert.strictEqual(
+    Object.prototype.hasOwnProperty.call(h1.storeState.conversation.localLastViewedTimes, 'undefined'),
+    false,
+    'markConversationsAsRead must never pollute localLastViewedTimes["undefined"]'
+  );
+  assert.ok(
+    h1.dispatches
+      .filter((d) => d && d.type === 'conversation/markViewedLocally')
+      .every((d) => d.payload && typeof d.payload === 'object' && typeof d.payload.cascadeId === 'string'),
+    'conversation/markViewedLocally must always dispatch object payload { cascadeId }'
+  );
+  assert.deepStrictEqual(h1.thunkCalls, ['sa-unread', 'sa-skew'], 'Should dispatch resolved Mxc markRead thunk');
+  assert.strictEqual(
+    h1.ctx.isConversationUnread(h1.storeState, 'sa-unread'),
+    false,
+    'Marked-read standalone conversation must immediately evaluate as read'
+  );
+  assert.strictEqual(
+    h1.ctx.isConversationUnread(h1.storeState, 'sa-skew'),
+    false,
+    'Clock-skew conversation must immediately evaluate as read via local read floor without bouncing back'
+  );
+  const flatAfterRead = h1.win.zCc({ groups: mixedGroups, groupBy: 'project', collapsedSectionHeaderIds: [] });
+  assert.strictEqual(
+    flatAfterRead.some((it) => it && it.id === 'section-unread'),
+    false,
+    'After marking read, section-unread must disappear and standalone convo must return to bottom'
+  );
+
+  // Local read floor must invalidate when a new message arrives OR user re-marks as unread
+  h1.storeState.trajectorySummaries.summaries['sa-skew'].lastModifiedTime = {
+    seconds: h1.nowSec + 200,
+    nanos: 0
+  };
+  assert.strictEqual(
+    h1.ctx.isConversationUnread(h1.storeState, 'sa-skew'),
+    true,
+    'Local read floor must auto-invalidate when lastModifiedTime advances'
+  );
+  h1.storeState.trajectorySummaries.summaries['sa-unread'].annotations.markedAsUnread = true;
+  assert.strictEqual(
+    h1.ctx.isConversationUnread(h1.storeState, 'sa-unread'),
+    true,
+    'Local read floor must auto-invalidate when markedAsUnread becomes true'
+  );
+
+  // Case B: Zero hooks (sPb/oPb/Mxc absent) + polluted window.Qcb=() => true -> pure JS fallback + 3-arg RPC fallback
+  const h2 = makeTestHarness({ withRealHooks: false, withThunk: false });
+  const hooks2 = h2.ctx.resolveHostHooks(true);
+  assert.strictEqual(hooks2.Qcb, null, 'Polluted window.Qcb must be rejected when real hook is absent');
+  assert.strictEqual(hooks2.Pcb, null, 'Polluted window.Pcb must be rejected when real hook is absent');
+  assert.strictEqual(h2.ctx.isConversationUnread(h2.storeState, 'sa-read'), false);
+  assert.strictEqual(h2.ctx.isConversationUnread(h2.storeState, 'sa-unread'), true);
+  assert.strictEqual(h2.ctx.isConversationUnread(h2.storeState, 'sa-idle-busy'), false);
+  assert.strictEqual(h2.ctx.isConversationUnread(h2.storeState, 'sa-archived'), false);
+
+  await h2.ctx.markConversationsAsRead(['sa-unread']);
+  assert.strictEqual(h2.annotationCalls.length, 1);
+  assert.strictEqual(h2.annotationCalls[0].args.length, 3, 'Fallback RPC must invoke 3-arg positional updateConversationAnnotations');
+  assert.strictEqual(h2.annotationCalls[0].cidOrObj, 'sa-unread');
+  assert.strictEqual(h2.annotationCalls[0].annotations.markedAsUnread, false);
+  assert.ok(h2.annotationCalls[0].annotations.lastUserViewTime && h2.annotationCalls[0].annotations.lastUserViewTime.seconds);
+  assert.strictEqual(h2.annotationCalls[0].merge, true);
+}
+
 async function main() {
   const fileCount = checkSyntax();
   checkConfigSchemaParity();
@@ -6278,6 +7219,9 @@ async function main() {
   checkHost2351CompatSuite();
   checkNativeRetryGuardSuite();
   checkHostUpgradeGovernanceSuite();
+  await checkPostUpdateAutoRelaunchSuite();
+  checkHost2360CompatSuite();
+  await checkUnreadAndStandalonePinFixSuite();
   const packedCount = checkPackagingHygiene();
   console.log(
     `[check] Verified ${fileCount} source files, config parity, security & account vault primitives, updater/i18n/compound guardrails, workbench/gateway isolation, P0+P1 release readiness suite, and ${packedCount} clean npm tarball files.`

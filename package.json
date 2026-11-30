@@ -1,9 +1,9 @@
 {
   "name": "agy-plus",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "agyPlus": {
     "minHostVersion": "2.30.0",
-    "testedHostVersion": "2.35.2"
+    "testedHostVersion": "2.36.0"
   },
   "description": "AGY+ (Unofficial) — Zero-Invasion Productivity Companion for Google Antigravity Desktop, CLI & Web",
   "author": "Ksss988",

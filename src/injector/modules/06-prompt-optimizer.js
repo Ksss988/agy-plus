@@ -37,20 +37,74 @@ function applyOptTooltip(el, text) {
   }
 }
 
-function ensureOptComposerRightSlot(rightGroup) {
+function isOptCollapsedFloatingCard(cardEl) {
+  if (!cardEl) return false;
+  if (typeof ctx.isCollapsedFloatingComposerCard === 'function') {
+    return ctx.isCollapsedFloatingComposerCard(cardEl);
+  }
+  return Boolean(
+    typeof cardEl.closest === 'function' &&
+      cardEl.closest('[data-testid="aux-pane-floating-composer"][data-mode="collapsed"]')
+  );
+}
+
+function isOptCompactComposerFooter(cardEl, footerEl) {
+  const inFloating = Boolean(
+    (typeof ctx.isFloatingComposerCard === 'function' && ctx.isFloatingComposerCard(cardEl)) ||
+      (cardEl &&
+        typeof cardEl.closest === 'function' &&
+        cardEl.closest('[data-testid="aux-pane-floating-composer"]'))
+  );
+  const w =
+    footerEl && typeof footerEl.getBoundingClientRect === 'function'
+      ? Math.round(footerEl.getBoundingClientRect().width || 0)
+      : 0;
+  return inFloating || (w > 0 && w < 580);
+}
+
+function resolveOptComposerCard(preferredCard) {
+  if (preferredCard && !isOptCollapsedFloatingCard(preferredCard)) return preferredCard;
+  if (typeof ctx.getActiveComposerCard === 'function') {
+    const active = ctx.getActiveComposerCard(preferredCard);
+    if (active) return active;
+  }
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const focused =
+    activeEl && typeof activeEl.closest === 'function'
+      ? activeEl.closest('.surface-composer-card')
+      : null;
+  if (focused && !isOptCollapsedFloatingCard(focused) && focused.querySelector('[data-lexical-editor="true"]')) {
+    return focused;
+  }
+  const cards =
+    typeof document !== 'undefined' && typeof document.querySelectorAll === 'function'
+      ? Array.from(document.querySelectorAll('.surface-composer-card'))
+      : [];
+  return (
+    cards.find((c) => !isOptCollapsedFloatingCard(c) && c.querySelector('[data-lexical-editor="true"]')) ||
+    null
+  );
+}
+
+function ensureOptComposerRightSlot(rightGroup, compact = false) {
   if (!rightGroup) return null;
   let slot = rightGroup.querySelector(`[data-agyplus-ext="${OPT_COMPOSER_RIGHT_SLOT_ATTR}"]`);
+  const nextCls = compact
+    ? 'inline-flex items-center gap-0.5 shrink-0'
+    : 'inline-flex items-center gap-1 shrink-0';
   if (!slot) {
     slot = document.createElement('div');
     slot.setAttribute('data-agyplus-ext', OPT_COMPOSER_RIGHT_SLOT_ATTR);
     slot.setAttribute('translate', 'no');
-    slot.className = 'inline-flex items-center gap-1 shrink-0';
+    slot.className = nextCls;
     const sendCluster = rightGroup.lastElementChild;
     if (sendCluster) {
       rightGroup.insertBefore(slot, sendCluster);
     } else {
       rightGroup.appendChild(slot);
     }
+  } else if (slot.className !== nextCls) {
+    slot.className = nextCls;
   }
   return slot;
 }
@@ -675,6 +729,7 @@ function showComposerToast(cardEl, message, isError = true, options = {}) {
   const toast = document.createElement('div');
   toast.setAttribute('data-agyplus-ext', OPTIMIZER_TOAST_ATTR);
   toast.setAttribute('data-browser-occluder', 'true');
+  toast.setAttribute('data-popover-popup', 'true');
   toast.setAttribute('role', isError ? 'alert' : 'status');
   toast.setAttribute('translate', 'no');
   toast.style.cssText = [
@@ -1308,6 +1363,21 @@ function syncBarVisualState(bar, ed) {
   if (restoreBtn.style.display !== nextRestoreDisplay) {
     restoreBtn.style.display = nextRestoreDisplay;
   }
+  const footer = cardEl ? cardEl.querySelector('.agy-composer-footer') : null;
+  const isCompact = isOptCompactComposerFooter(cardEl, footer);
+  const restoreLabelSpan = restoreBtn.querySelector('span');
+  if (restoreLabelSpan) {
+    const nextLabelDisplay = isCompact ? 'none' : '';
+    if (restoreLabelSpan.style.display !== nextLabelDisplay) {
+      restoreLabelSpan.style.display = nextLabelDisplay;
+    }
+  }
+  const nextRestoreCls = isCompact
+    ? 'inline-flex items-center justify-center rounded-full w-7 h-7 p-1.5 text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none'
+    : 'inline-flex items-center gap-1 rounded-full px-2 h-7 text-xs text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none';
+  if (restoreBtn.className !== nextRestoreCls) {
+    restoreBtn.className = nextRestoreCls;
+  }
   const nextRestoreTitle = optT('还原原始文本', 'Restore original prompt');
   applyOptTooltip(restoreBtn, nextRestoreTitle);
 
@@ -1434,6 +1504,14 @@ ctx.runPromptOptimizationForCard = async function runPromptOptimizationForCard(c
 };
 
 function mountBarOnComposerCard(cardEl) {
+  if (!cardEl || isOptCollapsedFloatingCard(cardEl)) {
+    if (cardEl && typeof cardEl.querySelectorAll === 'function') {
+      cardEl
+        .querySelectorAll(`[data-agyplus-ext="${OPTIMIZER_BAR_ATTR}"]`)
+        .forEach((el) => el.remove());
+    }
+    return;
+  }
   const ed = cardEl.querySelector('[data-lexical-editor="true"]');
   const footer = cardEl.querySelector('.agy-composer-footer');
   if (!ed || !footer) return;
@@ -1441,7 +1519,8 @@ function mountBarOnComposerCard(cardEl) {
   const rightGroup = footer.lastElementChild;
   if (!rightGroup) return;
 
-  const slot = ensureOptComposerRightSlot(rightGroup);
+  const isCompact = isOptCompactComposerFooter(cardEl, footer);
+  const slot = ensureOptComposerRightSlot(rightGroup, isCompact);
   if (!slot) return;
 
   let bar = footer.querySelector(`[data-agyplus-ext="${OPTIMIZER_BAR_ATTR}"]`);
@@ -1596,21 +1675,14 @@ ctx.ensurePromptOptimizerButtons = function ensurePromptOptimizerButtons() {
 
 ctx.triggerActivePromptOptimizer = function triggerActivePromptOptimizer() {
   if (ctx.state.promptOptimizerEnabled === false) return false;
-  const activeEl = document.activeElement;
-  let card =
-    activeEl && typeof activeEl.closest === 'function'
-      ? activeEl.closest('.surface-composer-card')
-      : null;
-  if (!card) {
-    card = document.querySelector('.surface-composer-card');
-  }
+  const card = resolveOptComposerCard();
   if (!card) return false;
   ctx.runPromptOptimizationForCard(card);
   return true;
 };
 
 ctx.extractActiveComposerText = function extractActiveComposerText(cardEl) {
-  const card = cardEl || document.querySelector('.surface-composer-card');
+  const card = resolveOptComposerCard(cardEl);
   if (!card) return '';
   const ed = card.querySelector('[data-lexical-editor="true"]');
   if (!ed) return '';
@@ -1621,7 +1693,7 @@ ctx.insertPromptIntoActiveComposer = function insertPromptIntoActiveComposer(
   textToInsert,
   options = {}
 ) {
-  const card = options.cardEl || document.querySelector('.surface-composer-card');
+  const card = resolveOptComposerCard(options.cardEl);
   if (!card) return false;
   const ed = card.querySelector('[data-lexical-editor="true"]');
   if (!ed) return false;

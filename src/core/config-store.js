@@ -137,6 +137,7 @@ const DEFAULT_CONFIG = {
   autoCheckUpdate: true,
   autoInstallUpdate: false,
   autoHealShortcuts: false,
+  autoRelaunchAfterUpdate: true,
   autoAcceptSafe: false,
   autoRetryInterrupted: false,
   nativeRetryGuardEnabled: false,
@@ -349,6 +350,7 @@ function normalizeConfig(raw = {}) {
   base.autoCheckUpdate = base.autoCheckUpdate !== false;
   base.autoInstallUpdate = Boolean(base.autoInstallUpdate);
   base.autoHealShortcuts = Boolean(base.autoHealShortcuts);
+  base.autoRelaunchAfterUpdate = base.autoRelaunchAfterUpdate !== false;
   base.chimeSoundPreset = ['harmonic', 'crystal', 'terminal'].includes(base.chimeSoundPreset)
     ? base.chimeSoundPreset
     : 'harmonic';

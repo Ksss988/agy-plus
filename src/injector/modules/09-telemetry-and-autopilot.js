@@ -2893,6 +2893,7 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
 
   const overlay = document.createElement('div');
   overlay.setAttribute('data-agyplus-ext', TELEMETRY_POPOVER_ATTR);
+  overlay.setAttribute('data-popover-popup', 'true');
   overlay.setAttribute('translate', 'no');
   overlay.style.cssText = 'position:fixed;inset:0;z-index:5125;-webkit-app-region:no-drag;';
 
@@ -3086,6 +3087,52 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
   });
 };
 
+function isTmCollapsedFloatingCard(cardEl) {
+  if (!cardEl) return false;
+  if (typeof ctx.isCollapsedFloatingComposerCard === 'function') {
+    return ctx.isCollapsedFloatingComposerCard(cardEl);
+  }
+  return Boolean(
+    typeof cardEl.closest === 'function' &&
+      cardEl.closest('[data-testid="aux-pane-floating-composer"][data-mode="collapsed"]')
+  );
+}
+
+function isTmFloatingCard(cardEl) {
+  if (!cardEl) return false;
+  if (typeof ctx.isFloatingComposerCard === 'function') {
+    return ctx.isFloatingComposerCard(cardEl);
+  }
+  return Boolean(
+    typeof cardEl.closest === 'function' &&
+      cardEl.closest('[data-testid="aux-pane-floating-composer"]')
+  );
+}
+
+function resolveTmActiveComposerCard(preferredCard) {
+  if (preferredCard && !isTmCollapsedFloatingCard(preferredCard)) return preferredCard;
+  if (typeof ctx.getActiveComposerCard === 'function') {
+    const active = ctx.getActiveComposerCard(preferredCard);
+    if (active) return active;
+  }
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const focused =
+    activeEl && typeof activeEl.closest === 'function'
+      ? activeEl.closest('.surface-composer-card')
+      : null;
+  if (focused && !isTmCollapsedFloatingCard(focused) && focused.querySelector('[data-lexical-editor="true"]')) {
+    return focused;
+  }
+  const cards =
+    typeof document !== 'undefined' && typeof document.querySelectorAll === 'function'
+      ? Array.from(document.querySelectorAll('.surface-composer-card'))
+      : [];
+  return (
+    cards.find((c) => !isTmCollapsedFloatingCard(c) && c.querySelector('[data-lexical-editor="true"]')) ||
+    null
+  );
+}
+
 ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
   if (ctx.state.nativePreviewMode || ctx.state.telemetryPillEnabled === false) {
     document
@@ -3105,11 +3152,29 @@ ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
 
   const cards = document.querySelectorAll('.surface-composer-card');
   for (const card of cards) {
+    if (isTmCollapsedFloatingCard(card)) {
+      card
+        .querySelectorAll(`[data-agyplus-ext="${TELEMETRY_PILL_ATTR}"]`)
+        .forEach((el) => el.remove());
+      continue;
+    }
     const footer = card.querySelector('.agy-composer-footer');
     if (!footer || !footer.firstElementChild) continue;
     // Coexist with 2.32.1 native right-side context-usage-indicator: telemetryPill mounts on leftGroup
     // and stays controlled solely by AGY+ telemetryPillEnabled.
     const leftGroup = footer.firstElementChild;
+    const isFloating = isTmFloatingCard(card);
+    const footerWidth =
+      typeof footer.getBoundingClientRect === 'function'
+        ? Math.round(footer.getBoundingClientRect().width || 0)
+        : 0;
+    const hideForUltraNarrow = footerWidth > 0 && footerWidth < 360;
+    const layoutMode =
+      footerWidth > 0 && footerWidth < 430
+        ? 'ring'
+        : isFloating || (footerWidth > 0 && footerWidth < 580)
+          ? 'compact'
+          : 'full';
 
     let pill = leftGroup.querySelector(`[data-agyplus-ext="${TELEMETRY_PILL_ATTR}"]`);
     if (pill && pill.getAttribute('data-agyplus-ver') !== 'v3') {
@@ -3138,21 +3203,34 @@ ctx.syncComposerTelemetryPill = function syncComposerTelemetryPill() {
       leftGroup.appendChild(pill);
     }
 
+    const nextDisplay = hideForUltraNarrow ? 'none' : '';
+    if (pill.style.display !== nextDisplay) {
+      pill.style.display = nextDisplay;
+    }
+    const nextPillCls =
+      layoutMode === 'full'
+        ? 'flex items-center h-7 gap-0.5 rounded-full px-1.5 text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none shrink-0 tabular-nums'
+        : 'flex items-center h-7 gap-0.5 rounded-full px-1 text-xs text-secondary-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer border-none bg-transparent outline-none select-none shrink-0 tabular-nums';
+    if (pill.className !== nextPillCls) {
+      pill.className = nextPillCls;
+    }
+
     const windowCap = data.maxContextTokens || DEFAULT_CONTEXT_WINDOW_CAP;
     const color = getContextPressureColor(data.contextTokens, windowCap);
     const ctxStr = data.contextTokens > 0 ? formatCompactTokens(data.contextTokens) : '0';
     const turnLabel = tmT(`${data.turnCount}轮`, `${data.turnCount}T`);
-    const nextSig = `${ctxStr}:${windowCap}:${turnLabel}:${color}:${ctx.state.language}:${ctx.state.colorMode || 'off'}`;
+    const nextSig = `${ctxStr}:${windowCap}:${turnLabel}:${color}:${ctx.state.language}:${ctx.state.colorMode || 'off'}:${layoutMode}`;
 
     if (pill.getAttribute('data-agyplus-sig') !== nextSig) {
       pill.setAttribute('data-agyplus-sig', nextSig);
-      pill.innerHTML = `${buildContextRingSvg(
-        data.contextTokens,
-        color,
-        13,
-        2.1,
-        windowCap
-      )}<span data-agyplus-part="ctx-val" style="color:${color};margin-left:2px;font-variant-numeric:tabular-nums;">${ctxStr}</span><span data-agyplus-part="turn-sep" class="opacity-45">·</span><span data-agyplus-part="turn-val" class="opacity-80" style="font-variant-numeric:tabular-nums;">${turnLabel}</span>`;
+      const ringHtml = buildContextRingSvg(data.contextTokens, color, 13, 2.1, windowCap);
+      if (layoutMode === 'ring') {
+        pill.innerHTML = ringHtml;
+      } else if (layoutMode === 'compact') {
+        pill.innerHTML = `${ringHtml}<span data-agyplus-part="ctx-val" style="color:${color};margin-left:2px;font-variant-numeric:tabular-nums;">${ctxStr}</span>`;
+      } else {
+        pill.innerHTML = `${ringHtml}<span data-agyplus-part="ctx-val" style="color:${color};margin-left:2px;font-variant-numeric:tabular-nums;">${ctxStr}</span><span data-agyplus-part="turn-sep" class="opacity-45">·</span><span data-agyplus-part="turn-val" class="opacity-80" style="font-variant-numeric:tabular-nums;">${turnLabel}</span>`;
+      }
     }
 
     const rawPct = Math.min(100, Math.round((data.contextTokens / windowCap) * 1000) / 10);
@@ -3701,7 +3779,7 @@ function extractSentPromptHistory() {
 }
 
 function restoreSentHistoryIntoComposer(cardEl, histItem) {
-  const card = cardEl || document.querySelector('.surface-composer-card');
+  const card = resolveTmActiveComposerCard(cardEl);
   const ed = card ? card.querySelector('[data-lexical-editor="true"]') : null;
   const lex = ed && ed.__lexicalEditor;
   if (
@@ -3974,6 +4052,7 @@ ctx.openSnippetsPopover = function openSnippetsPopover(anchorEl, cardEl, initial
 
   const overlay = document.createElement('div');
   overlay.setAttribute('data-agyplus-ext', SNIPPETS_POPOVER_ATTR);
+  overlay.setAttribute('data-popover-popup', 'true');
   overlay.setAttribute('translate', 'no');
   overlay.style.cssText = 'position:fixed;inset:0;z-index:5130;-webkit-app-region:no-drag;';
 
@@ -4622,22 +4701,34 @@ ctx.openSnippetsPopover = function openSnippetsPopover(anchorEl, cardEl, initial
 };
 
 function ensureComposerRightSlot(card) {
-  const footer = card ? card.querySelector('.agy-composer-footer') : null;
+  if (!card || isTmCollapsedFloatingCard(card)) return null;
+  const footer = card.querySelector('.agy-composer-footer');
   const rightGroup = footer ? footer.lastElementChild : null;
   if (!rightGroup) return null;
+
+  const footerWidth =
+    typeof footer.getBoundingClientRect === 'function'
+      ? Math.round(footer.getBoundingClientRect().width || 0)
+      : 0;
+  const isCompact = isTmFloatingCard(card) || (footerWidth > 0 && footerWidth < 580);
+  const nextCls = isCompact
+    ? 'inline-flex items-center gap-0.5 shrink-0'
+    : 'inline-flex items-center gap-1 shrink-0';
 
   let slot = rightGroup.querySelector(`[data-agyplus-ext="${COMPOSER_RIGHT_SLOT_ATTR}"]`);
   if (!slot) {
     slot = document.createElement('div');
     slot.setAttribute('data-agyplus-ext', COMPOSER_RIGHT_SLOT_ATTR);
     slot.setAttribute('translate', 'no');
-    slot.className = 'inline-flex items-center gap-1 shrink-0';
+    slot.className = nextCls;
     const sendCluster = rightGroup.lastElementChild;
     if (sendCluster) {
       rightGroup.insertBefore(slot, sendCluster);
     } else {
       rightGroup.appendChild(slot);
     }
+  } else if (slot.className !== nextCls) {
+    slot.className = nextCls;
   }
   return slot;
 }
@@ -4654,6 +4745,12 @@ ctx.syncPromptSnippetsButtons = function syncPromptSnippetsButtons() {
   const colorKey = isColorModeActive() ? 'color' : 'mono';
   const cards = document.querySelectorAll('.surface-composer-card');
   for (const card of cards) {
+    if (isTmCollapsedFloatingCard(card)) {
+      card
+        .querySelectorAll(`[data-agyplus-ext="${SNIPPETS_BTN_ATTR}"]`)
+        .forEach((el) => el.remove());
+      continue;
+    }
     const slot = ensureComposerRightSlot(card);
     if (!slot) continue;
 
@@ -4954,8 +5051,9 @@ function evaluateNativeRetryGuard(retryState, cfg = ctx.state) {
 ctx.evaluateNativeRetryGuard = evaluateNativeRetryGuard;
 
 function openNativeModelSelector(cardEl) {
+  const activeCard = resolveTmActiveComposerCard(cardEl);
   const seeds = [
-    cardEl,
+    activeCard,
     document.querySelector('[data-testid="conversation-view"]'),
     document.querySelector('.surface-composer-card')
   ].filter(Boolean);
@@ -4978,7 +5076,7 @@ function openNativeModelSelector(cardEl) {
     }
   }
 
-  const scope = cardEl || document.querySelector('.surface-composer-card') || document;
+  const scope = activeCard || document;
   const trigger =
     scope.querySelector('[data-testid="model-selector-trigger"]') ||
     scope.querySelector('button[aria-label*="Select model" i], button[aria-label*="选择模型"]');
@@ -5013,7 +5111,7 @@ function triggerNativeRetryResume(convoId, cardEl, options = {}) {
     }
   }
 
-  const card = cardEl || document.querySelector('.surface-composer-card');
+  const card = resolveTmActiveComposerCard(cardEl);
   if (!card) return false;
   if (document.querySelector('[data-testid="input-cancel-button"]')) return false;
 
@@ -5030,7 +5128,10 @@ function triggerNativeRetryResume(convoId, cardEl, options = {}) {
     const ok = ctx.insertPromptIntoActiveComposer(tmT('继续', 'Continue'), { cardEl: card });
     if (ok) {
       setTimeout(() => {
-        const liveCard = card.isConnected ? card : document.querySelector('.surface-composer-card');
+        const liveCard =
+          card.isConnected && !isTmCollapsedFloatingCard(card)
+            ? card
+            : resolveTmActiveComposerCard();
         if (!liveCard || document.querySelector('[data-testid="input-cancel-button"]')) return;
         const sendBtn = liveCard.querySelector('.agy-send-button:not(:disabled)');
         if (sendBtn) sendBtn.click();
@@ -5099,15 +5200,23 @@ function formatNativeRetryTripHeadline(trip) {
 }
 
 function syncNativeRetryGuardBanner(convoId) {
-  const card = document.querySelector('.surface-composer-card');
+  const card = resolveTmActiveComposerCard();
   const trip = convoId ? nativeRetryTrippedByConvo.get(convoId) : null;
-  if (!card || !trip || ctx.state.nativePreviewMode) {
+  if (!card || !trip || ctx.state.nativePreviewMode || isTmCollapsedFloatingCard(card)) {
     removeNativeRetryGuardBanners();
     return;
   }
 
+  // Remove stale retry guard banners on any other card (including collapsed floating pills)
+  document
+    .querySelectorAll(`[data-agyplus-ext="${NATIVE_RETRY_GUARD_BANNER_ATTR}"]`)
+    .forEach((el) => {
+      if (el.parentElement !== card) el.remove();
+    });
+
+  const isFloatingBanner = isTmFloatingCard(card);
   const tone = trip.phase === 'cooldown' ? tmTone('accent', true) : tmTone('warning', true);
-  const sig = `${convoId}:${trip.phase}:${trip.reason}:${trip.attempt}:${trip.remainingSec}:${trip.cooldownUsed}:${trip.cooldownExhausted ? 1 : 0}:${ctx.state.language}:${isColorModeActive() ? 1 : 0}`;
+  const sig = `${convoId}:${trip.phase}:${trip.reason}:${trip.attempt}:${trip.remainingSec}:${trip.cooldownUsed}:${trip.cooldownExhausted ? 1 : 0}:${ctx.state.language}:${isColorModeActive() ? 1 : 0}:${isFloatingBanner ? 1 : 0}`;
   let banner = card.querySelector(`[data-agyplus-ext="${NATIVE_RETRY_GUARD_BANNER_ATTR}"]`);
 
   if (banner && banner.getAttribute('data-agyplus-sig') === sig) {
@@ -5128,7 +5237,9 @@ function syncNativeRetryGuardBanner(convoId) {
   banner.setAttribute('role', 'status');
   banner.setAttribute('aria-live', 'polite');
   banner.setAttribute('translate', 'no');
-  banner.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 10px;margin:0 0 6px 0;border-radius:8px;border:1px solid ${tone.bd};background:${tone.bg};font-size:11.5px;line-height:1.35;font-variant-numeric:tabular-nums;`;
+  banner.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:${
+    isFloatingBanner ? '5px 8px' : '6px 10px'
+  };margin:0 0 6px 0;border-radius:8px;border:1px solid ${tone.bd};background:${tone.bg};font-size:11.5px;line-height:1.35;font-variant-numeric:tabular-nums;`;
 
   const left = document.createElement('div');
   left.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;flex:1;';
@@ -5357,7 +5468,7 @@ ctx.syncNativeRetryGuard = function syncNativeRetryGuard() {
           syncNativeRetryGuardBanner(convoId);
           return;
         }
-        const liveCard = document.querySelector('.surface-composer-card');
+        const liveCard = resolveTmActiveComposerCard();
         const resumed = triggerNativeRetryResume(convoId, liveCard, { isAuto: true });
         if (resumed) {
           nativeRetryTrippedByConvo.delete(convoId);

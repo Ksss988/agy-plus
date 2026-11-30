@@ -5,6 +5,79 @@ ctx.isInsideExt = function isInsideExt(node) {
   return Boolean(el.closest('[data-agyplus-ext]'));
 };
 
+// Antigravity v2.36.0+ Floating Composer Pill helpers (collapsed pill shares .surface-composer-card without Lexical/footer)
+ctx.isFloatingComposerCard = function isFloatingComposerCard(cardEl) {
+  if (!cardEl || typeof cardEl.closest !== 'function') return false;
+  return Boolean(cardEl.closest('[data-testid="aux-pane-floating-composer"]'));
+};
+
+ctx.isCollapsedFloatingComposerCard = function isCollapsedFloatingComposerCard(cardEl) {
+  if (!cardEl || typeof cardEl.closest !== 'function') return false;
+  return Boolean(cardEl.closest('[data-testid="aux-pane-floating-composer"][data-mode="collapsed"]'));
+};
+
+ctx.isEditableComposerCard = function isEditableComposerCard(cardEl) {
+  if (!cardEl || cardEl.nodeType !== 1) return false;
+  if (ctx.isCollapsedFloatingComposerCard(cardEl)) return false;
+  if (
+    typeof cardEl.closest === 'function' &&
+    cardEl.closest('[data-testid="aux-pane-floating-composer-presence"][data-visible="false"]')
+  ) {
+    return false;
+  }
+  return Boolean(
+    typeof cardEl.querySelector === 'function' && cardEl.querySelector('[data-lexical-editor="true"]')
+  );
+};
+
+function isComposerCardVisible(cardEl) {
+  if (!cardEl || cardEl.isConnected === false) return false;
+  if (typeof cardEl.getBoundingClientRect === 'function') {
+    const r = cardEl.getBoundingClientRect();
+    if (r && r.width > 0 && r.height > 0) return true;
+    // Allow synthetic/unit-test DOM nodes whose stubbed rect is 0x0 unless explicitly hidden
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      try {
+        const cs = window.getComputedStyle(cardEl);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+      } catch {}
+    }
+    if (r && r.width === 0 && r.height === 0 && typeof cardEl.offsetParent !== 'undefined') {
+      return cardEl.offsetParent !== null;
+    }
+  }
+  return true;
+}
+
+ctx.getActiveComposerCard = function getActiveComposerCard(preferredCard) {
+  if (preferredCard && ctx.isEditableComposerCard(preferredCard) && preferredCard.isConnected !== false) {
+    return preferredCard;
+  }
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  if (activeEl && typeof activeEl.closest === 'function') {
+    const activeCard = activeEl.closest('.surface-composer-card');
+    if (activeCard && ctx.isEditableComposerCard(activeCard)) {
+      return activeCard;
+    }
+  }
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') {
+    return null;
+  }
+  // Prefer visible expanded floating composer over backgrounded main pane composer when side panel is maximized
+  const expandedFloating = document.querySelector(
+    '[data-testid="aux-pane-floating-composer-presence"][data-visible="true"] [data-testid="aux-pane-floating-composer"][data-mode="expanded"] .surface-composer-card, [data-testid="aux-pane-floating-composer"][data-mode="expanded"] .surface-composer-card'
+  );
+  if (expandedFloating && ctx.isEditableComposerCard(expandedFloating) && isComposerCardVisible(expandedFloating)) {
+    return expandedFloating;
+  }
+  const cards = Array.from(document.querySelectorAll('.surface-composer-card')).filter((c) =>
+    ctx.isEditableComposerCard(c)
+  );
+  if (cards.length === 0) return null;
+  const visible = cards.find((c) => isComposerCardVisible(c));
+  return visible || cards[0];
+};
+
 function safeCall(label, fn) {
   try {
     return fn();
@@ -185,7 +258,8 @@ ctx.boot = function boot() {
       }
       const tEl = e.target && e.target.nodeType === 1 ? e.target : e.target?.parentElement;
       const lexEl = tEl && tEl.closest ? tEl.closest('[data-lexical-editor="true"]') : null;
-      if (lexEl && lexEl.closest('.surface-composer-card')) {
+      const composerCard = lexEl && lexEl.closest ? lexEl.closest('.surface-composer-card') : null;
+      if (lexEl && composerCard && !ctx.isCollapsedFloatingComposerCard(composerCard)) {
         const hasOpenPopup = Boolean(
           document.querySelector(
             '[role="listbox"], [data-testid*="typeahead"], [data-testid*="autocomplete"], [data-testid*="slash-menu"]'
@@ -231,7 +305,8 @@ ctx.boot = function boot() {
     }
     if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyQ') {
       if (ctx.state.draftQueueEnabled !== false && typeof ctx.enqueueCurrentComposerDraft === 'function') {
-        if (ctx.enqueueCurrentComposerDraft()) {
+        const activeCard = ctx.getActiveComposerCard();
+        if (ctx.enqueueCurrentComposerDraft(activeCard || undefined)) {
           e.preventDefault();
           e.stopPropagation();
           return;
@@ -248,12 +323,15 @@ ctx.boot = function boot() {
     }
     if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyS' || e.code === 'KeyH')) {
       if (ctx.state.promptSnippetsEnabled !== false && typeof ctx.openSnippetsPopover === 'function') {
-        const btn = document.querySelector('[data-agyplus-ext="prompt-snippets-btn"]');
-        const card = btn ? btn.closest('.surface-composer-card') : document.querySelector('.surface-composer-card');
-        if (card) {
+        const card = ctx.getActiveComposerCard();
+        const btn =
+          (card && card.querySelector('[data-agyplus-ext="prompt-snippets-btn"]')) ||
+          document.querySelector('[data-agyplus-ext="prompt-snippets-btn"]');
+        const resolvedCard = card || (btn ? btn.closest('.surface-composer-card') : null);
+        if (resolvedCard && !ctx.isCollapsedFloatingComposerCard(resolvedCard)) {
           e.preventDefault();
           e.stopPropagation();
-          ctx.openSnippetsPopover(btn, card, e.code === 'KeyH' ? 'history' : 'snippets');
+          ctx.openSnippetsPopover(btn, resolvedCard, e.code === 'KeyH' ? 'history' : 'snippets');
           return;
         }
         return;

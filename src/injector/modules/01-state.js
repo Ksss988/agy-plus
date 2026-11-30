@@ -110,6 +110,12 @@ if (window.__AGYPLUS_UPD_INTERVAL__) {
   delete window.__AGYPLUS_UPD_INTERVAL__;
 }
 
+if (window.__AGYPLUS_UPDATE_RELOAD_TIMER__) {
+  clearInterval(window.__AGYPLUS_UPDATE_RELOAD_TIMER__);
+  clearTimeout(window.__AGYPLUS_UPDATE_RELOAD_TIMER__);
+  delete window.__AGYPLUS_UPDATE_RELOAD_TIMER__;
+}
+
 if (window.__AGYPLUS_ACCOUNT_OAUTH_TIMER__) {
   clearInterval(window.__AGYPLUS_ACCOUNT_OAUTH_TIMER__);
   delete window.__AGYPLUS_ACCOUNT_OAUTH_TIMER__;
@@ -143,6 +149,22 @@ if (window.__AGYPLUS_NATIVE_RETRY_COOLDOWN_INTERVAL__) {
 if (window.__AGYPLUS_TM_ESC_HANDLER__) {
   window.removeEventListener('keydown', window.__AGYPLUS_TM_ESC_HANDLER__, true);
   delete window.__AGYPLUS_TM_ESC_HANDLER__;
+}
+
+if (typeof window.__AGYPLUS_UNREAD_STORE_UNSUB__ === 'function') {
+  try {
+    window.__AGYPLUS_UNREAD_STORE_UNSUB__();
+  } catch {}
+  delete window.__AGYPLUS_UNREAD_STORE_UNSUB__;
+}
+
+if (typeof window.__AGYPLUS_UNREAD_FOCUS_HANDLER__ === 'function') {
+  window.removeEventListener('focus', window.__AGYPLUS_UNREAD_FOCUS_HANDLER__);
+  delete window.__AGYPLUS_UNREAD_FOCUS_HANDLER__;
+}
+
+if (window.__AGYPLUS_HOST_HOOKS__ && typeof window.__AGYPLUS_HOST_HOOKS__ === 'object') {
+  window.__AGYPLUS_HOST_HOOKS__.scannedAt = 0;
 }
 
 if (Array.isArray(window.__AGYPLUS_OPT_CLEANUPS__)) {
@@ -274,6 +296,7 @@ function hydrateState() {
     autoCheckUpdate: true,
     autoInstallUpdate: false,
     autoHealShortcuts: false,
+    autoRelaunchAfterUpdate: true,
     chimeSoundPreset: 'harmonic',
     language: 'zh-CN',
     bridgePort: 47835,
@@ -364,6 +387,7 @@ function hydrateState() {
   merged.autoCheckUpdate = merged.autoCheckUpdate !== false;
   merged.autoInstallUpdate = Boolean(merged.autoInstallUpdate);
   merged.autoHealShortcuts = Boolean(merged.autoHealShortcuts);
+  merged.autoRelaunchAfterUpdate = merged.autoRelaunchAfterUpdate !== false;
   merged.chimeSoundPreset = ['harmonic', 'crystal', 'terminal'].includes(merged.chimeSoundPreset)
     ? merged.chimeSoundPreset
     : 'harmonic';
@@ -399,7 +423,41 @@ ctx.SVG_DEFS_ID = SVG_DEFS_ID;
 ctx.DEFAULT_LABS = DEFAULT_LABS;
 ctx.clampInt = clampInt;
 ctx.clampStep = clampStep;
+const nextBootSeq = (Number(window.__AGYPLUS_BOOT_SEQ__) || 0) + 1;
+window.__AGYPLUS_BOOT_SEQ__ = nextBootSeq;
+ctx.bootSeq = nextBootSeq;
 ctx.appVersion = String(bootstrap.appVersion || '').replace(/^[vV]/, '').trim() || '0.1.0';
+if (window.__AGYPLUS_UPDATE_CACHE__ && typeof window.__AGYPLUS_UPDATE_CACHE__ === 'object') {
+  const prevUpd = window.__AGYPLUS_UPDATE_CACHE__;
+  const applySeq = Number(prevUpd.applyBootSeq) || 0;
+  const targetVer = String(prevUpd.updatedVersion || prevUpd.latestVersion || '')
+    .replace(/^[vV]/, '')
+    .trim();
+  const bootedAfterApply =
+    Boolean(prevUpd.applyDone || prevUpd.applying) &&
+    (applySeq === 0 || nextBootSeq > applySeq || (Boolean(targetVer) && targetVer === ctx.appVersion));
+  if (bootedAfterApply) {
+    window.__AGYPLUS_UPDATE_CACHE__ = {
+      ...prevUpd,
+      ok: true,
+      currentVersion: ctx.appVersion,
+      latestVersion: ctx.appVersion,
+      hasUpdate: false,
+      applying: false,
+      applyDone: false,
+      restarting: false,
+      applyReloadTimedOut: false,
+      feedbackError: '',
+      message: '',
+      checkedAt: Date.now()
+    };
+  } else if (ctx.appVersion && prevUpd.currentVersion && prevUpd.currentVersion !== ctx.appVersion) {
+    window.__AGYPLUS_UPDATE_CACHE__ = {
+      ...prevUpd,
+      currentVersion: ctx.appVersion
+    };
+  }
+}
 ctx.state = hydrateState();
 ctx.state.nativePreviewMode = Boolean(window.__AGYPLUS_NATIVE_PREVIEW__);
 window.__AGYPLUS_REVISION__ = ctx.state.revision || '0.1.0';
@@ -631,6 +689,8 @@ ctx.persistState = function persistState(patch = {}, notifyBridge = true) {
   ctx.state.githubRepo = normalizeGithubRepo(ctx.state.githubRepo);
   ctx.state.autoCheckUpdate = ctx.state.autoCheckUpdate !== false;
   ctx.state.autoInstallUpdate = Boolean(ctx.state.autoInstallUpdate);
+  ctx.state.autoHealShortcuts = Boolean(ctx.state.autoHealShortcuts);
+  ctx.state.autoRelaunchAfterUpdate = ctx.state.autoRelaunchAfterUpdate !== false;
   if ('githubRepo' in patch) {
     patch = { ...patch, githubRepo: ctx.state.githubRepo };
   }
@@ -1544,6 +1604,53 @@ function refreshProjectPinItemsInList(items, fallbackCascadeId) {
 
 const MINIFIED_HOOK_KEY_RE = /^[A-Za-z_$][A-Za-z0-9_$]{0,4}$/;
 
+function isCtxMenuBuilderFn(v, s) {
+  return (
+    typeof v === 'function' &&
+    v.length >= 2 &&
+    s.length < 2400 &&
+    s.includes('-sub') &&
+    (s.includes('.submenu=') || s.includes('accelerator:')) &&
+    !s.includes('custom-context-menu')
+  );
+}
+
+function isUnreadSelectorFn(v, s) {
+  return (
+    typeof v === 'function' &&
+    v.length >= 3 &&
+    v.length <= 6 &&
+    s.length > 40 &&
+    s.length < 1800 &&
+    s.includes('markedAsUnread') &&
+    (s.includes('serverUnread') ||
+      s.includes('archived') ||
+      (s.includes('summaries[') && s.includes('notFullyIdle')))
+  );
+}
+
+function isUnreadSummaryFn(v, s) {
+  return (
+    typeof v === 'function' &&
+    v.length === 2 &&
+    s.length > 30 &&
+    s.length < 1500 &&
+    s.includes('markedAsUnread') &&
+    !s.includes('serverUnread') &&
+    !s.includes('summaries[') &&
+    (s.includes('lastModifiedTime') || s.includes('lastUserInputTime')) &&
+    (s.includes('seconds') || s.includes('nanos'))
+  );
+}
+
+function isConvoMenuFn(v, s) {
+  return (
+    typeof v === 'function' &&
+    s.includes('conversation-rename-menu-item') &&
+    (s.includes('conversation-pin-menu-item') || s.includes('conversation-delete-menu-item'))
+  );
+}
+
 ctx.resolveHostHooks = function resolveHostHooks(forceRescan = false) {
   const cache =
     !forceRescan && window.__AGYPLUS_HOST_HOOKS__ && typeof window.__AGYPLUS_HOST_HOOKS__ === 'object'
@@ -1558,38 +1665,78 @@ ctx.resolveHostHooks = function resolveHostHooks(forceRescan = false) {
     }
   };
 
-  // Fast-path checks on canonical minified identifiers first
-  if (!cache.RYa && typeof window.RYa === 'function') {
-    const s = fnSrc(window.__AGYPLUS_ORIG_CTX_MENU_BUILDER__ || window.RYa);
-    if (
-      window.RYa.__agyplusWrapped ||
-      (s.includes('-sub') && (s.includes('.submenu=') || s.includes('accelerator:')) && !s.includes('custom-context-menu'))
-    ) {
-      cache.RYa = { name: 'RYa', fn: window.__AGYPLUS_ORIG_CTX_MENU_BUILDER__ || window.RYa };
+  // Validate previously cached entries against strict behavioral signatures (and captured real names)
+  if (
+    cache.RYa &&
+    (!cache.RYa.fn ||
+      !isCtxMenuBuilderFn(cache.RYa.fn, fnSrc(cache.RYa.fn)) ||
+      (window.__AGYPLUS_CTX_MENU_BUILDER_NAME__ &&
+        cache.RYa.name !== window.__AGYPLUS_CTX_MENU_BUILDER_NAME__))
+  ) {
+    cache.RYa = null;
+  }
+  if (cache.Qcb && (!cache.Qcb.fn || !isUnreadSelectorFn(cache.Qcb.fn, fnSrc(cache.Qcb.fn)))) {
+    cache.Qcb = null;
+  }
+  if (cache.Pcb && (!cache.Pcb.fn || !isUnreadSummaryFn(cache.Pcb.fn, fnSrc(cache.Pcb.fn)))) {
+    cache.Pcb = null;
+  }
+  if (
+    cache.IDc &&
+    (!cache.IDc.fn ||
+      !isConvoMenuFn(cache.IDc.fn, fnSrc(cache.IDc.fn)) ||
+      (window.__AGYPLUS_CONVO_MENU_FN_NAME__ &&
+        cache.IDc.name !== window.__AGYPLUS_CONVO_MENU_FN_NAME__))
+  ) {
+    cache.IDc = null;
+  }
+
+  // Restore already-wrapped originals by their real captured global name first
+  if (
+    !cache.RYa &&
+    window.__AGYPLUS_CTX_MENU_BUILDER_NAME__ &&
+    typeof window.__AGYPLUS_ORIG_CTX_MENU_BUILDER__ === 'function' &&
+    isCtxMenuBuilderFn(
+      window.__AGYPLUS_ORIG_CTX_MENU_BUILDER__,
+      fnSrc(window.__AGYPLUS_ORIG_CTX_MENU_BUILDER__)
+    )
+  ) {
+    cache.RYa = {
+      name: window.__AGYPLUS_CTX_MENU_BUILDER_NAME__,
+      fn: window.__AGYPLUS_ORIG_CTX_MENU_BUILDER__
+    };
+  }
+  if (
+    !cache.IDc &&
+    window.__AGYPLUS_CONVO_MENU_FN_NAME__ &&
+    typeof window.__AGYPLUS_ORIG_CONVO_MENU_FN__ === 'function' &&
+    isConvoMenuFn(window.__AGYPLUS_ORIG_CONVO_MENU_FN__, fnSrc(window.__AGYPLUS_ORIG_CONVO_MENU_FN__))
+  ) {
+    cache.IDc = {
+      name: window.__AGYPLUS_CONVO_MENU_FN_NAME__,
+      fn: window.__AGYPLUS_ORIG_CONVO_MENU_FN__
+    };
+  }
+
+  // Fast-path checks on historical identifier hints (strictly verified against own source only)
+  if (!cache.RYa && typeof window.RYa === 'function' && !window.RYa.__agyplusWrapped) {
+    if (isCtxMenuBuilderFn(window.RYa, fnSrc(window.RYa))) {
+      cache.RYa = { name: 'RYa', fn: window.RYa };
     }
   }
-  if (!cache.Qcb && typeof window.Qcb === 'function') {
-    const s = fnSrc(window.Qcb);
-    if (s.includes('markedAsUnread') || s.includes('serverUnread')) {
+  if (!cache.Qcb && typeof window.Qcb === 'function' && !window.Qcb.__agyplusWrapped) {
+    if (isUnreadSelectorFn(window.Qcb, fnSrc(window.Qcb))) {
       cache.Qcb = { name: 'Qcb', fn: window.Qcb };
     }
   }
-  if (!cache.Pcb && typeof window.Pcb === 'function') {
-    const s = fnSrc(window.Pcb);
-    if (
-      s.length < 1600 &&
-      s.includes('markedAsUnread') &&
-      !s.includes('serverUnread') &&
-      (s.includes('lastModifiedTime') || s.includes('lastUserInputTime')) &&
-      (s.includes('seconds') || s.includes('nanos'))
-    ) {
+  if (!cache.Pcb && typeof window.Pcb === 'function' && !window.Pcb.__agyplusWrapped) {
+    if (isUnreadSummaryFn(window.Pcb, fnSrc(window.Pcb))) {
       cache.Pcb = { name: 'Pcb', fn: window.Pcb };
     }
   }
-  if (!cache.IDc && typeof window.IDc === 'function') {
-    const s = fnSrc(window.__AGYPLUS_ORIG_CONVO_MENU_FN__ || window.IDc);
-    if (window.IDc.__agyplusWrapped || s.includes('conversation-rename-menu-item')) {
-      cache.IDc = { name: 'IDc', fn: window.__AGYPLUS_ORIG_CONVO_MENU_FN__ || window.IDc };
+  if (!cache.IDc && typeof window.IDc === 'function' && !window.IDc.__agyplusWrapped) {
+    if (isConvoMenuFn(window.IDc, fnSrc(window.IDc))) {
+      cache.IDc = { name: 'IDc', fn: window.IDc };
     }
   }
 
@@ -1610,39 +1757,13 @@ ctx.resolveHostHooks = function resolveHostHooks(forceRescan = false) {
         const s = fnSrc(v);
         if (!s || s.length > 8500) continue;
 
-        if (
-          !cache.RYa &&
-          v.length >= 2 &&
-          s.length < 2400 &&
-          s.includes('-sub') &&
-          (s.includes('.submenu=') || s.includes('accelerator:')) &&
-          !s.includes('custom-context-menu')
-        ) {
+        if (!cache.RYa && isCtxMenuBuilderFn(v, s)) {
           cache.RYa = { name: k, fn: v };
-        } else if (
-          !cache.Qcb &&
-          v.length >= 3 &&
-          v.length <= 6 &&
-          s.length < 1800 &&
-          s.includes('markedAsUnread') &&
-          (s.includes('serverUnread') || s.includes('archived'))
-        ) {
+        } else if (!cache.Qcb && isUnreadSelectorFn(v, s)) {
           cache.Qcb = { name: k, fn: v };
-        } else if (
-          !cache.Pcb &&
-          v.length === 2 &&
-          s.length < 1500 &&
-          s.includes('markedAsUnread') &&
-          !s.includes('serverUnread') &&
-          (s.includes('lastModifiedTime') || s.includes('lastUserInputTime')) &&
-          (s.includes('seconds') || s.includes('nanos'))
-        ) {
+        } else if (!cache.Pcb && isUnreadSummaryFn(v, s)) {
           cache.Pcb = { name: k, fn: v };
-        } else if (
-          !cache.IDc &&
-          s.includes('conversation-rename-menu-item') &&
-          (s.includes('conversation-pin-menu-item') || s.includes('conversation-delete-menu-item'))
-        ) {
+        } else if (!cache.IDc && isConvoMenuFn(v, s)) {
           cache.IDc = { name: k, fn: v };
         }
 
@@ -1921,6 +2042,129 @@ ctx.reconcileWcvBrowserHoles = function reconcileWcvBrowserHoles(graceMs = 600) 
   }
 };
 
+function getLocalReadFloorMap() {
+  if (!(window.__AGYPLUS_LOCAL_READ_FLOORS__ instanceof Map)) {
+    window.__AGYPLUS_LOCAL_READ_FLOORS__ = new Map();
+  }
+  return window.__AGYPLUS_LOCAL_READ_FLOORS__;
+}
+
+function readTimestampSeconds(ts) {
+  if (!ts || typeof ts !== 'object') return 0;
+  const sec = Number(ts.seconds != null ? ts.seconds : 0);
+  if (!Number.isFinite(sec) || sec <= 0) return 0;
+  const nanos = Number(ts.nanos != null ? ts.nanos : 0);
+  return Number.isFinite(nanos) && nanos > 0 ? sec + Math.round(nanos / 1e6) / 1000 : sec;
+}
+
+ctx.recordLocalReadFloor = function recordLocalReadFloor(cid, summary) {
+  if (!cid) return;
+  const modSec = Number(
+    summary && summary.lastModifiedTime && summary.lastModifiedTime.seconds != null
+      ? summary.lastModifiedTime.seconds
+      : 0
+  );
+  const modNanos = Number(
+    summary && summary.lastModifiedTime && summary.lastModifiedTime.nanos != null
+      ? summary.lastModifiedTime.nanos
+      : 0
+  );
+  const safeModSec = Number.isFinite(modSec) ? modSec : 0;
+  const floorSec = Math.max(Date.now() / 1000, safeModSec > 0 ? safeModSec + 1 : 0);
+  getLocalReadFloorMap().set(String(cid), {
+    modSec: safeModSec,
+    modNanos: Number.isFinite(modNanos) ? modNanos : 0,
+    floorSec,
+    markedAt: Date.now()
+  });
+};
+
+ctx.getEffectiveLocalViewedSec = function getEffectiveLocalViewedSec(cid, summary, rawLocalViewedSec) {
+  const baseSec = Number(rawLocalViewedSec) || 0;
+  if (!cid) return baseSec;
+  const map = getLocalReadFloorMap();
+  const key = String(cid);
+  const rec = map.get(key);
+  if (!rec) return baseSec;
+  if (summary && summary.annotations && summary.annotations.markedAsUnread === true) {
+    map.delete(key);
+    return baseSec;
+  }
+  if (summary && summary.lastModifiedTime) {
+    const curModSec = Number(summary.lastModifiedTime.seconds != null ? summary.lastModifiedTime.seconds : 0);
+    const curModNanos = Number(summary.lastModifiedTime.nanos != null ? summary.lastModifiedTime.nanos : 0);
+    if (
+      (Number.isFinite(curModSec) && curModSec !== rec.modSec) ||
+      (Number.isFinite(curModNanos) && curModNanos !== rec.modNanos)
+    ) {
+      map.delete(key);
+      return baseSec;
+    }
+  }
+  return Math.max(baseSec, rec.floorSec || 0);
+};
+
+// Unified unread evaluator: uses signature-verified host hooks + native-equivalent pure-JS fallback
+// (never falls back to unverified raw minified window symbols like window.Qcb / window.Pcb)
+ctx.isConversationUnread = function isConversationUnread(st, cid, fallbackSummary, opts = {}) {
+  if (!cid) return false;
+  const traj = st && st.trajectorySummaries;
+  const summaries = (traj && traj.summaries) || {};
+  const indexes = (traj && traj.indexes) || {};
+  const sum = summaries[cid] || fallbackSummary;
+  if (!sum) return false;
+  if (sum.annotations && (sum.annotations.archived || sum.annotations.deleted)) return false;
+  if (
+    sum.trajectoryMetadata &&
+    sum.trajectoryMetadata.sourceMetadata &&
+    sum.trajectoryMetadata.sourceMetadata.hideFromConversationList
+  ) {
+    return false;
+  }
+  if (indexes.topLevel && !indexes.topLevel[cid]) return false;
+
+  const localTimes = (st && st.conversation && st.conversation.localLastViewedTimes) || {};
+  const activeCid =
+    opts && opts.activeCid !== undefined ? opts.activeCid : ctx.getActiveCascadeId(st) || null;
+  const hasFocus =
+    opts && opts.hasFocus !== undefined
+      ? Boolean(opts.hasFocus)
+      : typeof document.hasFocus === 'function'
+      ? document.hasFocus()
+      : true;
+  const effectiveLocalSec = ctx.getEffectiveLocalViewedSec(cid, sum, localTimes[cid]);
+  const localArg = effectiveLocalSec > 0 ? effectiveLocalSec : undefined;
+
+  const hostHooks = opts && opts.hostHooks ? opts.hostHooks : ctx.resolveHostHooks();
+  const qcbFn = hostHooks && hostHooks.Qcb && typeof hostHooks.Qcb.fn === 'function' ? hostHooks.Qcb.fn : null;
+  const pcbFn = hostHooks && hostHooks.Pcb && typeof hostHooks.Pcb.fn === 'function' ? hostHooks.Pcb.fn : null;
+
+  if (qcbFn && traj && traj.summaries && traj.summaries[cid]) {
+    try {
+      return Boolean(qcbFn(traj, cid, cid === activeCid, localArg, hasFocus));
+    } catch {}
+  }
+
+  if (sum.notFullyIdle) return false;
+  if (sum.annotations && sum.annotations.markedAsUnread) return true;
+  if (cid === activeCid && hasFocus) return false;
+  if (indexes.serverUnread && !indexes.serverUnread[cid]) return false;
+
+  if (pcbFn) {
+    try {
+      return Boolean(pcbFn(sum, localArg));
+    } catch {}
+  }
+
+  const modSec = Number(
+    sum.lastModifiedTime && sum.lastModifiedTime.seconds != null ? sum.lastModifiedTime.seconds : 0
+  );
+  if (!Number.isFinite(modSec) || modSec <= 0) return false;
+  const lastViewSec = readTimestampSeconds(sum.annotations && sum.annotations.lastUserViewTime);
+  if (!(modSec > lastViewSec)) return false;
+  return modSec > effectiveLocalSec;
+};
+
 ctx.collectUnreadConversations = function collectUnreadConversations(groups) {
   const unreadSet = new Set();
   const unreadItems = [];
@@ -1933,47 +2177,17 @@ ctx.collectUnreadConversations = function collectUnreadConversations(groups) {
     if (store && typeof store.getState === 'function') st = store.getState();
   } catch {}
   const summaries = (st && st.trajectorySummaries && st.trajectorySummaries.summaries) || {};
-  const localTimes = (st && st.conversation && st.conversation.localLastViewedTimes) || {};
   const activeCid = ctx.getActiveCascadeId(st) || null;
   const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
-
   const hostHooks = ctx.resolveHostHooks();
-  const qcbFn = (hostHooks.Qcb && hostHooks.Qcb.fn) || window.Qcb;
-  const pcbFn = (hostHooks.Pcb && hostHooks.Pcb.fn) || window.Pcb;
-
-  const checkCidUnread = (cid, fallbackSummary) => {
-    if (!cid) return false;
-    const sum = summaries[cid] || fallbackSummary;
-    if (!sum || (sum.annotations && sum.annotations.archived)) return false;
-    if (typeof qcbFn === 'function' && st && st.trajectorySummaries) {
-      try {
-        return Boolean(
-          qcbFn(st.trajectorySummaries, cid, cid === activeCid, localTimes[cid], hasFocus)
-        );
-      } catch {}
-    }
-    if (sum.annotations && sum.annotations.markedAsUnread) return true;
-    const serverUnread =
-      st &&
-      st.trajectorySummaries &&
-      st.trajectorySummaries.indexes &&
-      st.trajectorySummaries.indexes.serverUnread;
-    if (serverUnread && !serverUnread[cid]) return false;
-    if (typeof pcbFn === 'function') {
-      try {
-        if (cid === activeCid && hasFocus) return false;
-        return Boolean(pcbFn(sum, localTimes[cid]));
-      } catch {}
-    }
-    return false;
-  };
+  const evalOpts = { activeCid, hasFocus, hostHooks };
 
   if (Array.isArray(groups)) {
     for (const g of groups) {
       if (!g || g.id !== 'standalone' || !Array.isArray(g.items)) continue;
       for (const item of g.items) {
         if (!item || !item.cascadeId || unreadSet.has(item.cascadeId)) continue;
-        if (checkCidUnread(item.cascadeId, item.summary)) {
+        if (ctx.isConversationUnread(st, item.cascadeId, item.summary, evalOpts)) {
           unreadSet.add(item.cascadeId);
           unreadItems.push(item);
         }
@@ -2013,27 +2227,18 @@ ctx.ensureUnreadStoreSubscription = function ensureUnreadStoreSubscription() {
       const st = store.getState();
       if (!st || !st.trajectorySummaries || !st.trajectorySummaries.summaries) return '';
       const summaries = st.trajectorySummaries.summaries;
-      const localTimes = (st.conversation && st.conversation.localLastViewedTimes) || {};
       const activeCid = ctx.getActiveCascadeId(st) || null;
       const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
-      const hooks = ctx.resolveHostHooks();
-      const qcbFn = (hooks.Qcb && hooks.Qcb.fn) || window.Qcb;
+      const hostHooks = ctx.resolveHostHooks();
+      const evalOpts = { activeCid, hasFocus, hostHooks };
       const indexes = st.trajectorySummaries.indexes || {};
       const ids = [];
       for (const cid of Object.keys(summaries)) {
         const sum = summaries[cid];
-        if (!sum || (sum.annotations && sum.annotations.archived)) continue;
-        let isU = false;
-        if (typeof qcbFn === 'function') {
-          try {
-            isU = Boolean(
-              qcbFn(st.trajectorySummaries, cid, cid === activeCid, localTimes[cid], hasFocus)
-            );
-          } catch {}
-        } else if (sum.annotations && sum.annotations.markedAsUnread) {
-          isU = true;
+        if (!sum || (sum.annotations && (sum.annotations.archived || sum.annotations.deleted))) continue;
+        if (ctx.isConversationUnread(st, cid, sum, evalOpts)) {
+          ids.push(`u:${cid}`);
         }
-        if (isU) ids.push(`u:${cid}`);
         if (!sum.killed) {
           const wLen = Array.isArray(sum.waitingSteps) ? sum.waitingSteps.length : 0;
           if (wLen > 0 || (indexes.hasWaitingSteps && indexes.hasWaitingSteps[cid])) {
@@ -2069,6 +2274,7 @@ ctx.ensureUnreadStoreSubscription = function ensureUnreadStoreSubscription() {
       lastUnreadSig = nextSig;
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
+        debounceTimer = null;
         if (typeof ctx.refreshSidebarConvoList === 'function') {
           ctx.refreshSidebarConvoList();
         }
@@ -2079,7 +2285,14 @@ ctx.ensureUnreadStoreSubscription = function ensureUnreadStoreSubscription() {
     }
   };
 
-  window.__AGYPLUS_UNREAD_STORE_UNSUB__ = store.subscribe(checkAndRefresh);
+  const rawUnsub = store.subscribe(checkAndRefresh);
+  window.__AGYPLUS_UNREAD_STORE_UNSUB__ = () => {
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (typeof rawUnsub === 'function') rawUnsub();
+  };
   window.__AGYPLUS_UNREAD_FOCUS_HANDLER__ = checkAndRefresh;
   window.addEventListener('focus', checkAndRefresh);
 };
@@ -2091,7 +2304,10 @@ ctx.installSidebarConvoLimitHook = function installSidebarConvoLimitHook() {
   if (!origFn || !fnName) {
     if (
       typeof window.FQb === 'function' &&
-      Function.prototype.toString.call(window.FQb).includes('show-more-')
+      !window.FQb.__agyplusWrapped &&
+      !window.FQb.__agyplusWcvGetterWrapped &&
+      Function.prototype.toString.call(window.FQb).includes('show-more-') &&
+      Function.prototype.toString.call(window.FQb).includes('See all (')
     ) {
       fnName = 'FQb';
       origFn = window.FQb;
@@ -2183,11 +2399,16 @@ ctx.installSidebarConvoLimitHook = function installSidebarConvoLimitHook() {
     const insertUnreadSectionIfNeeded = () => {
       if (unreadSectionInserted) return;
       unreadSectionInserted = true;
-      const collapsedSet =
-        a.collapsedSections && typeof a.collapsedSections.has === 'function'
-          ? a.collapsedSections
-          : new Set();
-      const isUnreadCollapsed = collapsedSet.has('unread');
+      const isSectionCollapsed = (id) => {
+        if (a.collapsedSections && typeof a.collapsedSections.has === 'function') {
+          if (a.collapsedSections.has(id)) return true;
+        }
+        const hdr = a.collapsedSectionHeaderIds;
+        if (Array.isArray(hdr)) return hdr.includes(id);
+        if (hdr && typeof hdr === 'object') return Boolean(hdr[id]);
+        return false;
+      };
+      const isUnreadCollapsed = isSectionCollapsed('unread');
       out.push({
         type: 'section-header',
         id: 'section-unread',
@@ -2588,8 +2809,10 @@ ctx.ensureLateHostHooksReady = function ensureLateHostHooksReady(forceRescan = f
   const hadQx = Boolean(window.__AGYPLUS_QX_FN_NAME__);
   const hadP4 = Boolean(window.__AGYPLUS_P4_FN_NAME__);
   const hadCtxMenu = Boolean(window.__AGYPLUS_CTX_MENU_BUILDER_NAME__);
+  const prevHostHooks = window.__AGYPLUS_HOST_HOOKS__ || {};
+  const hadUnreadHooks = Boolean(prevHostHooks.Qcb && prevHostHooks.Pcb);
 
-  if (!hadCtxMenu || !hadConvoMenu) {
+  if (!hadCtxMenu || !hadConvoMenu || !hadUnreadHooks) {
     ctx.resolveHostHooks(true);
   }
   if (!hadCtxMenu && typeof ctx.installContextMenuI18nHook === 'function') {
@@ -2605,11 +2828,17 @@ ctx.ensureLateHostHooksReady = function ensureLateHostHooksReady(forceRescan = f
     ctx.ensureUnreadStoreSubscription();
   }
 
+  const nextHostHooks = window.__AGYPLUS_HOST_HOOKS__ || {};
+  const newlyBoundUnread = !hadUnreadHooks && Boolean(nextHostHooks.Qcb || nextHostHooks.Pcb);
   const newlyBoundSidebar =
     (!hadFlat && Boolean(window.__AGYPLUS_FLAT_ITEMS_FN_NAME__)) ||
-    (!hadShowMore && Boolean(window.__AGYPLUS_SHOW_MORE_COMP_NAME__));
+    (!hadShowMore && Boolean(window.__AGYPLUS_SHOW_MORE_COMP_NAME__)) ||
+    newlyBoundUnread;
   if (newlyBoundSidebar) {
     ctx.refreshSidebarConvoList(false);
+    if (typeof ctx.syncSidebarStatusMonitorBar === 'function') {
+      ctx.syncSidebarStatusMonitorBar();
+    }
     setTimeout(() => {
       if (typeof ctx.syncProjectPinRowIndicators === 'function') {
         ctx.syncProjectPinRowIndicators();

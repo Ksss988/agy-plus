@@ -346,6 +346,20 @@ function translateDynamicString(valNorm, node) {
   if (valLower === 'of' && node && node.parentElement && node.parentElement.closest('[data-testid="context-usage-panel"]')) {
     return '/';
   }
+  if (node && node.parentElement && typeof node.parentElement.closest === 'function') {
+    if (
+      (valLower === 'comment' || valLower === 'comments') &&
+      node.parentElement.closest('[data-testid="aux-pane-floating-composer-comment-badge"]')
+    ) {
+      return '条评论';
+    }
+    if (
+      valLower === 'attached' &&
+      node.parentElement.closest('[data-testid="aux-pane-floating-composer-attachment-badge"]')
+    ) {
+      return '个附件';
+    }
+  }
 
   const usageTrans = translateUsageText(valNorm);
   if (usageTrans) return usageTrans;
@@ -572,6 +586,30 @@ function translateDynamicString(valNorm, node) {
   if ((m = valNorm.match(/^Expand\s*\((\d+)\)$/i))) return `展开 (${m[1]})`;
   if ((m = valNorm.match(/^See all\s*\((\d+)\)$/i))) return `显示全部 (${m[1]})`;
   if ((m = valNorm.match(/^(\d+)\s+tasks?\s+running$/i))) return `${m[1]} 个任务运行中`;
+  if ((m = valNorm.match(/^(\d+)\s+subagents?\s+running$/i))) return `${m[1]} 个子智能体运行中`;
+  if ((m = valNorm.match(/^(.+?)\s*[—–-]\s*restore split view$/i))) {
+    const labelZh = translateDynamicString(m[1], node) || translateSubTerm(m[1]);
+    return `${labelZh} — 恢复分屏视图`;
+  }
+  if ((m = valNorm.match(/^Reply in thread to\s+(.+)$/i))) return `在话题中回复 ${m[1]}`;
+  if ((m = valNorm.match(/^Started voice chat\s*\u00b7\s*(.+)$/i))) return `开始语音通话 \u00b7 ${m[1]}`;
+  if ((m = valNorm.match(/^Stopped voice chat\s*\u00b7\s*(.+)$/i))) return `结束语音通话 \u00b7 ${m[1]}`;
+  if ((m = valNorm.match(/^Open\s+(Live transcript|Voice transcript),\s*(.+?)\.\s*Summarizing call$/i))) {
+    const kindZh = /live/i.test(m[1]) ? '实时语音转写' : '语音通话记录';
+    return `打开${kindZh}，${m[2]}。正在总结通话`;
+  }
+  if ((m = valNorm.match(/^Open\s+(Live transcript|Voice transcript),\s*(.+?)(?:\.\s*(.+))?$/i))) {
+    const kindZh = /live/i.test(m[1]) ? '实时语音转写' : '语音通话记录';
+    return m[3] ? `打开${kindZh}，${m[2]}。${m[3]}` : `打开${kindZh}，${m[2]}`;
+  }
+  if ((m = valNorm.match(/^(.+?)\s+needs?\s+the terminal sandbox,\s*which isn't available on this host\.?$/i))) {
+    return `${m[1]} 需要终端沙盒，但当前主机不可用。`;
+  }
+  if ((m = valNorm.match(/^No settings match\s+(.+)$/i))) return `未找到匹配 ${m[1]} 的设置`;
+  if ((m = valNorm.match(/^Show in Sidebar\s*\((\d+)\/(\d+)\)$/i))) return `在侧边栏显示 (${m[1]}/${m[2]})`;
+  if ((m = valNorm.match(/^Hide non-admin\s*\((\d+)\)$/i))) return `隐藏非管理员 (${m[1]})`;
+  if ((m = valNorm.match(/^Show all\s*\((\d+)\s+hidden\)$/i))) return `显示全部（已隐藏 ${m[1]} 项）`;
+  if ((m = valNorm.match(/^Resume\s+(\d+)\s+comment\s+drafts?$/i))) return `继续编辑 ${m[1]} 条评论草稿`;
   if ((m = valNorm.match(/^Forked from\s+(.+)$/i))) return `分叉自 ${m[1]}`;
   if ((m = valNorm.match(/^Updated\s+(.+)$/i))) return `更新于 ${m[1]}`;
   if ((m = valNorm.match(/^Marked\s+(\d+)\s+conversations?\s+as\s+read$/i))) return `已将 ${m[1]} 个会话标为已读`;

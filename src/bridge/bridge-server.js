@@ -104,6 +104,31 @@ let lastShortcutFullScanAt = 0;
 let hostRelaunchInFlight = false;
 let crashGuardsRegistered = false;
 
+const POST_UPDATE_WATCH_WINDOW_MS = 180 * 1000;
+const POST_UPDATE_WATCH_INTERVAL_MS = 2000;
+const POST_UPDATE_SETTLE_DELAY_MS = 2500;
+const POST_UPDATE_RELAUNCH_COOLDOWN_MS = 10 * 60 * 1000;
+
+let hadConnectedCdp = false;
+let isCdpCurrentlyConnected = false;
+let autoRelaunchInFlight = false;
+const postUpdateState = {
+  baselineBinaryStamp: '',
+  detectedBinaryStamp: '',
+  binaryChanged: false,
+  pendingUpdateDetected: false,
+  lastPendingStamp: '',
+  watchActive: false,
+  watchStartedAt: 0,
+  watchUntil: 0,
+  watchReason: '',
+  watchTimer: null,
+  lastAutoRelaunchAt: 0,
+  lastAutoRelaunchStamp: '',
+  lastAutoRelaunchResult: '',
+  lastAutoRelaunchReason: ''
+};
+
 async function runSharedApplyUpdate(server) {
   if (daemonApplyPromise) return daemonApplyPromise;
   let keepLockedForRespawn = false;
@@ -118,7 +143,6 @@ async function runSharedApplyUpdate(server) {
     );
     if (shouldRespawn) {
       keepLockedForRespawn = true;
-      await syncRendererTargets(true).catch(() => {});
       setTimeout(() => {
         try {
           stopInhibitorProcess();
@@ -130,7 +154,7 @@ async function runSharedApplyUpdate(server) {
           spawnDetachedDaemonRespawn();
         } catch {}
         setTimeout(() => process.exit(0), 150);
-      }, 150);
+      }, 250);
     }
     return {
       ...result,
@@ -308,7 +332,7 @@ function isAllowedLoopbackOrigin(origin) {
 
 const DEFAULT_HOST_COMPAT_META = {
   minHostVersion: '2.30.0',
-  testedHostVersion: '2.35.2'
+  testedHostVersion: '2.36.0'
 };
 
 function readCurrentPkgVersion() {
@@ -375,8 +399,8 @@ function spawnDetachedDaemonRespawn() {
     const hasConhost = fs.existsSync(conhost);
     try {
       const psCmd = hasConhost
-        ? '$cmd = """$env:AGYPLUS_CONHOST"" --headless ""$env:AGYPLUS_NODE"" ""$env:AGYPLUS_BRIDGE"" --respawn"; Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd } | Out-Null'
-        : '$cmd = """$env:AGYPLUS_NODE"" ""$env:AGYPLUS_BRIDGE"" --respawn"; Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd } | Out-Null';
+        ? '$cmd = """$env:AGYPLUS_CONHOST"" --headless ""$env:AGYPLUS_NODE"" ""$env:AGYPLUS_BRIDGE"" --respawn"; $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }; if (-not $r -or $r.ReturnValue -ne 0) { exit 1 }'
+        : '$cmd = """$env:AGYPLUS_NODE"" ""$env:AGYPLUS_BRIDGE"" --respawn"; $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }; if (-not $r -or $r.ReturnValue -ne 0) { exit 1 }';
       execFileSync(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psCmd],
@@ -740,6 +764,7 @@ let consecutiveDiscoveryMisses = 0;
 async function syncRendererTargetsImpl(forceUpdate = false) {
   const config = readConfig();
   const revision = computePayloadRevision();
+  const currentAppVersion = readCurrentPkgVersion();
   const activeBridgeToken = getActiveBridgeToken();
   latestRevision = revision;
 
@@ -747,6 +772,10 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
   const discovery = await discoverInspectablePages(config.cdpPort, { excludePorts });
   if (!discovery.connected) {
     consecutiveDiscoveryMisses += 1;
+    if (consecutiveDiscoveryMisses >= 2 && hadConnectedCdp && isCdpCurrentlyConnected) {
+      isCdpCurrentlyConnected = false;
+      startPostUpdateWatch('cdp-disconnected');
+    }
     if (consecutiveDiscoveryMisses >= 4) {
       lastConnectedPort = null;
       if (activeTargets.size > 0) activeTargets.clear();
@@ -759,6 +788,13 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
     return { connected: false, activePort: null, injectedCount: 0, revision };
   }
   consecutiveDiscoveryMisses = 0;
+
+  const wasConnected = isCdpCurrentlyConnected;
+  hadConnectedCdp = true;
+  isCdpCurrentlyConnected = true;
+  if (!wasConnected) {
+    handleCdpConnectedTransition(config);
+  }
 
   const { activePort, pages } = discovery;
   lastConnectedPort = activePort;
@@ -896,6 +932,7 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
                   document.querySelector('[data-panel-group-id], [role="main"], .monaco-workbench, textarea')
                 );
                 const revMatches = window.__AGYPLUS_REVISION__ === ${JSON.stringify(revision)};
+                const verMatches = String((window.__AGYPLUS_BOOTSTRAP__ && window.__AGYPLUS_BOOTSTRAP__.appVersion) || '') === ${JSON.stringify(currentAppVersion)};
                 const tokenMatches = !${JSON.stringify(activeBridgeToken)} || window.__AGYPLUS_BRIDGE_TOKEN__ === ${JSON.stringify(activeBridgeToken)};
                 const bootOk = window.__AGYPLUS_BOOT_OK__ === true;
                 const hasThemePatch = Boolean(document.getElementById('agyplus-theme-patch'));
@@ -907,8 +944,9 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
                   bodyChildren,
                   hasUiShell,
                   revMatches,
+                  verMatches,
                   bootOk,
-                  hasAgyPlus: Boolean(revMatches && tokenMatches && bootOk && hasThemePatch)
+                  hasAgyPlus: Boolean(revMatches && verMatches && tokenMatches && bootOk && hasThemePatch)
                 };
               })()`,
               returnByValue: true
@@ -1061,6 +1099,505 @@ function summarizeHostShortcuts(config) {
   }
 }
 
+function evaluatePostUpdateAutoRelaunch(input = {}) {
+  const autoRelaunchAfterUpdate = input.autoRelaunchAfterUpdate !== false;
+  const hadConnected = Boolean(input.hadConnectedCdp);
+  const cdpConnected = Boolean(input.cdpConnected);
+  const binaryChanged = Boolean(input.binaryChanged);
+  const currentBinaryStamp = String(input.currentBinaryStamp || '').trim();
+  const pendingUpdateDetected = Boolean(input.pendingUpdateDetected);
+  const updaterRunning = Boolean(input.updaterRunning);
+  const runningWithoutCdp = Boolean(input.runningWithoutCdp);
+  const runningWithCdp = Boolean(input.runningWithCdp);
+  const inFlight = Boolean(input.autoRelaunchInFlight);
+  const lastAutoRelaunchStamp = String(input.lastAutoRelaunchStamp || '').trim();
+  const lastAutoRelaunchAt = Number(input.lastAutoRelaunchAt) || 0;
+  const now = Number.isFinite(Number(input.now)) ? Number(input.now) : Date.now();
+  const cooldownMs = Math.max(
+    0,
+    Number.isFinite(Number(input.cooldownMs))
+      ? Number(input.cooldownMs)
+      : POST_UPDATE_RELAUNCH_COOLDOWN_MS
+  );
+
+  if (!autoRelaunchAfterUpdate) {
+    return { shouldRelaunch: false, reason: 'disabled' };
+  }
+  if (!hadConnected) {
+    return { shouldRelaunch: false, reason: 'never-connected-cdp' };
+  }
+  if (cdpConnected) {
+    return { shouldRelaunch: false, reason: 'cdp-already-connected' };
+  }
+  if (inFlight) {
+    return { shouldRelaunch: false, reason: 'in-flight' };
+  }
+  if (!binaryChanged || !currentBinaryStamp) {
+    return {
+      shouldRelaunch: false,
+      reason: pendingUpdateDetected ? 'awaiting-binary-change' : 'binary-unchanged'
+    };
+  }
+  if (updaterRunning) {
+    return { shouldRelaunch: false, reason: 'updater-running' };
+  }
+  if (runningWithCdp) {
+    return { shouldRelaunch: false, reason: 'host-already-has-cdp' };
+  }
+  if (!runningWithoutCdp) {
+    return { shouldRelaunch: false, reason: 'no-flagless-host' };
+  }
+  if (lastAutoRelaunchStamp && lastAutoRelaunchStamp === currentBinaryStamp) {
+    return { shouldRelaunch: false, reason: 'already-relaunched-stamp' };
+  }
+  if (lastAutoRelaunchAt > 0 && now - lastAutoRelaunchAt < cooldownMs) {
+    return {
+      shouldRelaunch: false,
+      reason: 'cooldown-active',
+      cooldownRemainingMs: Math.max(0, cooldownMs - (now - lastAutoRelaunchAt))
+    };
+  }
+
+  return {
+    shouldRelaunch: true,
+    reason: 'post-update-flagless-host',
+    targetStamp: currentBinaryStamp
+  };
+}
+
+function getPostUpdateAutoRelaunchSummary(config) {
+  const cfg = config || readConfig();
+  const now = Date.now();
+  const cooldownRemainingMs =
+    postUpdateState.lastAutoRelaunchAt > 0
+      ? Math.max(0, POST_UPDATE_RELAUNCH_COOLDOWN_MS - (now - postUpdateState.lastAutoRelaunchAt))
+      : 0;
+  return {
+    enabled: cfg.autoRelaunchAfterUpdate !== false,
+    autoRelaunchAfterUpdate: cfg.autoRelaunchAfterUpdate !== false,
+    hadConnectedCdp: Boolean(hadConnectedCdp),
+    postUpdateWatchActive: Boolean(postUpdateState.watchActive),
+    watchRemainingMs: postUpdateState.watchActive
+      ? Math.max(0, postUpdateState.watchUntil - now)
+      : 0,
+    binaryChanged: Boolean(postUpdateState.binaryChanged),
+    pendingUpdateDetected: Boolean(postUpdateState.pendingUpdateDetected),
+    inFlight: Boolean(autoRelaunchInFlight),
+    lastHostBinaryStamp: lastHostBinaryStamp || '',
+    lastAutoRelaunchAt: Number(postUpdateState.lastAutoRelaunchAt) || 0,
+    lastAutoRelaunchStamp: postUpdateState.lastAutoRelaunchStamp || '',
+    lastAutoRelaunchResult: postUpdateState.lastAutoRelaunchResult || '',
+    lastAutoRelaunchReason: postUpdateState.lastAutoRelaunchReason || '',
+    cooldownRemainingMs
+  };
+}
+
+function observeHostPendingUpdate({ markIfPresent = false } = {}) {
+  if (typeof processLauncher.inspectHostPendingUpdate !== 'function') {
+    return { hasPending: false, stamp: '', pendingChanged: false };
+  }
+  const info = processLauncher.inspectHostPendingUpdate();
+  const stamp = String((info && info.stamp) || '');
+  const pendingChanged = Boolean(
+    info && info.hasPending && stamp && postUpdateState.lastPendingStamp && stamp !== postUpdateState.lastPendingStamp
+  );
+  if (info && info.hasPending) {
+    if (markIfPresent || pendingChanged) {
+      postUpdateState.pendingUpdateDetected = true;
+    }
+    if (stamp) {
+      postUpdateState.lastPendingStamp = stamp;
+    }
+  }
+  return {
+    ...info,
+    pendingChanged
+  };
+}
+
+function observeHostBinaryStamp(config, { binary = '', initial = false } = {}) {
+  const latestCfg = config || readConfig();
+  const resolvedBinary =
+    String(binary || '').trim() ||
+    (typeof processLauncher.resolveAntigravityBinary === 'function'
+      ? processLauncher.resolveAntigravityBinary(latestCfg.executablePath)
+      : String(latestCfg.executablePath || '').trim());
+  const stampInfo =
+    typeof processLauncher.readHostBinaryStamp === 'function'
+      ? processLauncher.readHostBinaryStamp(resolvedBinary || latestCfg.executablePath)
+      : { exists: false, binaryPath: '', mtimeMs: 0, size: 0, stamp: '' };
+  const stamp = String((stampInfo && stampInfo.stamp) || '');
+  const prevStamp = lastHostBinaryStamp || postUpdateState.baselineBinaryStamp;
+  const binaryChangedNow = Boolean(!initial && prevStamp && stamp && stamp !== prevStamp);
+
+  if (stamp) {
+    if (!postUpdateState.baselineBinaryStamp || initial) {
+      postUpdateState.baselineBinaryStamp = stamp;
+    }
+    if (binaryChangedNow) {
+      postUpdateState.binaryChanged = true;
+      postUpdateState.detectedBinaryStamp = stamp;
+      appendBridgeLog('INFO', `Detected Antigravity binary update (${prevStamp} -> ${stamp})`);
+      if (hadConnectedCdp && !isCdpCurrentlyConnected) {
+        startPostUpdateWatch('binary-changed');
+      }
+    }
+    lastHostBinaryStamp = stamp;
+  }
+
+  return {
+    ...stampInfo,
+    binaryPath: (stampInfo && stampInfo.binaryPath) || resolvedBinary || '',
+    binaryChanged: binaryChangedNow || Boolean(postUpdateState.binaryChanged),
+    binaryChangedNow
+  };
+}
+
+function stopPostUpdateWatch(reason = 'stopped') {
+  if (postUpdateState.watchTimer) {
+    clearInterval(postUpdateState.watchTimer);
+    postUpdateState.watchTimer = null;
+  }
+  const wasActive = postUpdateState.watchActive;
+  postUpdateState.watchActive = false;
+  postUpdateState.watchUntil = 0;
+  if (reason === 'window-expired' || reason === 'cdp-connected') {
+    postUpdateState.binaryChanged = false;
+    postUpdateState.detectedBinaryStamp = '';
+    postUpdateState.pendingUpdateDetected = false;
+    if (lastHostBinaryStamp) {
+      postUpdateState.baselineBinaryStamp = lastHostBinaryStamp;
+    }
+  }
+  if (wasActive && reason !== 'server-closed') {
+    appendBridgeLog('INFO', `Post-update fast watch ended (reason=${reason})`);
+  }
+}
+
+function handleCdpConnectedTransition(config) {
+  stopPostUpdateWatch('cdp-connected');
+  postUpdateState.binaryChanged = false;
+  postUpdateState.detectedBinaryStamp = '';
+  postUpdateState.pendingUpdateDetected = false;
+  try {
+    observeHostBinaryStamp(config, { initial: true });
+    observeHostPendingUpdate({ markIfPresent: false });
+  } catch {}
+}
+
+function startPostUpdateWatch(reason = 'cdp-disconnected') {
+  const now = Date.now();
+  const nextUntil = now + POST_UPDATE_WATCH_WINDOW_MS;
+  postUpdateState.watchReason = reason;
+  postUpdateState.watchUntil = Math.max(postUpdateState.watchUntil || 0, nextUntil);
+
+  try {
+    observeHostPendingUpdate({ markIfPresent: true });
+  } catch {}
+
+  if (postUpdateState.watchActive && postUpdateState.watchTimer) {
+    return;
+  }
+
+  postUpdateState.watchActive = true;
+  postUpdateState.watchStartedAt = now;
+  appendBridgeLog(
+    'INFO',
+    `Post-update fast watch started (reason=${reason}, window=${Math.round(POST_UPDATE_WATCH_WINDOW_MS / 1000)}s, pending=${postUpdateState.pendingUpdateDetected}, binaryChanged=${postUpdateState.binaryChanged})`
+  );
+
+  postUpdateState.watchTimer = setInterval(() => {
+    runPostUpdateWatchTick().catch((err) => {
+      appendBridgeLog('WARN', 'Post-update watch tick error', err);
+    });
+  }, POST_UPDATE_WATCH_INTERVAL_MS);
+  if (typeof postUpdateState.watchTimer.unref === 'function') {
+    postUpdateState.watchTimer.unref();
+  }
+
+  runPostUpdateWatchTick().catch((err) => {
+    appendBridgeLog('WARN', 'Initial post-update watch tick error', err);
+  });
+}
+
+async function executePostUpdateAutoRelaunch(options = {}) {
+  const useCustomState = Boolean(options.state && typeof options.state === 'object');
+  const state = useCustomState ? options.state : postUpdateState;
+  const readConfigFn = typeof options._readConfig === 'function' ? options._readConfig : readConfig;
+  const resolveBinaryFn =
+    typeof options._resolveBinary === 'function'
+      ? options._resolveBinary
+      : (exe) => processLauncher.resolveAntigravityBinary(exe);
+  const isUpdaterRunningFn =
+    typeof options._isUpdaterRunning === 'function'
+      ? options._isUpdaterRunning
+      : () =>
+          typeof processLauncher.isHostUpdaterRunning === 'function'
+            ? processLauncher.isHostUpdaterRunning()
+            : false;
+  const detectFlaglessFn =
+    typeof options._detectFlagless === 'function'
+      ? options._detectFlagless
+      : (bin, port) =>
+          typeof processLauncher.detectRunningHostWithoutCdp === 'function'
+            ? processLauncher.detectRunningHostWithoutCdp(bin, port)
+            : { runningWithoutCdp: false, pids: [], commandLines: [] };
+  const inspectFlagsFn =
+    typeof options._inspectFlags === 'function'
+      ? options._inspectFlags
+      : typeof options._detectFlagless === 'function'
+        ? null
+        : (bin, port) =>
+            typeof processLauncher.inspectRunningHostFlags === 'function'
+              ? processLauncher.inspectRunningHostFlags(bin, port)
+              : null;
+  const discoverPagesFn =
+    typeof options._discoverPages === 'function'
+      ? options._discoverPages
+      : (port, opts) => discoverInspectablePages(port, opts);
+  const healShortcutsFn =
+    typeof options._healShortcuts === 'function'
+      ? options._healShortcuts
+      : (reason, opts) => checkAndAutoHealShortcuts(reason, opts);
+  const relaunchFn =
+    typeof options._relaunch === 'function'
+      ? options._relaunch
+      : (bin, cfg, opts) => processLauncher.relaunchHostWithCdp(bin, cfg, opts);
+  const sleepFn =
+    typeof options._sleep === 'function'
+      ? options._sleep
+      : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const nowFn = typeof options._now === 'function' ? options._now : () => Date.now();
+  const logFn = typeof options._log === 'function' ? options._log : appendBridgeLog;
+  const syncTargetsFn =
+    typeof options._syncTargets === 'function' ? options._syncTargets : syncRendererTargets;
+  const settleDelayMs = Number.isFinite(Number(options.settleDelayMs))
+    ? Math.max(0, Number(options.settleDelayMs))
+    : POST_UPDATE_SETTLE_DELAY_MS;
+  const cooldownMs = Number.isFinite(Number(options.cooldownMs))
+    ? Math.max(0, Number(options.cooldownMs))
+    : POST_UPDATE_RELAUNCH_COOLDOWN_MS;
+
+  const latestCfg = readConfigFn();
+  const effectiveHadConnected =
+    options.hadConnectedCdp !== undefined ? Boolean(options.hadConnectedCdp) : hadConnectedCdp;
+  const effectiveCdpConnected =
+    options.cdpConnected !== undefined ? Boolean(options.cdpConnected) : isCdpCurrentlyConnected;
+  const currentInFlight = useCustomState
+    ? Boolean(state.autoRelaunchInFlight)
+    : Boolean(autoRelaunchInFlight || hostRelaunchInFlight);
+
+  const preCheck = evaluatePostUpdateAutoRelaunch({
+    autoRelaunchAfterUpdate: latestCfg.autoRelaunchAfterUpdate !== false,
+    hadConnectedCdp: effectiveHadConnected,
+    cdpConnected: effectiveCdpConnected,
+    binaryChanged: Boolean(state.binaryChanged),
+    currentBinaryStamp: state.detectedBinaryStamp || '',
+    pendingUpdateDetected: Boolean(state.pendingUpdateDetected),
+    updaterRunning: false,
+    runningWithoutCdp: true,
+    runningWithCdp: false,
+    autoRelaunchInFlight: currentInFlight,
+    lastAutoRelaunchStamp: state.lastAutoRelaunchStamp || '',
+    lastAutoRelaunchAt: state.lastAutoRelaunchAt || 0,
+    now: nowFn(),
+    cooldownMs
+  });
+  if (!preCheck.shouldRelaunch) {
+    return { ok: true, acted: false, relaunched: false, reason: preCheck.reason };
+  }
+
+  const binary = resolveBinaryFn(latestCfg.executablePath);
+  if (!binary) {
+    return { ok: false, acted: false, relaunched: false, reason: 'binary-not-found' };
+  }
+
+  const updaterRunning = Boolean(isUpdaterRunningFn());
+  let runningWithoutCdp = false;
+  let runningWithCdp = false;
+  if (!updaterRunning) {
+    const flagless = detectFlaglessFn(binary, latestCfg.cdpPort);
+    runningWithoutCdp = Boolean(flagless && flagless.runningWithoutCdp);
+    if (runningWithoutCdp && typeof inspectFlagsFn === 'function') {
+      const inspected = inspectFlagsFn(binary, latestCfg.cdpPort);
+      runningWithCdp = Boolean(inspected && inspected.runningWithCdp);
+    }
+  }
+
+  const decision = evaluatePostUpdateAutoRelaunch({
+    autoRelaunchAfterUpdate: latestCfg.autoRelaunchAfterUpdate !== false,
+    hadConnectedCdp: effectiveHadConnected,
+    cdpConnected: effectiveCdpConnected,
+    binaryChanged: Boolean(state.binaryChanged),
+    currentBinaryStamp: state.detectedBinaryStamp || '',
+    pendingUpdateDetected: Boolean(state.pendingUpdateDetected),
+    updaterRunning,
+    runningWithoutCdp,
+    runningWithCdp,
+    autoRelaunchInFlight: currentInFlight,
+    lastAutoRelaunchStamp: state.lastAutoRelaunchStamp || '',
+    lastAutoRelaunchAt: state.lastAutoRelaunchAt || 0,
+    now: nowFn(),
+    cooldownMs
+  });
+  if (!decision.shouldRelaunch) {
+    return { ok: true, acted: false, relaunched: false, reason: decision.reason };
+  }
+
+  if (useCustomState) {
+    state.autoRelaunchInFlight = true;
+  } else {
+    autoRelaunchInFlight = true;
+    hostRelaunchInFlight = true;
+  }
+
+  try {
+    logFn(
+      'INFO',
+      `Detected post-update flagless Antigravity host; preparing seamless CDP relaunch (stamp=${decision.targetStamp})`
+    );
+
+    // Step (a): Immediately heal overwritten shortcuts before settling and relaunching
+    try {
+      healShortcutsFn('client-update', { force: true });
+    } catch (healErr) {
+      logFn('WARN', 'Post-update shortcut heal failed before relaunch', healErr);
+    }
+
+    // Step (b): Wait ~2.5s settle buffer for newly installed client startup, then re-verify
+    if (settleDelayMs > 0) {
+      await sleepFn(settleDelayMs);
+    }
+
+    const cfgAfterSettle = readConfigFn();
+    if (cfgAfterSettle.autoRelaunchAfterUpdate === false) {
+      logFn('INFO', 'Post-update seamless relaunch aborted (disabled during settle)');
+      state.lastAutoRelaunchResult = 'aborted';
+      state.lastAutoRelaunchReason = 'disabled-during-settle';
+      return { ok: true, acted: false, relaunched: false, reason: 'disabled-during-settle' };
+    }
+
+    const excludePorts = [Number(cfgAfterSettle.bridgePort) || 47835, ...getBoundGatewayPorts()];
+    const recheckDiscovery = await discoverPagesFn(cfgAfterSettle.cdpPort, { excludePorts }).catch(
+      () => ({ connected: false, activePort: null, pages: [] })
+    );
+    if (recheckDiscovery && recheckDiscovery.connected) {
+      logFn('INFO', 'CDP came online during settle buffer; skipping post-update relaunch');
+      state.binaryChanged = false;
+      state.detectedBinaryStamp = '';
+      state.pendingUpdateDetected = false;
+      if (!useCustomState) {
+        stopPostUpdateWatch('cdp-connected');
+      }
+      return { ok: true, acted: false, relaunched: false, reason: 'cdp-reconnected-during-settle' };
+    }
+
+    if (Boolean(isUpdaterRunningFn())) {
+      logFn('INFO', 'Host updater process still active after settle; deferring post-update relaunch');
+      return { ok: true, acted: false, relaunched: false, reason: 'updater-running-during-settle' };
+    }
+
+    const recheckHost = detectFlaglessFn(binary, cfgAfterSettle.cdpPort);
+    if (!recheckHost || !recheckHost.runningWithoutCdp) {
+      logFn('INFO', 'Flagless Antigravity host no longer present after settle; skipping relaunch');
+      return { ok: true, acted: false, relaunched: false, reason: 'no-flagless-host-after-settle' };
+    }
+
+    // Step (c): Lock dedup stamp + cooldown before invoking graceful relaunch
+    state.lastAutoRelaunchAt = nowFn();
+    state.lastAutoRelaunchStamp = decision.targetStamp;
+    state.binaryChanged = false;
+    state.detectedBinaryStamp = '';
+    state.pendingUpdateDetected = false;
+    if (!useCustomState) {
+      stopPostUpdateWatch('relaunch-triggered');
+    }
+
+    const outcome = await relaunchFn(binary, cfgAfterSettle, {
+      includeAllHosts: false,
+      requireRunningTarget: true
+    });
+    if (outcome && outcome.ok) {
+      state.lastAutoRelaunchResult = 'ok';
+      state.lastAutoRelaunchReason = 'relaunched';
+      logFn(
+        'INFO',
+        `Post-update seamless relaunch completed (stamp=${decision.targetStamp}, terminated=${Array.isArray(outcome.terminatedPids) ? outcome.terminatedPids.length : 0}, orphansCleaned=${outcome.orphansCleaned || 0}, proxy=${outcome.activeProxy || 'direct'})`
+      );
+      if (!useCustomState) {
+        for (const delay of [1200, 2600]) {
+          const t = setTimeout(() => {
+            syncTargetsFn(false).catch(() => {});
+          }, delay);
+          if (typeof t.unref === 'function') t.unref();
+        }
+      }
+      return { ok: true, acted: true, relaunched: true, reason: 'relaunched', outcome };
+    }
+
+    const errMsg = (outcome && (outcome.error || outcome.reason)) || 'unknown error';
+    state.lastAutoRelaunchResult = 'failed';
+    state.lastAutoRelaunchReason = errMsg;
+    logFn('ERROR', `Post-update seamless relaunch failed: ${errMsg}`);
+    return { ok: false, acted: true, relaunched: false, reason: errMsg, outcome };
+  } catch (err) {
+    state.lastAutoRelaunchResult = 'failed';
+    state.lastAutoRelaunchReason = redactBridgeLogText(err);
+    logFn('ERROR', 'Post-update seamless relaunch threw error', err);
+    return { ok: false, acted: true, relaunched: false, reason: state.lastAutoRelaunchReason };
+  } finally {
+    if (useCustomState) {
+      state.autoRelaunchInFlight = false;
+    } else {
+      autoRelaunchInFlight = false;
+      hostRelaunchInFlight = false;
+    }
+  }
+}
+
+async function runPostUpdateWatchTick(options = {}) {
+  if (!postUpdateState.watchActive && !options.force) {
+    return { acted: false, reason: 'watch-inactive' };
+  }
+  if (isCdpCurrentlyConnected) {
+    stopPostUpdateWatch('cdp-connected');
+    return { acted: false, reason: 'cdp-already-connected' };
+  }
+  const now = Date.now();
+  if (
+    postUpdateState.watchUntil > 0 &&
+    now >= postUpdateState.watchUntil &&
+    !autoRelaunchInFlight
+  ) {
+    stopPostUpdateWatch('window-expired');
+    return { acted: false, reason: 'window-expired' };
+  }
+
+  const latestCfg = readConfig();
+  const binary = processLauncher.resolveAntigravityBinary(latestCfg.executablePath);
+  const stampInfo = observeHostBinaryStamp(latestCfg, { binary });
+  if (stampInfo.binaryChangedNow) {
+    postUpdateState.watchUntil = Math.max(postUpdateState.watchUntil || 0, now + 60000);
+    if (latestCfg.autoHealShortcuts && latestCfg.autoRelaunchAfterUpdate === false) {
+      try {
+        checkAndAutoHealShortcuts('client-update', { force: true });
+      } catch {}
+    }
+  }
+  observeHostPendingUpdate({ markIfPresent: true });
+
+  if (
+    postUpdateState.binaryChanged &&
+    postUpdateState.detectedBinaryStamp &&
+    postUpdateState.lastAutoRelaunchStamp === postUpdateState.detectedBinaryStamp
+  ) {
+    stopPostUpdateWatch('already-relaunched-stamp');
+    return { acted: false, reason: 'already-relaunched-stamp' };
+  }
+
+  return executePostUpdateAutoRelaunch(options);
+}
+
 function checkAndAutoHealShortcuts(reason = 'periodic', { force = false } = {}) {
   if (process.platform !== 'win32') {
     return { checked: false, healed: 0, reason: 'unsupported-platform' };
@@ -1072,16 +1609,10 @@ function checkAndAutoHealShortcuts(reason = 'periodic', { force = false } = {}) 
   lastShortcutGuardCheckAt = now;
 
   const latestCfg = readConfig();
-  const stampInfo =
-    typeof processLauncher.readHostBinaryStamp === 'function'
-      ? processLauncher.readHostBinaryStamp(latestCfg.executablePath)
-      : { exists: false, stamp: '' };
-  const binaryChanged = Boolean(
-    lastHostBinaryStamp && stampInfo.stamp && stampInfo.stamp !== lastHostBinaryStamp
-  );
-  if (stampInfo.stamp) {
-    lastHostBinaryStamp = stampInfo.stamp;
-  }
+  const stampInfo = observeHostBinaryStamp(latestCfg, {
+    initial: reason === 'startup' && !lastHostBinaryStamp
+  });
+  const binaryChanged = Boolean(stampInfo.binaryChangedNow);
 
   if (!latestCfg.autoHealShortcuts) {
     return { checked: false, healed: 0, binaryChanged, reason: 'disabled' };
@@ -1164,6 +1695,7 @@ async function collectStartupHealthSnapshot({ probeCommon = false } = {}) {
           runningWithProxyFlag: false
         };
   const shortcuts = summarizeHostShortcuts(latestCfg);
+  const autoRelaunch = getPostUpdateAutoRelaunchSummary(latestCfg);
   const hostRunningWithCdp = Boolean(
     (discovery && discovery.connected) || hostFlags.runningWithCdp
   );
@@ -1172,6 +1704,11 @@ async function collectStartupHealthSnapshot({ probeCommon = false } = {}) {
     ok: true,
     platform: process.platform,
     cdpPort: Number(latestCfg.cdpPort) || 9229,
+    autoRelaunchAfterUpdate: autoRelaunch.autoRelaunchAfterUpdate,
+    lastAutoRelaunchAt: autoRelaunch.lastAutoRelaunchAt,
+    lastAutoRelaunchStamp: autoRelaunch.lastAutoRelaunchStamp,
+    postUpdateWatchActive: autoRelaunch.postUpdateWatchActive,
+    autoRelaunch,
     host: {
       found: Boolean(binary),
       runningWithCdp: hostRunningWithCdp,
@@ -2010,7 +2547,8 @@ function startBridgeServer() {
               'lanGatewayToken',
               'autoCheckUpdate',
               'autoInstallUpdate',
-              'autoHealShortcuts'
+              'autoHealShortcuts',
+              'autoRelaunchAfterUpdate'
             ];
             for (const key of hostPrivilegedKeys) {
               delete patch[key];
@@ -2816,6 +3354,7 @@ function startBridgeServer() {
                 windowCount: discovery && Array.isArray(discovery.pages) ? discovery.pages.length : 0
               },
               shortcuts: shortcutsSummary,
+              autoRelaunch: getPostUpdateAutoRelaunchSummary(latestCfg),
               proxy: proxyHealth
                 ? {
                     activeProxyUrl: proxyHealth.activeProxyUrl || '',
@@ -3059,7 +3598,7 @@ function startBridgeServer() {
 
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
-      if (isRespawnMode && respawnRetries < 20) {
+      if (isRespawnMode && respawnRetries < 30) {
         respawnRetries += 1;
         setTimeout(() => {
           try {
@@ -3087,6 +3626,7 @@ function startBridgeServer() {
   server.on('close', () => {
     activeServerPort = 0;
     closeAllTargetRpcBindings();
+    stopPostUpdateWatch('server-closed');
   });
 
   server.listen(port, '127.0.0.1', () => {
@@ -3107,6 +3647,10 @@ function startBridgeServer() {
         listRunningAgyCliProcesses({ force: true });
       } catch {}
       try {
+        observeHostBinaryStamp(readConfig(), { initial: true });
+        observeHostPendingUpdate({ markIfPresent: false });
+      } catch {}
+      try {
         checkAndAutoHealShortcuts('startup', { force: true });
       } catch {}
     }, 300);
@@ -3123,7 +3667,12 @@ function startBridgeServer() {
     }, 1000);
     const shortcutGuardTimer = setInterval(() => {
       try {
-        checkAndAutoHealShortcuts('watch');
+        if (process.platform === 'win32') {
+          checkAndAutoHealShortcuts('watch');
+        } else {
+          observeHostBinaryStamp();
+        }
+        observeHostPendingUpdate({ markIfPresent: false });
       } catch {}
     }, 30000);
     if (typeof shortcutGuardTimer.unref === 'function') {
@@ -3182,6 +3731,14 @@ module.exports = {
   extractCustomOptimizerResponseText,
   requestCustomPromptOptimization,
   evaluateWatchdogPageState,
+  POST_UPDATE_WATCH_WINDOW_MS,
+  POST_UPDATE_WATCH_INTERVAL_MS,
+  POST_UPDATE_SETTLE_DELAY_MS,
+  POST_UPDATE_RELAUNCH_COOLDOWN_MS,
+  evaluatePostUpdateAutoRelaunch,
+  getPostUpdateAutoRelaunchSummary,
+  executePostUpdateAutoRelaunch,
+  runPostUpdateWatchTick,
   summarizeHostShortcuts,
   checkAndAutoHealShortcuts,
   collectStartupHealthSnapshot

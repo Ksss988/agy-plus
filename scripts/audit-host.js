@@ -19,7 +19,7 @@ const { normalizeModelPricingKey } = require('../src/core/usage-ledger');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_CDP_PORT = 9229;
-const FALLBACK_TESTED_HOST_VERSION = '2.35.2';
+const FALLBACK_TESTED_HOST_VERSION = '2.36.0';
 const FALLBACK_MIN_HOST_VERSION = '2.30.0';
 
 const OFFICIAL_OVERLAP_SPECS = [

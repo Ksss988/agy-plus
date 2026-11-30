@@ -5,8 +5,8 @@
   <p><em>不改官方安装文件 · 不破坏系统签名 · 客户端自动更新后无缝跟随</em></p>
 
   <p>
-    <a href="https://github.com/Ksss988/agy-plus/releases/latest"><img src="https://img.shields.io/badge/version-0.2.2-38bdf8?style=flat-square" alt="Version 0.2.2" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-v2.35.2-6366f1?style=flat-square" alt="Antigravity v2.35.2 (min v2.30.0)" />
+    <a href="https://github.com/Ksss988/agy-plus/releases/latest"><img src="https://img.shields.io/badge/version-0.2.3-38bdf8?style=flat-square" alt="Version 0.2.3" /></a>
+    <img src="https://img.shields.io/badge/Antigravity-v2.36.0-6366f1?style=flat-square" alt="Antigravity v2.36.0 (min v2.30.0)" />
     <img src="https://img.shields.io/badge/zero_dependencies-Node_%E2%89%A5_18-34d399?style=flat-square" alt="Node >= 18" />
     <img src="https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux-64748b?style=flat-square" alt="Platform" />
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-818cf8?style=flat-square" alt="License" /></a>
@@ -90,7 +90,7 @@
 
 ## 快速开始
 
-> **前置环境**：电脑已安装 Google Antigravity 客户端（最低 `v2.30.0`，已实测验证至 `v2.35.2`）及 [Node.js](https://nodejs.org/)（`>= 18.0.0`，推荐 **Node 22 LTS**；使用 Windows 安装向导可免装 Node）。
+> **前置环境**：电脑已安装 Google Antigravity 客户端（最低 `v2.30.0`，已实测验证至 `v2.36.0`）及 [Node.js](https://nodejs.org/)（`>= 18.0.0`，推荐 **Node 22 LTS**；使用 Windows 安装向导可免装 Node）。
 
 ### 方式一：命令行一键启动（推荐开发者）
 
@@ -108,10 +108,10 @@ agy-plus update
 ### 方式二：下载安装向导或免安装便携包（Windows 推荐双击安装）
 
 前往 [**GitHub Releases**](https://github.com/Ksss988/agy-plus/releases/latest) 页面按需下载（每次发布包含 4 个公开产物及 `SHA256SUMS.txt` 校验清单）：
-- **Windows 安装向导（推荐，开箱免配 Node）**：下载并双击基于 Inno Setup 6 构建的 **`AGYPlus-Setup-v0.2.2.exe`**，已内置官方 `Node.js` 22 LTS 运行时（无需预先安装 Node.js），支持用户级免提权安装、桌面与开始菜单快捷方式、开机静默随行及 Windows 系统标准卸载，升级时自动保留本地 `config/` 配置与账号保险库。
+- **Windows 安装向导（推荐，开箱免配 Node）**：下载并双击基于 Inno Setup 6 构建的 **`AGYPlus-Setup-v0.2.3.exe`**，已内置官方 `Node.js` 22 LTS 运行时（无需预先安装 Node.js），支持用户级免提权安装、桌面与开始菜单快捷方式、开机静默随行及 Windows 系统标准卸载，升级时自动保留本地 `config/` 配置与账号保险库。
   - **Windows SmartScreen 提示**：本项目为未购买商业代码签名证书的个人开源软件，首次运行时若触发 SmartScreen 提示，点击 **「更多信息」->「仍要运行」** 即可（建议对照 `SHA256SUMS.txt` 核验文件哈希）。
-- **免安装便携包**：下载 **`agy-plus-v0.2.2-portable.zip`**（需本机 `Node.js >= 18`，推荐 22 LTS）解压至任意固定文件夹；Windows 双击包内零黑框启动器 **`AGYPlus.exe`**（支持注册表与 `D:\` / `E:\` / `F:\` 非 C 盘路径自动探测 Antigravity，未找到时将弹窗引导手动选择 `Antigravity.exe`），macOS 首次解压如遇系统提示可执行 `xattr -cr ./agy-plus` 后双击 **`start-agy-plus.command`**。
-- **网页端增强产物**：Releases 页面同时提供 Chrome / Edge 扩展包 **`agy-plus-extension-v0.2.2.zip`** 与油猴脚本 **`agy-plus.user.js`**（`AGYPlus.exe` 已内置于安装向导与便携包中，无需单独下载）。
+- **免安装便携包**：下载 **`agy-plus-v0.2.3-portable.zip`**（需本机 `Node.js >= 18`，推荐 22 LTS）解压至任意固定文件夹；Windows 双击包内零黑框启动器 **`AGYPlus.exe`**（支持注册表与 `D:\` / `E:\` / `F:\` 非 C 盘路径自动探测 Antigravity，未找到时将弹窗引导手动选择 `Antigravity.exe`），macOS 首次解压如遇系统提示可执行 `xattr -cr ./agy-plus` 后双击 **`start-agy-plus.command`**。
+- **网页端增强产物**：Releases 页面同时提供 Chrome / Edge 扩展包 **`agy-plus-extension-v0.2.3.zip`** 与油猴脚本 **`agy-plus.user.js`**（`AGYPlus.exe` 已内置于安装向导与便携包中，无需单独下载）。
 - **在线自更新与配置诊断**：打开 **`AGY+ -> 系统与维护 -> 版本与软件更新`**（或执行 `agy-plus update`），支持基于 npm 与 GitHub Releases（`SHA256SUMS.txt` 校验）原地热更新并完整保留 `config/` 数据；同页提供 **「配置备份与诊断」** 工具（配置导出/导入恢复、恢复默认与一键复制脱敏诊断报告），并支持损坏配置自动备份（`settings.corrupt-*.json`）与脱敏滚动日志（`bridge.log`）。
 
 ### 网页端与手机接力
