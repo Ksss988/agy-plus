@@ -19,7 +19,7 @@ const { normalizeModelPricingKey } = require('../src/core/usage-ledger');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_CDP_PORT = 9229;
-const FALLBACK_TESTED_HOST_VERSION = '2.36.0';
+const FALLBACK_TESTED_HOST_VERSION = '2.38.0';
 const FALLBACK_MIN_HOST_VERSION = '2.30.0';
 
 const OFFICIAL_OVERLAP_SPECS = [
@@ -291,6 +291,36 @@ function loadLocalLabFeatures(repoRoot = REPO_ROOT) {
   }
 }
 
+function parseLegacyGraduatedFlagsFromSource(sourceText) {
+  const src = String(sourceText || '');
+  if (!src.trim()) return [];
+  const sandbox = {
+    ctx: { state: { labs: {} }, persistState: () => {} },
+    window: { dispatchEvent: () => {} },
+    document: { querySelector: () => null },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    StorageEvent: function StorageEvent() {},
+    setTimeout: () => 0,
+    clearTimeout: () => {}
+  };
+  try {
+    vm.runInNewContext(src, sandbox, { filename: '03-labs.js', timeout: 1000 });
+    if (Array.isArray(sandbox.ctx.LEGACY_GRADUATED_FLAGS)) {
+      return Array.from(sandbox.ctx.LEGACY_GRADUATED_FLAGS, (f) => String(f || '').trim()).filter(Boolean);
+    }
+  } catch {}
+  return [];
+}
+
+function loadLocalLegacyGraduatedFlags(repoRoot = REPO_ROOT) {
+  const labsPath = path.join(repoRoot, 'src', 'injector', 'modules', '03-labs.js');
+  try {
+    return parseLegacyGraduatedFlagsFromSource(fs.readFileSync(labsPath, 'utf8'));
+  } catch {
+    return [];
+  }
+}
+
 function extractMainJsFlags(mainJsSource) {
   const src = String(mainJsSource || '');
   if (!src) return [];
@@ -310,7 +340,7 @@ function isHighValueHostFlag(flagName) {
   return HIGH_VALUE_FLAG_KEYWORDS.some((kw) => s.includes(kw));
 }
 
-function diffLabFlags(hostFlags, labFeatures) {
+function diffLabFlags(hostFlags, labFeatures, legacyGraduatedFlags) {
   const hostList = Array.from(
     new Set(
       (hostFlags instanceof Set ? Array.from(hostFlags) : Array.isArray(hostFlags) ? hostFlags : [])
@@ -320,13 +350,26 @@ function diffLabFlags(hostFlags, labFeatures) {
   ).sort();
   const hostSet = new Set(hostList);
 
-  const features = Array.isArray(labFeatures) ? labFeatures : loadLocalLabFeatures();
+  const useLocalDefaults = !Array.isArray(labFeatures);
+  const features = useLocalDefaults ? loadLocalLabFeatures() : labFeatures;
+  const legacyGraduated = Array.isArray(legacyGraduatedFlags)
+    ? legacyGraduatedFlags
+    : useLocalDefaults
+    ? loadLocalLegacyGraduatedFlags()
+    : [];
   const activeRefs = [];
   const activeFlagSet = new Set();
   const graduatedFlagSet = new Set();
   const knownFlagSet = new Set();
   let activeFeatureCount = 0;
   let graduatedFeatureCount = 0;
+
+  for (const raw of legacyGraduated) {
+    const flag = String(raw || '').trim();
+    if (!flag) continue;
+    knownFlagSet.add(flag);
+    graduatedFlagSet.add(flag);
+  }
 
   for (const item of features) {
     if (!item || typeof item !== 'object') continue;
@@ -1433,8 +1476,9 @@ async function runHostAudit(options = {}) {
 
   // D. Labs flags reconciliation
   const localLabFeatures = loadLocalLabFeatures(repoRoot);
+  const localLegacyGraduatedFlags = loadLocalLegacyGraduatedFlags(repoRoot);
   const hostFlags = mainJsText ? extractMainJsFlags(mainJsText) : [];
-  const labDiff = diffLabFlags(hostFlags, localLabFeatures);
+  const labDiff = diffLabFlags(hostFlags, localLabFeatures, localLegacyGraduatedFlags);
   const hostFlagSet = new Set(hostFlags);
   const liveLocalStorageFlags = Array.isArray(mainProbe?.localStorageEnabledFlags)
     ? mainProbe.localStorageEnabledFlags
@@ -1888,6 +1932,8 @@ module.exports = {
   readVersionBaseline,
   parseLabFeaturesFromSource,
   loadLocalLabFeatures,
+  parseLegacyGraduatedFlagsFromSource,
+  loadLocalLegacyGraduatedFlags,
   extractMainJsFlags,
   diffLabFlags,
   auditModelPricingCoverage,

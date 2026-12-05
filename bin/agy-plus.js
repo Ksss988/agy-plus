@@ -30,6 +30,7 @@ const processLauncher = require('../src/core/process-launcher');
 const {
   resolveAntigravityBinary,
   launchAntigravityClient,
+  inspectRunningHostFlags,
   detectRunningHostWithoutCdp,
   relaunchHostWithCdp
 } = processLauncher;
@@ -466,13 +467,31 @@ async function runCli() {
     if (discovery.connected) {
       cdpEndpointStatus = `connected (127.0.0.1:${discovery.activePort}, ${discovery.pages.length} inspectable window(s))`;
     } else {
-      const hostCheck =
-        typeof detectRunningHostWithoutCdp === 'function'
-          ? detectRunningHostWithoutCdp(binary, config.cdpPort)
-          : { runningWithoutCdp: false, pids: [], commandLines: [] };
-      cdpEndpointStatus = hostCheck.runningWithoutCdp
-        ? 'not connected (client running without --remote-debugging-port; run agy-plus start --relaunch or agy-plus patch-shortcut)'
-        : 'not connected (client not running or starting up)';
+      const hostFlags =
+        typeof inspectRunningHostFlags === 'function'
+          ? inspectRunningHostFlags(binary, config.cdpPort)
+          : (() => {
+              const fallback =
+                typeof detectRunningHostWithoutCdp === 'function'
+                  ? detectRunningHostWithoutCdp(binary, config.cdpPort)
+                  : { runningWithoutCdp: false, pids: [], commandLines: [] };
+              return {
+                runningPids: fallback.pids || [],
+                cdpPids: [],
+                flaglessPids: fallback.pids || [],
+                runningWithoutCdp: Boolean(fallback.runningWithoutCdp),
+                runningWithCdp: false
+              };
+            })();
+      if (hostFlags.runningWithoutCdp) {
+        cdpEndpointStatus =
+          'not connected (client running without --remote-debugging-port; run agy-plus start --relaunch or agy-plus patch-shortcut)';
+      } else if (hostFlags.runningWithCdp || (hostFlags.runningPids && hostFlags.runningPids.length > 0)) {
+        cdpEndpointStatus =
+          'not connected (client running with --remote-debugging-port but CDP port is unreachable — common after update; run agy-plus start --relaunch)';
+      } else {
+        cdpEndpointStatus = 'not connected (client not running or starting up)';
+      }
     }
 
     const lines = [
@@ -732,12 +751,49 @@ async function runCli() {
     updateConfig({ executablePath: binary });
   }
 
-  const hostCheck =
-    typeof detectRunningHostWithoutCdp === 'function'
-      ? detectRunningHostWithoutCdp(binary, config.cdpPort)
-      : { runningWithoutCdp: false, pids: [], commandLines: [] };
+  const inspectedHost =
+    typeof inspectRunningHostFlags === 'function'
+      ? inspectRunningHostFlags(binary, config.cdpPort)
+      : (() => {
+          const fallback =
+            typeof detectRunningHostWithoutCdp === 'function'
+              ? detectRunningHostWithoutCdp(binary, config.cdpPort)
+              : { runningWithoutCdp: false, pids: [], commandLines: [] };
+          return {
+            runningPids: fallback.pids || [],
+            cdpPids: [],
+            flaglessPids: fallback.pids || [],
+            runningWithoutCdp: Boolean(fallback.runningWithoutCdp),
+            runningWithCdp: false,
+            commandLines: fallback.commandLines || []
+          };
+        })();
 
-  if (hostCheck.runningWithoutCdp) {
+  if (inspectedHost.runningWithCdp && !inspectedHost.runningWithoutCdp) {
+    // Give a freshly-launched CDP host one short grace retry before treating CDP as dead
+    await sleep(1500);
+    const retryDiscovery = await discoverInspectablePages(config.cdpPort);
+    if (retryDiscovery.connected) {
+      const status = await waitForInjection(3000);
+      console.log(
+        `[agy-plus] Attached & injected into running Antigravity (${status.injectedCount} window(s), cdp=127.0.0.1:${status.activePort}, rev=${status.revision}).`
+      );
+      return;
+    }
+  }
+
+  const unreachablePids =
+    Array.isArray(inspectedHost.runningPids) && inspectedHost.runningPids.length > 0
+      ? inspectedHost.runningPids
+      : Array.isArray(inspectedHost.flaglessPids)
+        ? inspectedHost.flaglessPids
+        : [];
+  const hasUnreachableRunningHost = Boolean(
+    inspectedHost.runningWithoutCdp || inspectedHost.runningWithCdp || unreachablePids.length > 0
+  );
+  const isDeadCdpHost = Boolean(!inspectedHost.runningWithoutCdp && inspectedHost.runningWithCdp);
+
+  if (hasUnreachableRunningHost) {
     if (args.includes('--relaunch')) {
       if (args.includes('--patch-shortcut') && process.platform === 'win32') {
         try {
@@ -757,9 +813,11 @@ async function runCli() {
         } catch {}
       }
       console.log(
-        `[agy-plus] Antigravity is running without --remote-debugging-port (PID: ${hostCheck.pids.join(', ')}). Gracefully relaunching with CDP port ${config.cdpPort}...`
+        isDeadCdpHost
+          ? `[agy-plus] Antigravity is running (PID: ${unreachablePids.join(', ')}) with unresponsive CDP port ${config.cdpPort}. Gracefully relaunching with CDP port ${config.cdpPort}...`
+          : `[agy-plus] Antigravity is running without --remote-debugging-port (PID: ${unreachablePids.join(', ')}). Gracefully relaunching with CDP port ${config.cdpPort}...`
       );
-      const relaunchRes = await relaunchHostWithCdp(binary, config);
+      const relaunchRes = await relaunchHostWithCdp(binary, config, { includeAllHosts: true });
       if (!relaunchRes.ok) {
         console.error(`[agy-plus] Failed to relaunch Antigravity: ${relaunchRes.error || 'unknown error'}`);
         process.exit(1);
@@ -790,10 +848,14 @@ async function runCli() {
     }
 
     console.error(
-      `\n[agy-plus] Detected running Antigravity (PID: ${hostCheck.pids.join(', ')}) without --remote-debugging-port.`
+      isDeadCdpHost
+        ? `\n[agy-plus] Detected running Antigravity (PID: ${unreachablePids.join(', ')}) with unresponsive CDP port ${config.cdpPort} (common after a client update restart).`
+        : `\n[agy-plus] Detected running Antigravity (PID: ${unreachablePids.join(', ')}) without --remote-debugging-port.`
     );
     console.error(
-      '  Antigravity 2.33+ disabled the default local debug port on startup, so AGY+ cannot attach to an already-running flagless window.'
+      isDeadCdpHost
+        ? '  Because Antigravity is already holding the single-instance lock without an active CDP endpoint, AGY+ must restart it to re-attach.'
+        : '  Antigravity 2.33+ disabled the default local debug port on startup, so AGY+ cannot attach to an already-running flagless window.'
     );
     console.error('  To connect now or permanently:');
     console.error(

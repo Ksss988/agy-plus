@@ -120,6 +120,73 @@ const LAB_FEATURES = [
 
 const ACTIVE_LAB_FEATURES = LAB_FEATURES.filter((item) => item.status !== 'graduated');
 const GRADUATED_LAB_FEATURES = LAB_FEATURES.filter((item) => item.status === 'graduated');
+// Standalone flags that previously lived in Labs or localStorage overrides and graduated out of host /main.js.
+const LEGACY_GRADUATED_FLAGS = [
+  'enable-context-usage-indicator'
+];
+
+function collectAllGraduatedFlags() {
+  const deadSet = new Set(LEGACY_GRADUATED_FLAGS);
+  for (const item of LAB_FEATURES) {
+    if (Array.isArray(item.graduatedFlags)) {
+      for (const deadFlag of item.graduatedFlags) {
+        if (deadFlag) deadSet.add(deadFlag);
+      }
+    }
+  }
+  return Array.from(deadSet);
+}
+
+function cleanupGraduatedFlags(targetOverrides) {
+  const allGraduatedFlags = collectAllGraduatedFlags();
+  if (targetOverrides && typeof targetOverrides === 'object' && !Array.isArray(targetOverrides)) {
+    const removed = [];
+    for (const deadFlag of allGraduatedFlags) {
+      if (Object.prototype.hasOwnProperty.call(targetOverrides, deadFlag)) {
+        delete targetOverrides[deadFlag];
+        removed.push(deadFlag);
+      }
+    }
+    return removed;
+  }
+
+  const removed = [];
+  try {
+    const raw = localStorage.getItem(FLAG_STORAGE_KEY);
+    if (!raw) return removed;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return removed;
+    const next = { ...parsed };
+    for (const deadFlag of allGraduatedFlags) {
+      if (Object.prototype.hasOwnProperty.call(next, deadFlag)) {
+        delete next[deadFlag];
+        removed.push(deadFlag);
+      }
+    }
+    if (removed.length === 0) return removed;
+    if (Object.keys(next).length === 0) {
+      localStorage.removeItem(FLAG_STORAGE_KEY);
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: FLAG_STORAGE_KEY,
+          newValue: null,
+          storageArea: window.localStorage
+        })
+      );
+    } else {
+      const nextJson = JSON.stringify(next);
+      localStorage.setItem(FLAG_STORAGE_KEY, nextJson);
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: FLAG_STORAGE_KEY,
+          newValue: nextJson,
+          storageArea: window.localStorage
+        })
+      );
+    }
+  } catch {}
+  return removed;
+}
 
 function findSettingsProviderState() {
   const rootEl = document.querySelector('#root, #app') || (document.body && document.body.firstElementChild);
@@ -189,7 +256,9 @@ const RECOMMENDED_LABS = {
 ctx.LAB_FEATURES = LAB_FEATURES;
 ctx.ACTIVE_LAB_FEATURES = ACTIVE_LAB_FEATURES;
 ctx.GRADUATED_LAB_FEATURES = GRADUATED_LAB_FEATURES;
+ctx.LEGACY_GRADUATED_FLAGS = LEGACY_GRADUATED_FLAGS;
 ctx.RECOMMENDED_LABS = RECOMMENDED_LABS;
+ctx.cleanupGraduatedFlags = cleanupGraduatedFlags;
 
 ctx.getHostPref = function getHostPref(prefKey, fallback = false) {
   try {
@@ -240,12 +309,9 @@ ctx.applyLabs = function applyLabs(labsConfig = ctx.state.labs) {
     }
   } catch {}
 
+  cleanupGraduatedFlags(overrides);
+
   for (const item of LAB_FEATURES) {
-    if (Array.isArray(item.graduatedFlags)) {
-      for (const deadFlag of item.graduatedFlags) {
-        delete overrides[deadFlag];
-      }
-    }
     if (item.status === 'graduated') {
       continue;
     }

@@ -13,7 +13,7 @@ labels: bug
 Paste `agy-plus doctor` output here
 ```
 
-- **Antigravity 客户端版本 (Client Version)**: e.g. `2.36.0` (see `Help -> About`)
+- **Antigravity 客户端版本 (Client Version)**: e.g. `2.38.0` (see `Help -> About`)
 - **安装/运行方式 (Install Method)**: `Windows Setup (.exe)` / `Portable .zip` / `npx / npm -g` / `Git Clone` / `Web Extension / Userscript`
 
 ## 复现步骤 (Steps to Reproduce)

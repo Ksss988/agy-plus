@@ -4,6 +4,20 @@ All notable changes to `agy-plus` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-05
+
+### Added
+- **Antigravity `v2.38.0` Baseline Compatibility & Incremental Localization**:
+  - Updated `agyPlus.testedHostVersion` to `2.38.0` across `package.json`, documentation, issue templates, and runtime fallback constants, verifying all `11/11` runtime hooks and `20/20` model pricing mappings against live Antigravity `v2.38.0`.
+  - Added incremental `v2.38.0` UI localization entries and dynamic templates covering new Settings, Quota / Banked Resets, App Permissions, Voice Call feedback, API Keys, Privacy, and Seasonal Touches strings.
+  - Added `LEGACY_GRADUATED_FLAGS` and `cleanupGraduatedFlags()` in `03-labs.js` (with tracking in `audit-host.js`) to automatically purge the graduated `enable-context-usage-indicator` flag from `jetski.developer.customFlagOverrides` while preserving the existing `LAB_FEATURES` lifecycle contract.
+
+### Fixed
+- **Post-Update Dead-CDP / Tray-Resident Host Takeover & Daemon Event-Loop Responsiveness (`v34`)**:
+  - Upgraded the bridge daemon protocol to `v34` with a 10-second dead-CDP grace period (`POST_UPDATE_DEAD_CDP_GRACE_MS`) and `includeAllHosts: true` takeover, resolving cases where Antigravity restarts after an update (or stays tray-resident) carrying `--remote-debugging-port` while the CDP port is unresponsive.
+  - Converted host process inspection, updater checks, and relaunch flows in `process-launcher.js` to non-blocking asynchronous operations and replaced overlapping interval polling in `bridge-server.js` with serialized `setTimeout` scheduling, eliminating event-loop freezes during post-update watch cycles.
+  - Updated `bin/agy-plus.js` (`start` and `doctor`) to distinguish dead-CDP host instances from flagless instances, applying a 1.5-second grace retry before treating CDP as dead and cleanly relaunching with `includeAllHosts: true`.
+
 ## [0.2.3] - 2026-11-30
 
 ### Added

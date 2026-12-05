@@ -2,7 +2,7 @@
 
 [Back to README](../README.en.md) · [简体中文指南](./GUIDE.md)
 
-> **Compatibility Baseline**: This guide targets `AGY+ v0.2.3` and supports Google Antigravity `v2.30.0+` (verified through `v2.36.0`).
+> **Compatibility Baseline**: This guide targets `AGY+ v0.2.4` and supports Google Antigravity `v2.30.0+` (verified through `v2.38.0`).
 
 ---
 
@@ -25,8 +25,8 @@ Every feature is accessible from the **`AGY+`** button at the bottom of the left
 ## 2. Native Launchers & CLI Commands (`agy-plus`)
 
 ### A. Windows Installer, Portable Launchers & System Diagnostics
-- **GitHub Releases Public Assets**: Each release publishes 4 public assets plus `SHA256SUMS.txt`—`AGYPlus-Setup-v0.2.3.exe`, `agy-plus-v0.2.3-portable.zip`, `agy-plus-extension-v0.2.3.zip`, and `agy-plus.user.js`. (`AGYPlus.exe` is bundled inside the installer and portable archive rather than distributed standalone.)
-- **Windows Setup Installer (`AGYPlus-Setup-v0.2.3.exe`)**: Standard Inno Setup 6 installer with a bundled official `Node.js` 22 LTS runtime (no Node.js pre-install needed). Double-click to install per-user without UAC elevation (default `%LOCALAPPDATA%\Programs\AGYPlus`), create Desktop / Start Menu shortcuts, configure optional silent auto-start, preserve `config/` on upgrades, and register standard uninstall under Windows Installed Apps. Because this is an unsigned personal open-source build, click **More info -> Run anyway** if Windows SmartScreen prompts on first launch (checksums are provided in `SHA256SUMS.txt`).
+- **GitHub Releases Public Assets**: Each release publishes 4 public assets plus `SHA256SUMS.txt`—`AGYPlus-Setup-v0.2.4.exe`, `agy-plus-v0.2.4-portable.zip`, `agy-plus-extension-v0.2.4.zip`, and `agy-plus.user.js`. (`AGYPlus.exe` is bundled inside the installer and portable archive rather than distributed standalone.)
+- **Windows Setup Installer (`AGYPlus-Setup-v0.2.4.exe`)**: Standard Inno Setup 6 installer with a bundled official `Node.js` 22 LTS runtime (no Node.js pre-install needed). Double-click to install per-user without UAC elevation (default `%LOCALAPPDATA%\Programs\AGYPlus`), create Desktop / Start Menu shortcuts, configure optional silent auto-start, preserve `config/` on upgrades, and register standard uninstall under Windows Installed Apps. Because this is an unsigned personal open-source build, click **More info -> Run anyway** if Windows SmartScreen prompts on first launch (checksums are provided in `SHA256SUMS.txt`).
 - **Windows Zero-Console Launcher (`AGYPlus.exe`)**: Double-click to silently start the companion service and bring an already-running Antigravity window to the foreground (requires `Node.js >= 18`, **Node 22 LTS** recommended; Windows auto-start also uses `AGYPlus.exe` so Node version manager upgrades never break startup). Automatically discovers Antigravity via Windows Registry entries and shallow scans of `D:\` / `E:\` / `F:\` drives; if not found, prompts with an interactive `Antigravity.exe` file picker and saves the path (`--exe=<path>` in CLI). Pass `AGYPlus.exe --doctor` or `AGYPlus.exe --status` for native diagnostic dialogs.
 - **macOS Launcher (`start-agy-plus.command`)**: Automatically locates `Node.js >= 18` across Homebrew (`/opt/homebrew/bin`), nvm, fnm (`Library/Application Support/fnm`, `.local/share/fnm`), and Volta before launching. If macOS Gatekeeper blocks a downloaded portable archive on first run, run `xattr -cr ./agy-plus` on the extracted folder first.
 - **Dual-Channel Software Updates**: Open `AGY+ -> System & Maintenance -> Version & Software Update` (or run `agy-plus update [--check]`) to check **npm** and **GitHub Releases** (`SHA256SUMS.txt` verified), apply in-place updates, prune obsolete modules, and keep your local `config/` and account vault intact.
@@ -70,5 +70,5 @@ Open `AGY+ -> Web & Mobile` on the desktop client to connect external browsers o
 - Click **Rotate Access Key** anytime to immediately sign out previously paired devices.
 
 ### B. Browser Enhancement for `antigravity.google.com`
-- **Chrome / Edge Extension**: Download `agy-plus-extension-v0.2.3.zip` from [GitHub Releases](https://github.com/Ksss988/agy-plus/releases/latest) (or straight from `AGY+ -> Web & Mobile`), extract it, enable **Developer mode** at `chrome://extensions`, and click **Load unpacked**.
+- **Chrome / Edge Extension**: Download `agy-plus-extension-v0.2.4.zip` from [GitHub Releases](https://github.com/Ksss988/agy-plus/releases/latest) (or straight from `AGY+ -> Web & Mobile`), extract it, enable **Developer mode** at `chrome://extensions`, and click **Load unpacked**.
 - **Userscript (Desktop & Mobile Browsers)**: Compatible with Tampermonkey, Violentmonkey, and Safari `Stay` / `Userscripts`. Click **Open Install Guide** in `Web & Mobile` or install `agy-plus.user.js` from Releases.

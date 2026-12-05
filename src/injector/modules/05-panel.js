@@ -3810,9 +3810,9 @@ function getTestedHostVersion(diagData) {
   const raw = String(
     (diagData && diagData.testedHostVersion) ||
       (window.__AGYPLUS_BOOTSTRAP__ && window.__AGYPLUS_BOOTSTRAP__.testedHostVersion) ||
-      '2.36.0'
+      '2.38.0'
   ).trim();
-  return raw.replace(/^v/i, '') || '2.36.0';
+  return raw.replace(/^v/i, '') || '2.38.0';
 }
 
 function formatGraduatedVersionTag(rawSince) {

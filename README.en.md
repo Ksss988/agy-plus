@@ -5,8 +5,8 @@
   <p><em>Leaves official app files untouched · Preserves OS signatures · Survives auto-updates seamlessly</em></p>
 
   <p>
-    <a href="https://github.com/Ksss988/agy-plus/releases/latest"><img src="https://img.shields.io/badge/version-0.2.3-38bdf8?style=flat-square" alt="Version 0.2.3" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-v2.36.0-6366f1?style=flat-square" alt="Antigravity v2.36.0 (min v2.30.0)" />
+    <a href="https://github.com/Ksss988/agy-plus/releases/latest"><img src="https://img.shields.io/badge/version-0.2.4-38bdf8?style=flat-square" alt="Version 0.2.4" /></a>
+    <img src="https://img.shields.io/badge/Antigravity-v2.38.0-6366f1?style=flat-square" alt="Antigravity v2.38.0 (min v2.30.0)" />
     <img src="https://img.shields.io/badge/zero_dependencies-Node_%E2%89%A5_18-34d399?style=flat-square" alt="Node >= 18" />
     <img src="https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux-64748b?style=flat-square" alt="Platform" />
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-818cf8?style=flat-square" alt="License" /></a>
@@ -90,7 +90,7 @@ Conventional client mods unpack and overwrite internal application bundles—bre
 
 ## Quick Start
 
-> **Requirements**: Google Antigravity client (min `v2.30.0`, verified through `v2.36.0`) and [Node.js](https://nodejs.org/) (`>= 18.0.0`, **Node 22 LTS** recommended; not required for the Windows Setup installer).
+> **Requirements**: Google Antigravity client (min `v2.30.0`, verified through `v2.38.0`) and [Node.js](https://nodejs.org/) (`>= 18.0.0`, **Node 22 LTS** recommended; not required for the Windows Setup installer).
 
 ### Option 1: One-Line Launch via npm (Recommended for Developers)
 
@@ -108,10 +108,10 @@ agy-plus update
 ### Option 2: Windows Setup Installer or Portable Archive
 
 Download the latest release from [**GitHub Releases**](https://github.com/Ksss988/agy-plus/releases/latest) (each release publishes 4 public assets plus `SHA256SUMS.txt`):
-- **Windows Setup Installer (Recommended, Zero Prerequisites)**: Download and double-click **`AGYPlus-Setup-v0.2.3.exe`** (Inno Setup 6)—bundles the official `Node.js` 22 LTS runtime (no pre-installed Node.js required), installs per-user without admin prompts, adds Desktop / Start Menu shortcuts, supports silent login auto-start, preserves `config/` on upgrades, and registers standard Windows Apps &amp; Features uninstall.
+- **Windows Setup Installer (Recommended, Zero Prerequisites)**: Download and double-click **`AGYPlus-Setup-v0.2.4.exe`** (Inno Setup 6)—bundles the official `Node.js` 22 LTS runtime (no pre-installed Node.js required), installs per-user without admin prompts, adds Desktop / Start Menu shortcuts, supports silent login auto-start, preserves `config/` on upgrades, and registers standard Windows Apps &amp; Features uninstall.
   - **Windows SmartScreen Note**: Because this is an unsigned personal open-source build, Windows SmartScreen may warn on first run—click **More info -> Run anyway** (you can verify integrity against `SHA256SUMS.txt`).
-- **Portable Archive**: Download **`agy-plus-v0.2.3-portable.zip`** (requires `Node.js >= 18`, Node 22 LTS recommended) and extract to a persistent folder. On Windows, double-click the bundled **`AGYPlus.exe`** launcher (automatically scans Windows Registry and non-C drives `D:\`, `E:\`, `F:\` for Antigravity, or prompts with an interactive `Antigravity.exe` picker if not found); on macOS, run `xattr -cr ./agy-plus` if Gatekeeper blocks first run and double-click **`start-agy-plus.command`**.
-- **Web Companion Assets**: Releases also include **`agy-plus-extension-v0.2.3.zip`** (Chrome/Edge extension) and **`agy-plus.user.js`** (userscript), alongside **`SHA256SUMS.txt`**. (`AGYPlus.exe` is bundled inside the installer and portable archive rather than distributed standalone.)
+- **Portable Archive**: Download **`agy-plus-v0.2.4-portable.zip`** (requires `Node.js >= 18`, Node 22 LTS recommended) and extract to a persistent folder. On Windows, double-click the bundled **`AGYPlus.exe`** launcher (automatically scans Windows Registry and non-C drives `D:\`, `E:\`, `F:\` for Antigravity, or prompts with an interactive `Antigravity.exe` picker if not found); on macOS, run `xattr -cr ./agy-plus` if Gatekeeper blocks first run and double-click **`start-agy-plus.command`**.
+- **Web Companion Assets**: Releases also include **`agy-plus-extension-v0.2.4.zip`** (Chrome/Edge extension) and **`agy-plus.user.js`** (userscript), alongside **`SHA256SUMS.txt`**. (`AGYPlus.exe` is bundled inside the installer and portable archive rather than distributed standalone.)
 - **In-Place Updates &amp; Backup Diagnostics**: Open **`AGY+ -> System & Maintenance -> Version & Software Update`** (or run `agy-plus update`) for dual-channel npm &amp; GitHub Releases (`SHA256SUMS.txt` verified) updates while preserving `config/`. The same tab includes **Backup &amp; Diagnostics** tools (export/restore config, reset defaults, copy redacted diagnostics), backed by corrupt settings auto-backup (`settings.corrupt-*.json`) and redacted rolling `bridge.log`.
 
 ### Web & Mobile Access

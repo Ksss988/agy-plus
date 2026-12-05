@@ -63,7 +63,12 @@ const LOWER_WORDS_EXCLUDE = new Set([
   'schedule', 'automation', 'project', 'compact', 'swarm',
   'goal', 'boost', 'learn', 'teamwork', 'plugin', 'plugins',
   'self', 'research', 'clear', 'reset', 'new', 'open', 'edit',
-  'run', 'test', 'build', 'debug', 'status', 'doctor', 'update'
+  'run', 'test', 'build', 'debug', 'status', 'doctor', 'update',
+  'code', 'diff', 'tree', 'bolt', 'repo', 'drive', 'site', 'block',
+  'error', 'failed', 'command', 'action', 'folder', 'element',
+  'alert', 'package', 'shield', 'flask', 'radar', 'robot', 'rocket',
+  'wrench', 'gauge', 'idea', 'trust', 'replace', 'always', 'never',
+  'before', 'after', 'hide', 'reply'
 ]);
 
 for (const [k, v] of map.entries()) {
@@ -358,6 +363,12 @@ function translateDynamicString(valNorm, node) {
       node.parentElement.closest('[data-testid="aux-pane-floating-composer-attachment-badge"]')
     ) {
       return '个附件';
+    }
+    if (
+      valLower === 'available' &&
+      node.parentElement.closest('[data-testid="banked-resets-count"]')
+    ) {
+      return '次可用';
     }
   }
 
@@ -757,6 +768,165 @@ function translateDynamicString(valNorm, node) {
   if ((m = valNorm.match(/^Hey\s+(.+?),\s*what should we build today\?$/i))) return `你好 ${m[1]}，今天我们构建点什么？`;
   if ((m = valNorm.match(/^Welcome back,\s*(.+?)\.\s*Where should we pick up\?$/i))) return `欢迎回来，${m[1]}。我们从哪里继续？`;
   if ((m = valNorm.match(/^Good to see you,\s*(.+?)\.\s*What's next\?$/i))) return `很高兴见到你，${m[1]}。接下来做什么？`;
+  const formatBankedCoverageZh = (rawLabel) => {
+    const s = String(rawLabel || '').trim();
+    if (/^Gemini\s+limits$/i.test(s)) return 'Gemini 限额';
+    const shortM = s.match(/^Gemini\s+((?:\d+[smhd]|Daily|Weekly)(?:\s*\+\s*(?:\d+[smhd]|Daily|Weekly))*)$/i);
+    if (shortM) {
+      const parts = shortM[1].split(/\s*\+\s*/).map((p) => {
+        if (/^daily$/i.test(p)) return '每日';
+        if (/^weekly$/i.test(p)) return '每周';
+        const um = p.match(/^(\d+)([smhd])$/i);
+        if (!um) return p;
+        const uMap = { s: '秒', m: '分钟', h: '小时', d: '天' };
+        return `${um[1]} ${uMap[um[2].toLowerCase()] || um[2]}`;
+      });
+      return `Gemini ${parts.join(' + ')}`;
+    }
+    const longM = s.match(/^Gemini\s+(.+?)\s+limits?$/i);
+    if (longM) {
+      const body = longM[1]
+        .replace(/\bdaily\b/gi, '每日')
+        .replace(/\bweekly\b/gi, '每周')
+        .replace(/(\d+)-second\b/gi, '$1 秒')
+        .replace(/(\d+)-minute\b/gi, '$1 分钟')
+        .replace(/(\d+)-hour\b/gi, '$1 小时')
+        .replace(/(\d+)-day\b/gi, '$1 天')
+        .replace(/\s+and\s+/gi, '和')
+        .replace(/,\s*/g, '、');
+      return `Gemini ${body}限额`;
+    }
+    return translateSubTerm(s);
+  };
+  if ((m = valNorm.match(/^(.+?)\s+quota restored to\s+(\d+(?:\.\d+)?%?)!$/i))) {
+    return `${m[1]} 配额已恢复至 ${m[2]}！`;
+  }
+  if ((m = valNorm.match(/^Use\s+(\d+)\s+banked resets?\?$/i))) {
+    return `使用 ${m[1]} 次积攒重置？`;
+  }
+  if ((m = valNorm.match(/^Use banked reset\s*\((\d+)\s+left\)$/i))) {
+    return `使用积攒重置（剩余 ${m[1]} 次）`;
+  }
+  if ((m = valNorm.match(/^(\d+)\s+banked resets?\s+available$/i))) {
+    return `${m[1]} 次积攒重置可用`;
+  }
+  if ((m = valNorm.match(/^(\d+)\s+banked resets?$/i))) {
+    return `${m[1]} 次积攒重置`;
+  }
+  if ((m = valNorm.match(/^Redeemed\s+(.+?)!\s*(.+?)\s+(?:are|is)\s+back to\s+(\d+(?:\.\d+)?%?)\.?$/i))) {
+    return `已兑换 ${translateSubTerm(m[1])}！${formatBankedCoverageZh(m[2])}已恢复至 ${m[3]}。`;
+  }
+  if ((m = valNorm.match(/^You still have at least\s+(\d+(?:\.\d+)?%?)\s+quota remaining\.\s*Unused quota won't carry over\.$/i))) {
+    return `您仍剩余至少 ${m[1]} 的配额，未使用的配额不会结转。`;
+  }
+  if ((m = valNorm.match(/^\u00b7\s*Expires\s+(.+?)\s*\((\d+)d\s+left\)$/i))) {
+    return `\u00b7 ${formatEnDateZh(m[1])} 过期（剩余 ${m[2]} 天）`;
+  }
+  if ((m = valNorm.match(/^,\s*expires\s+(.+)$/i))) {
+    return `，将于 ${formatEnDateZh(m[1])} 过期`;
+  }
+  if ((m = valNorm.match(/^(\d+)\s+left$/i))) {
+    return `剩余 ${m[1]}`;
+  }
+  if (/^Gemini\s+(?:(?:\d+[smhd]|Daily|Weekly)(?:\s*\+\s*(?:\d+[smhd]|Daily|Weekly))*|(?:(?:\d+-(?:second|minute|hour|day)|daily|weekly)(?:(?:,\s*|\s+and\s+)(?:\d+-(?:second|minute|hour|day)|daily|weekly))*)\s+limits?)$/i.test(valNorm)) {
+    return formatBankedCoverageZh(valNorm);
+  }
+  if ((m = valNorm.match(/^Saved Gemini API key ending in\s+(.+)$/i))) {
+    return `已保存尾号为 ${m[1]} 的 Gemini API 密钥`;
+  }
+  if ((m = valNorm.match(/^Changes take effect after restarting\s+(.+?)\.?$/i))) {
+    return `更改将在重启 ${m[1]} 后生效。`;
+  }
+  if ((m = valNorm.match(/^Environment variable "(.+?)" is reserved by the system and cannot be used\.\s*Choose a different name\.$/i))) {
+    return `环境变量 "${m[1]}" 为系统保留名称，无法使用。请换用其他名称。`;
+  }
+  if ((m = valNorm.match(/^Environment variable "(.+?)" is already used by another credential in this scope\.\s*Choose a different name or update the existing credential\.$/i))) {
+    return `环境变量 "${m[1]}" 已被当前作用域中的其他凭据占用。请换用其他名称或更新现有凭据。`;
+  }
+  if ((m = valNorm.match(/^Import cookies from Chrome\s*\((.+)\)$/i))) {
+    return `从 Chrome 导入 Cookie（${m[1]}）`;
+  }
+  if ((m = valNorm.match(/^Chrome:\s*(.+)$/i))) {
+    return `Chrome：${m[1]}`;
+  }
+  if ((m = valNorm.match(/^(\d+)\s+cookies?$/i))) {
+    return `${m[1]} 条 Cookie`;
+  }
+  if ((m = valNorm.match(/^Delete cookies for\s+(.+)$/i))) {
+    return `删除 ${m[1]} 的 Cookie`;
+  }
+  if ((m = valNorm.match(/^Could not import cookies for\s+(.+?)\.?$/i))) {
+    return `无法导入 ${m[1]} 的 Cookie。`;
+  }
+  if ((m = valNorm.match(/^Couldn't import cookies for\s+(\d+)\s+sites?\.\s*Try again\.$/i))) {
+    return `无法导入 ${m[1]} 个站点的 Cookie，请重试。`;
+  }
+  if ((m = valNorm.match(/^Couldn't import cookies for\s+(.+?)\.\s*Try again\.$/i))) {
+    return `无法导入 ${m[1]} 的 Cookie，请重试。`;
+  }
+  if ((m = valNorm.match(/^No cookies found for\s+(.+?)\s+in Chrome\.$/i))) {
+    return `在 Chrome 中未找到 ${m[1]} 的 Cookie。`;
+  }
+  if ((m = valNorm.match(/^Imported\s+(\d+)\s+cookies?\s+from\s+(.+?)\s+and reloaded\s+(.+?)\.?$/i))) {
+    return `已从 ${m[2]} 导入 ${m[1]} 条 Cookie 并重新加载 ${m[3]}。`;
+  }
+  if ((m = valNorm.match(/^Imported\s+(\d+)\s+cookies?\s+for\s+(\d+)\s+sites?;\s*couldn't import\s+(.+?)\.?$/i))) {
+    return `已为 ${m[2]} 个站点导入 ${m[1]} 条 Cookie；无法导入 ${m[3]}。`;
+  }
+  if ((m = valNorm.match(/^Imported\s+(\d+)\s+cookies?\s+for\s+(.+?)\s+from\s+(.+?)\.(?:\s*No cookies found for\s+(.+?)\s+in Chrome\.)?$/i))) {
+    const siteM = m[2].match(/^(\d+)\s+sites?$/i);
+    const targetZh = siteM ? `${siteM[1]} 个站点` : m[2];
+    const missPart = m[4] ? ` 在 Chrome 中未找到 ${m[4]} 的 Cookie。` : '';
+    return `已从 ${m[3]} 为 ${targetZh} 导入 ${m[1]} 条 Cookie。${missPart}`;
+  }
+  if ((m = valNorm.match(/^Permission for\s+(.+)$/i))) return `${m[1]} 的权限`;
+  if ((m = valNorm.match(/^Permission:\s*(.+)$/i))) return `权限：${translateSubTerm(m[1])}`;
+  if ((m = valNorm.match(/^Last used\s+(.+)$/i))) return `上次使用：${m[1]}`;
+  if ((m = valNorm.match(/^Always allow\s+(.+?)\s*\(still asks before deleting or sending\)$/i))) {
+    return `始终允许 ${m[1]}（删除或发送前仍会询问）`;
+  }
+  if ((m = valNorm.match(/^Never allow\s+(.+)$/i))) return `从不允许 ${m[1]}`;
+  if ((m = valNorm.match(/^Already saved in\s+(.+)$/i))) return `已在 ${m[1]} 中保存`;
+  if ((m = valNorm.match(/^Allow stays disabled until\s+(.+?)\s+verifies this app\.\s*You can wait,\s*retry,\s*or deny\.$/i))) {
+    return `在 ${m[1]} 验证此应用之前“允许”将保持禁用。您可以等待、重试或拒绝。`;
+  }
+  if ((m = valNorm.match(/^Couldn't verify this app with\s+(.+?)\.\s*Allow stays disabled\s*[—–-]\s*retry or deny\.$/i))) {
+    return `无法通过 ${m[1]} 验证此应用，“允许”保持禁用 — 请重试或拒绝。`;
+  }
+  if ((m = valNorm.match(/^Couldn't verify this app with\s+(.+?)\.\s*Allow stays disabled\s*[—–-]\s*deny this request\.$/i))) {
+    return `无法通过 ${m[1]} 验证此应用，“允许”保持禁用 — 请拒绝此请求。`;
+  }
+  if ((m = valNorm.match(/^(.+?)\s+couldn't save this choice\.\s*Choose an option below instead\.$/i))) {
+    return `${m[1]} 无法保存此选择，请改选下方其他选项。`;
+  }
+  if ((m = valNorm.match(/^(.+?)\s+couldn't save this change\.\s*Try again\.$/i))) {
+    return `${m[1]} 无法保存此更改，请重试。`;
+  }
+  if ((m = valNorm.match(/^Verified by\s+(.+)$/i))) return `已由 ${m[1]} 核验`;
+  if ((m = valNorm.match(/^Screenshot of\s+(.+?)\s+in\s+(.+)$/i))) return `${m[2]} 中 ${m[1]} 的截图`;
+  if ((m = valNorm.match(/^Click again in\s+(.+?)\.?$/i))) return `请在 ${m[1]} 中再次点击。`;
+  if ((m = valNorm.match(/^Trust folders in\s+(.+)\?$/i))) return `信任 ${translateSubTerm(m[1])} 中的文件夹吗？`;
+  if ((m = valNorm.match(/^Failed:\s*(.+)$/i))) return `失败：${m[1]}`;
+  if ((m = valNorm.match(/^Live preview unavailable\s*\u00b7\s*(.+)$/i))) return `实时预览不可用 \u00b7 ${m[1]}`;
+  if ((m = valNorm.match(/^Label for\s+(.+)$/i))) return `${m[1]} 的标签`;
+  if ((m = valNorm.match(/^Required to\s+(save|create|run|submit):\s*(.+)$/i))) {
+    const actMap = { save: '保存', create: '创建', run: '运行', submit: '提交' };
+    return `${actMap[m[1].toLowerCase()] || m[1]}前必填：${m[2]}`;
+  }
+  if ((m = valNorm.match(/^(.+?)\s+is no longer available\.\s*Runs use\s+(.+?)\s+instead\.$/i))) {
+    return `${m[1]} 已不可用，后续运行将改用 ${m[2]}。`;
+  }
+  if ((m = valNorm.match(/^(.+?)\s+is no longer available\.\s*Runs will fail until you pick another model\.$/i))) {
+    return `${m[1]} 已不可用，在您选择其他模型前运行将会失败。`;
+  }
+  if ((m = valNorm.match(/^Low contrast ratio\s*\(([\d.]+:1)\)\.\s*Text may be hard to read\.$/i))) {
+    return `对比度偏低（${m[1]}），文字可能难以辨认。`;
+  }
+  if ((m = valNorm.match(/^Can't access "(.+?)"\.\s*macOS privacy settings are blocking Antigravity from this location\.\s*Allow Antigravity in System Settings > Privacy & Security > Files and Folders \(or Full Disk Access\)\.?$/i))) {
+    return `无法访问“${m[1]}”。macOS 隐私设置正在阻止 Antigravity 访问此位置。请在“系统设置 > 隐私与安全性 > 文件与文件夹（或完全磁盘访问权限）”中允许 Antigravity。`;
+  }
+  if ((m = valNorm.match(/^(.+?)\s+agents are busy$/i))) return `${m[1]} 智能体当前繁忙`;
+  if ((m = valNorm.match(/^Agent finished:\s*(.+)$/i))) return `智能体已完成：${m[1]}`;
   if (
     /^(?:(Exploring|Explored|Editing|Edited|Running|Ran)\s+)?(\d+)\s+(files?|folders?|searches?|commands?|tasks?|pages?|browsers?|images?|actions?|artifacts?)(?:,\s*(?:(Exploring|Explored|Editing|Edited|Running|Ran)\s+)?(\d+)\s+(files?|folders?|searches?|commands?|tasks?|pages?|browsers?|images?|actions?|artifacts?))*$/i.test(
       valNorm

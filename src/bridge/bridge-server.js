@@ -80,7 +80,7 @@ const {
 } = require('../../scripts/serve-userscript');
 const { renderInstallGuideHtml } = require('./install-guide-page');
 
-const BRIDGE_PROTOCOL_VERSION = 33;
+const BRIDGE_PROTOCOL_VERSION = 34;
 const BRIDGE_LOG_PATH = path.join(CONFIG_DIR, 'bridge.log');
 const BRIDGE_LOG_BACKUP_PATH = path.join(CONFIG_DIR, 'bridge.log.1');
 const BRIDGE_LOG_MAX_BYTES = 256 * 1024;
@@ -105,8 +105,10 @@ let hostRelaunchInFlight = false;
 let crashGuardsRegistered = false;
 
 const POST_UPDATE_WATCH_WINDOW_MS = 180 * 1000;
-const POST_UPDATE_WATCH_INTERVAL_MS = 2000;
+const POST_UPDATE_WATCH_MAX_WINDOW_MS = 10 * 60 * 1000;
+const POST_UPDATE_WATCH_INTERVAL_MS = 3000;
 const POST_UPDATE_SETTLE_DELAY_MS = 2500;
+const POST_UPDATE_DEAD_CDP_GRACE_MS = 10 * 1000;
 const POST_UPDATE_RELAUNCH_COOLDOWN_MS = 10 * 60 * 1000;
 
 let hadConnectedCdp = false;
@@ -122,7 +124,11 @@ const postUpdateState = {
   watchStartedAt: 0,
   watchUntil: 0,
   watchReason: '',
+  watchStatusReason: '',
+  watchTickInFlight: false,
   watchTimer: null,
+  unresponsiveCdpHostSince: 0,
+  unresponsiveCdpHostPids: [],
   lastAutoRelaunchAt: 0,
   lastAutoRelaunchStamp: '',
   lastAutoRelaunchResult: '',
@@ -332,7 +338,7 @@ function isAllowedLoopbackOrigin(origin) {
 
 const DEFAULT_HOST_COMPAT_META = {
   minHostVersion: '2.30.0',
-  testedHostVersion: '2.36.0'
+  testedHostVersion: '2.38.0'
 };
 
 function readCurrentPkgVersion() {
@@ -1109,6 +1115,8 @@ function evaluatePostUpdateAutoRelaunch(input = {}) {
   const updaterRunning = Boolean(input.updaterRunning);
   const runningWithoutCdp = Boolean(input.runningWithoutCdp);
   const runningWithCdp = Boolean(input.runningWithCdp);
+  const runningHostCount = Math.max(0, Number(input.runningHostCount) || 0);
+  const runningAnyHost = Boolean(runningWithoutCdp || runningWithCdp || runningHostCount > 0);
   const inFlight = Boolean(input.autoRelaunchInFlight);
   const lastAutoRelaunchStamp = String(input.lastAutoRelaunchStamp || '').trim();
   const lastAutoRelaunchAt = Number(input.lastAutoRelaunchAt) || 0;
@@ -1119,6 +1127,13 @@ function evaluatePostUpdateAutoRelaunch(input = {}) {
       ? Number(input.cooldownMs)
       : POST_UPDATE_RELAUNCH_COOLDOWN_MS
   );
+  const deadCdpGraceMs = Math.max(
+    0,
+    Number.isFinite(Number(input.deadCdpGraceMs))
+      ? Number(input.deadCdpGraceMs)
+      : POST_UPDATE_DEAD_CDP_GRACE_MS
+  );
+  const unresponsiveCdpElapsedMs = Math.max(0, Number(input.unresponsiveCdpElapsedMs) || 0);
 
   if (!autoRelaunchAfterUpdate) {
     return { shouldRelaunch: false, reason: 'disabled' };
@@ -1141,12 +1156,6 @@ function evaluatePostUpdateAutoRelaunch(input = {}) {
   if (updaterRunning) {
     return { shouldRelaunch: false, reason: 'updater-running' };
   }
-  if (runningWithCdp) {
-    return { shouldRelaunch: false, reason: 'host-already-has-cdp' };
-  }
-  if (!runningWithoutCdp) {
-    return { shouldRelaunch: false, reason: 'no-flagless-host' };
-  }
   if (lastAutoRelaunchStamp && lastAutoRelaunchStamp === currentBinaryStamp) {
     return { shouldRelaunch: false, reason: 'already-relaunched-stamp' };
   }
@@ -1157,10 +1166,29 @@ function evaluatePostUpdateAutoRelaunch(input = {}) {
       cooldownRemainingMs: Math.max(0, cooldownMs - (now - lastAutoRelaunchAt))
     };
   }
+  if (!runningAnyHost) {
+    return { shouldRelaunch: false, reason: 'no-running-host' };
+  }
+  if (runningWithCdp) {
+    if (unresponsiveCdpElapsedMs < deadCdpGraceMs) {
+      return {
+        shouldRelaunch: false,
+        reason: 'awaiting-cdp-startup',
+        remainingGraceMs: Math.max(0, deadCdpGraceMs - unresponsiveCdpElapsedMs)
+      };
+    }
+    return {
+      shouldRelaunch: true,
+      reason: 'post-update-dead-cdp-host',
+      includeAllHosts: true,
+      targetStamp: currentBinaryStamp
+    };
+  }
 
   return {
     shouldRelaunch: true,
     reason: 'post-update-flagless-host',
+    includeAllHosts: false,
     targetStamp: currentBinaryStamp
   };
 }
@@ -1172,6 +1200,10 @@ function getPostUpdateAutoRelaunchSummary(config) {
     postUpdateState.lastAutoRelaunchAt > 0
       ? Math.max(0, POST_UPDATE_RELAUNCH_COOLDOWN_MS - (now - postUpdateState.lastAutoRelaunchAt))
       : 0;
+  const unresponsiveCdpElapsedMs =
+    postUpdateState.watchActive && postUpdateState.unresponsiveCdpHostSince > 0
+      ? Math.max(0, now - postUpdateState.unresponsiveCdpHostSince)
+      : 0;
   return {
     enabled: cfg.autoRelaunchAfterUpdate !== false,
     autoRelaunchAfterUpdate: cfg.autoRelaunchAfterUpdate !== false,
@@ -1180,6 +1212,8 @@ function getPostUpdateAutoRelaunchSummary(config) {
     watchRemainingMs: postUpdateState.watchActive
       ? Math.max(0, postUpdateState.watchUntil - now)
       : 0,
+    watchStatusReason: postUpdateState.watchStatusReason || '',
+    unresponsiveCdpElapsedMs,
     binaryChanged: Boolean(postUpdateState.binaryChanged),
     pendingUpdateDetected: Boolean(postUpdateState.pendingUpdateDetected),
     inFlight: Boolean(autoRelaunchInFlight),
@@ -1255,12 +1289,15 @@ function observeHostBinaryStamp(config, { binary = '', initial = false } = {}) {
 
 function stopPostUpdateWatch(reason = 'stopped') {
   if (postUpdateState.watchTimer) {
-    clearInterval(postUpdateState.watchTimer);
+    clearTimeout(postUpdateState.watchTimer);
     postUpdateState.watchTimer = null;
   }
   const wasActive = postUpdateState.watchActive;
   postUpdateState.watchActive = false;
   postUpdateState.watchUntil = 0;
+  postUpdateState.watchStatusReason = '';
+  postUpdateState.unresponsiveCdpHostSince = 0;
+  postUpdateState.unresponsiveCdpHostPids = [];
   if (reason === 'window-expired' || reason === 'cdp-connected') {
     postUpdateState.binaryChanged = false;
     postUpdateState.detectedBinaryStamp = '';
@@ -1279,10 +1316,35 @@ function handleCdpConnectedTransition(config) {
   postUpdateState.binaryChanged = false;
   postUpdateState.detectedBinaryStamp = '';
   postUpdateState.pendingUpdateDetected = false;
+  postUpdateState.unresponsiveCdpHostSince = 0;
+  postUpdateState.unresponsiveCdpHostPids = [];
   try {
     observeHostBinaryStamp(config, { initial: true });
     observeHostPendingUpdate({ markIfPresent: false });
   } catch {}
+}
+
+function scheduleNextPostUpdateWatchTick(delayMs = POST_UPDATE_WATCH_INTERVAL_MS) {
+  if (!postUpdateState.watchActive) return;
+  if (postUpdateState.watchTimer) {
+    clearTimeout(postUpdateState.watchTimer);
+    postUpdateState.watchTimer = null;
+  }
+  postUpdateState.watchTimer = setTimeout(() => {
+    postUpdateState.watchTimer = null;
+    runPostUpdateWatchTick()
+      .catch((err) => {
+        appendBridgeLog('WARN', 'Post-update watch tick error', err);
+      })
+      .finally(() => {
+        if (postUpdateState.watchActive) {
+          scheduleNextPostUpdateWatchTick(POST_UPDATE_WATCH_INTERVAL_MS);
+        }
+      });
+  }, Math.max(250, Number(delayMs) || POST_UPDATE_WATCH_INTERVAL_MS));
+  if (typeof postUpdateState.watchTimer.unref === 'function') {
+    postUpdateState.watchTimer.unref();
+  }
 }
 
 function startPostUpdateWatch(reason = 'cdp-disconnected') {
@@ -1295,29 +1357,70 @@ function startPostUpdateWatch(reason = 'cdp-disconnected') {
     observeHostPendingUpdate({ markIfPresent: true });
   } catch {}
 
-  if (postUpdateState.watchActive && postUpdateState.watchTimer) {
+  if (postUpdateState.watchActive) {
+    if (!postUpdateState.watchTimer && !postUpdateState.watchTickInFlight) {
+      scheduleNextPostUpdateWatchTick(POST_UPDATE_WATCH_INTERVAL_MS);
+    }
     return;
   }
 
   postUpdateState.watchActive = true;
   postUpdateState.watchStartedAt = now;
+  postUpdateState.watchStatusReason = '';
+  postUpdateState.unresponsiveCdpHostSince = 0;
+  postUpdateState.unresponsiveCdpHostPids = [];
   appendBridgeLog(
     'INFO',
     `Post-update fast watch started (reason=${reason}, window=${Math.round(POST_UPDATE_WATCH_WINDOW_MS / 1000)}s, pending=${postUpdateState.pendingUpdateDetected}, binaryChanged=${postUpdateState.binaryChanged})`
   );
 
-  postUpdateState.watchTimer = setInterval(() => {
-    runPostUpdateWatchTick().catch((err) => {
-      appendBridgeLog('WARN', 'Post-update watch tick error', err);
+  runPostUpdateWatchTick()
+    .catch((err) => {
+      appendBridgeLog('WARN', 'Initial post-update watch tick error', err);
+    })
+    .finally(() => {
+      if (postUpdateState.watchActive) {
+        scheduleNextPostUpdateWatchTick(POST_UPDATE_WATCH_INTERVAL_MS);
+      }
     });
-  }, POST_UPDATE_WATCH_INTERVAL_MS);
-  if (typeof postUpdateState.watchTimer.unref === 'function') {
-    postUpdateState.watchTimer.unref();
-  }
+}
 
-  runPostUpdateWatchTick().catch((err) => {
-    appendBridgeLog('WARN', 'Initial post-update watch tick error', err);
-  });
+function normalizeHostInspectionResult(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      runningPids: [],
+      cdpPids: [],
+      flaglessPids: [],
+      runningWithoutCdp: false,
+      runningWithCdp: false,
+      commandLines: []
+    };
+  }
+  const hasStructuredArrays =
+    Array.isArray(raw.runningPids) || Array.isArray(raw.cdpPids) || Array.isArray(raw.flaglessPids);
+  if (hasStructuredArrays) {
+    const runningPids = Array.isArray(raw.runningPids) ? raw.runningPids : [];
+    const cdpPids = Array.isArray(raw.cdpPids) ? raw.cdpPids : [];
+    const flaglessPids = Array.isArray(raw.flaglessPids) ? raw.flaglessPids : [];
+    return {
+      runningPids: runningPids.length > 0 ? runningPids : [...cdpPids, ...flaglessPids],
+      cdpPids,
+      flaglessPids,
+      runningWithoutCdp: Boolean(raw.runningWithoutCdp || flaglessPids.length > 0),
+      runningWithCdp: Boolean(raw.runningWithCdp || cdpPids.length > 0),
+      commandLines: Array.isArray(raw.commandLines) ? raw.commandLines : []
+    };
+  }
+  const pids = Array.isArray(raw.pids) ? raw.pids : [];
+  const runningWithoutCdp = Boolean(raw.runningWithoutCdp);
+  return {
+    runningPids: runningWithoutCdp ? pids : [],
+    cdpPids: [],
+    flaglessPids: runningWithoutCdp ? pids : [],
+    runningWithoutCdp,
+    runningWithCdp: false,
+    commandLines: Array.isArray(raw.commandLines) ? raw.commandLines : []
+  };
 }
 
 async function executePostUpdateAutoRelaunch(options = {}) {
@@ -1332,25 +1435,22 @@ async function executePostUpdateAutoRelaunch(options = {}) {
     typeof options._isUpdaterRunning === 'function'
       ? options._isUpdaterRunning
       : () =>
-          typeof processLauncher.isHostUpdaterRunning === 'function'
-            ? processLauncher.isHostUpdaterRunning()
-            : false;
-  const detectFlaglessFn =
-    typeof options._detectFlagless === 'function'
-      ? options._detectFlagless
-      : (bin, port) =>
-          typeof processLauncher.detectRunningHostWithoutCdp === 'function'
-            ? processLauncher.detectRunningHostWithoutCdp(bin, port)
-            : { runningWithoutCdp: false, pids: [], commandLines: [] };
+          typeof processLauncher.isHostUpdaterRunningAsync === 'function'
+            ? processLauncher.isHostUpdaterRunningAsync()
+            : typeof processLauncher.isHostUpdaterRunning === 'function'
+              ? processLauncher.isHostUpdaterRunning()
+              : false;
   const inspectFlagsFn =
     typeof options._inspectFlags === 'function'
       ? options._inspectFlags
       : typeof options._detectFlagless === 'function'
-        ? null
+        ? (bin, port) => options._detectFlagless(bin, port)
         : (bin, port) =>
-            typeof processLauncher.inspectRunningHostFlags === 'function'
-              ? processLauncher.inspectRunningHostFlags(bin, port)
-              : null;
+            typeof processLauncher.inspectRunningHostFlagsAsync === 'function'
+              ? processLauncher.inspectRunningHostFlagsAsync(bin, port)
+              : typeof processLauncher.inspectRunningHostFlags === 'function'
+                ? processLauncher.inspectRunningHostFlags(bin, port)
+                : null;
   const discoverPagesFn =
     typeof options._discoverPages === 'function'
       ? options._discoverPages
@@ -1371,12 +1471,24 @@ async function executePostUpdateAutoRelaunch(options = {}) {
   const logFn = typeof options._log === 'function' ? options._log : appendBridgeLog;
   const syncTargetsFn =
     typeof options._syncTargets === 'function' ? options._syncTargets : syncRendererTargets;
-  const settleDelayMs = Number.isFinite(Number(options.settleDelayMs))
+  const hasCustomSettleDelay = Number.isFinite(Number(options.settleDelayMs));
+  const customSettleDelayMs = hasCustomSettleDelay
     ? Math.max(0, Number(options.settleDelayMs))
     : POST_UPDATE_SETTLE_DELAY_MS;
   const cooldownMs = Number.isFinite(Number(options.cooldownMs))
     ? Math.max(0, Number(options.cooldownMs))
     : POST_UPDATE_RELAUNCH_COOLDOWN_MS;
+  const deadCdpGraceMs = Number.isFinite(Number(options.deadCdpGraceMs))
+    ? Math.max(0, Number(options.deadCdpGraceMs))
+    : POST_UPDATE_DEAD_CDP_GRACE_MS;
+
+  const recordWatchStatus = (reason, detail = '') => {
+    const prev = state.watchStatusReason || '';
+    state.watchStatusReason = reason || '';
+    if (state.binaryChanged && reason && reason !== prev) {
+      logFn('INFO', `Post-update watch status: ${reason}${detail ? ` (${detail})` : ''}`);
+    }
+  };
 
   const latestCfg = readConfigFn();
   const effectiveHadConnected =
@@ -1401,28 +1513,43 @@ async function executePostUpdateAutoRelaunch(options = {}) {
     lastAutoRelaunchStamp: state.lastAutoRelaunchStamp || '',
     lastAutoRelaunchAt: state.lastAutoRelaunchAt || 0,
     now: nowFn(),
-    cooldownMs
+    cooldownMs,
+    deadCdpGraceMs
   });
   if (!preCheck.shouldRelaunch) {
+    if (effectiveCdpConnected) {
+      state.unresponsiveCdpHostSince = 0;
+      state.unresponsiveCdpHostPids = [];
+    }
+    recordWatchStatus(preCheck.reason);
     return { ok: true, acted: false, relaunched: false, reason: preCheck.reason };
   }
 
   const binary = resolveBinaryFn(latestCfg.executablePath);
   if (!binary) {
+    recordWatchStatus('binary-not-found');
     return { ok: false, acted: false, relaunched: false, reason: 'binary-not-found' };
   }
 
-  const updaterRunning = Boolean(isUpdaterRunningFn());
-  let runningWithoutCdp = false;
-  let runningWithCdp = false;
+  const updaterRunning = Boolean(await Promise.resolve(isUpdaterRunningFn()));
+  let inspected = normalizeHostInspectionResult(null);
   if (!updaterRunning) {
-    const flagless = detectFlaglessFn(binary, latestCfg.cdpPort);
-    runningWithoutCdp = Boolean(flagless && flagless.runningWithoutCdp);
-    if (runningWithoutCdp && typeof inspectFlagsFn === 'function') {
-      const inspected = inspectFlagsFn(binary, latestCfg.cdpPort);
-      runningWithCdp = Boolean(inspected && inspected.runningWithCdp);
-    }
+    const rawInspect = await Promise.resolve(inspectFlagsFn(binary, latestCfg.cdpPort));
+    inspected = normalizeHostInspectionResult(rawInspect);
   }
+
+  const now = nowFn();
+  if (updaterRunning || !inspected.runningWithCdp || effectiveCdpConnected) {
+    state.unresponsiveCdpHostSince = 0;
+    state.unresponsiveCdpHostPids = [];
+  } else {
+    if (!state.unresponsiveCdpHostSince) {
+      state.unresponsiveCdpHostSince = now;
+    }
+    state.unresponsiveCdpHostPids = Array.isArray(inspected.cdpPids) ? [...inspected.cdpPids] : [];
+  }
+  const unresponsiveCdpElapsedMs =
+    state.unresponsiveCdpHostSince > 0 ? Math.max(0, now - state.unresponsiveCdpHostSince) : 0;
 
   const decision = evaluatePostUpdateAutoRelaunch({
     autoRelaunchAfterUpdate: latestCfg.autoRelaunchAfterUpdate !== false,
@@ -1432,15 +1559,23 @@ async function executePostUpdateAutoRelaunch(options = {}) {
     currentBinaryStamp: state.detectedBinaryStamp || '',
     pendingUpdateDetected: Boolean(state.pendingUpdateDetected),
     updaterRunning,
-    runningWithoutCdp,
-    runningWithCdp,
+    runningWithoutCdp: inspected.runningWithoutCdp,
+    runningWithCdp: inspected.runningWithCdp,
+    runningHostCount: inspected.runningPids.length,
+    unresponsiveCdpElapsedMs,
+    deadCdpGraceMs,
     autoRelaunchInFlight: currentInFlight,
     lastAutoRelaunchStamp: state.lastAutoRelaunchStamp || '',
     lastAutoRelaunchAt: state.lastAutoRelaunchAt || 0,
-    now: nowFn(),
+    now,
     cooldownMs
   });
   if (!decision.shouldRelaunch) {
+    const detail =
+      decision.reason === 'awaiting-cdp-startup'
+        ? `pids=${inspected.cdpPids.join(',') || 'unknown'}, grace=${deadCdpGraceMs}ms`
+        : '';
+    recordWatchStatus(decision.reason, detail);
     return { ok: true, acted: false, relaunched: false, reason: decision.reason };
   }
 
@@ -1452,9 +1587,13 @@ async function executePostUpdateAutoRelaunch(options = {}) {
   }
 
   try {
+    const isDeadCdpTakeover = decision.reason === 'post-update-dead-cdp-host';
+    const targetPids = isDeadCdpTakeover ? inspected.runningPids : inspected.flaglessPids;
     logFn(
       'INFO',
-      `Detected post-update flagless Antigravity host; preparing seamless CDP relaunch (stamp=${decision.targetStamp})`
+      isDeadCdpTakeover
+        ? `Detected post-update Antigravity host with unresponsive CDP after ${unresponsiveCdpElapsedMs}ms (pids=${targetPids.join(',') || 'unknown'}); preparing seamless takeover relaunch (stamp=${decision.targetStamp})`
+        : `Detected post-update flagless Antigravity host (pids=${targetPids.join(',') || 'unknown'}); preparing seamless CDP relaunch (stamp=${decision.targetStamp})`
     );
 
     // Step (a): Immediately heal overwritten shortcuts before settling and relaunching
@@ -1464,9 +1603,14 @@ async function executePostUpdateAutoRelaunch(options = {}) {
       logFn('WARN', 'Post-update shortcut heal failed before relaunch', healErr);
     }
 
-    // Step (b): Wait ~2.5s settle buffer for newly installed client startup, then re-verify
-    if (settleDelayMs > 0) {
-      await sleepFn(settleDelayMs);
+    // Step (b): Wait settle buffer for newly installed client startup, then re-verify
+    const effectiveSettleMs = hasCustomSettleDelay
+      ? customSettleDelayMs
+      : isDeadCdpTakeover
+        ? Math.min(POST_UPDATE_SETTLE_DELAY_MS, 1000)
+        : POST_UPDATE_SETTLE_DELAY_MS;
+    if (effectiveSettleMs > 0) {
+      await sleepFn(effectiveSettleMs);
     }
 
     const cfgAfterSettle = readConfigFn();
@@ -1486,21 +1630,33 @@ async function executePostUpdateAutoRelaunch(options = {}) {
       state.binaryChanged = false;
       state.detectedBinaryStamp = '';
       state.pendingUpdateDetected = false;
+      state.unresponsiveCdpHostSince = 0;
+      state.unresponsiveCdpHostPids = [];
       if (!useCustomState) {
         stopPostUpdateWatch('cdp-connected');
       }
       return { ok: true, acted: false, relaunched: false, reason: 'cdp-reconnected-during-settle' };
     }
 
-    if (Boolean(isUpdaterRunningFn())) {
+    if (Boolean(await Promise.resolve(isUpdaterRunningFn()))) {
       logFn('INFO', 'Host updater process still active after settle; deferring post-update relaunch');
       return { ok: true, acted: false, relaunched: false, reason: 'updater-running-during-settle' };
     }
 
-    const recheckHost = detectFlaglessFn(binary, cfgAfterSettle.cdpPort);
-    if (!recheckHost || !recheckHost.runningWithoutCdp) {
-      logFn('INFO', 'Flagless Antigravity host no longer present after settle; skipping relaunch');
-      return { ok: true, acted: false, relaunched: false, reason: 'no-flagless-host-after-settle' };
+    const recheckInspected = normalizeHostInspectionResult(
+      await Promise.resolve(inspectFlagsFn(binary, cfgAfterSettle.cdpPort))
+    );
+    const hasRecheckTarget = decision.includeAllHosts
+      ? recheckInspected.runningPids.length > 0 ||
+        recheckInspected.runningWithoutCdp ||
+        recheckInspected.runningWithCdp
+      : recheckInspected.runningWithoutCdp;
+    if (!hasRecheckTarget) {
+      const missingReason = decision.includeAllHosts
+        ? 'no-running-host-after-settle'
+        : 'no-flagless-host-after-settle';
+      logFn('INFO', `Target Antigravity host no longer present after settle (${missingReason}); skipping relaunch`);
+      return { ok: true, acted: false, relaunched: false, reason: missingReason };
     }
 
     // Step (c): Lock dedup stamp + cooldown before invoking graceful relaunch
@@ -1509,30 +1665,32 @@ async function executePostUpdateAutoRelaunch(options = {}) {
     state.binaryChanged = false;
     state.detectedBinaryStamp = '';
     state.pendingUpdateDetected = false;
+    state.unresponsiveCdpHostSince = 0;
+    state.unresponsiveCdpHostPids = [];
     if (!useCustomState) {
       stopPostUpdateWatch('relaunch-triggered');
     }
 
     const outcome = await relaunchFn(binary, cfgAfterSettle, {
-      includeAllHosts: false,
+      includeAllHosts: Boolean(decision.includeAllHosts),
       requireRunningTarget: true
     });
     if (outcome && outcome.ok) {
       state.lastAutoRelaunchResult = 'ok';
-      state.lastAutoRelaunchReason = 'relaunched';
+      state.lastAutoRelaunchReason = isDeadCdpTakeover ? 'relaunched-dead-cdp' : 'relaunched';
       logFn(
         'INFO',
-        `Post-update seamless relaunch completed (stamp=${decision.targetStamp}, terminated=${Array.isArray(outcome.terminatedPids) ? outcome.terminatedPids.length : 0}, orphansCleaned=${outcome.orphansCleaned || 0}, proxy=${outcome.activeProxy || 'direct'})`
+        `Post-update seamless relaunch completed (trigger=${decision.reason}, stamp=${decision.targetStamp}, includeAllHosts=${Boolean(decision.includeAllHosts)}, terminated=${Array.isArray(outcome.terminatedPids) ? outcome.terminatedPids.length : 0}, orphansCleaned=${outcome.orphansCleaned || 0}, proxy=${outcome.activeProxy || 'direct'})`
       );
       if (!useCustomState) {
-        for (const delay of [1200, 2600]) {
+        for (const delay of [1200, 2600, 4500, 7000]) {
           const t = setTimeout(() => {
             syncTargetsFn(false).catch(() => {});
           }, delay);
           if (typeof t.unref === 'function') t.unref();
         }
       }
-      return { ok: true, acted: true, relaunched: true, reason: 'relaunched', outcome };
+      return { ok: true, acted: true, relaunched: true, reason: state.lastAutoRelaunchReason, outcome };
     }
 
     const errMsg = (outcome && (outcome.error || outcome.reason)) || 'unknown error';
@@ -1559,6 +1717,9 @@ async function runPostUpdateWatchTick(options = {}) {
   if (!postUpdateState.watchActive && !options.force) {
     return { acted: false, reason: 'watch-inactive' };
   }
+  if (postUpdateState.watchTickInFlight && !options.force) {
+    return { acted: false, reason: 'tick-in-flight' };
+  }
   if (isCdpCurrentlyConnected) {
     stopPostUpdateWatch('cdp-connected');
     return { acted: false, reason: 'cdp-already-connected' };
@@ -1573,29 +1734,50 @@ async function runPostUpdateWatchTick(options = {}) {
     return { acted: false, reason: 'window-expired' };
   }
 
-  const latestCfg = readConfig();
-  const binary = processLauncher.resolveAntigravityBinary(latestCfg.executablePath);
-  const stampInfo = observeHostBinaryStamp(latestCfg, { binary });
-  if (stampInfo.binaryChangedNow) {
-    postUpdateState.watchUntil = Math.max(postUpdateState.watchUntil || 0, now + 60000);
-    if (latestCfg.autoHealShortcuts && latestCfg.autoRelaunchAfterUpdate === false) {
-      try {
-        checkAndAutoHealShortcuts('client-update', { force: true });
-      } catch {}
+  postUpdateState.watchTickInFlight = true;
+  try {
+    const latestCfg = readConfig();
+    const binary = processLauncher.resolveAntigravityBinary(latestCfg.executablePath);
+    const stampInfo = observeHostBinaryStamp(latestCfg, { binary });
+    const maxWatchUntil =
+      (postUpdateState.watchStartedAt || now) + POST_UPDATE_WATCH_MAX_WINDOW_MS;
+    if (stampInfo.binaryChangedNow) {
+      postUpdateState.watchUntil = Math.min(
+        maxWatchUntil,
+        Math.max(postUpdateState.watchUntil || 0, now + 60000)
+      );
+      if (latestCfg.autoHealShortcuts && latestCfg.autoRelaunchAfterUpdate === false) {
+        try {
+          checkAndAutoHealShortcuts('client-update', { force: true });
+        } catch {}
+      }
     }
-  }
-  observeHostPendingUpdate({ markIfPresent: true });
+    observeHostPendingUpdate({ markIfPresent: true });
 
-  if (
-    postUpdateState.binaryChanged &&
-    postUpdateState.detectedBinaryStamp &&
-    postUpdateState.lastAutoRelaunchStamp === postUpdateState.detectedBinaryStamp
-  ) {
-    stopPostUpdateWatch('already-relaunched-stamp');
-    return { acted: false, reason: 'already-relaunched-stamp' };
-  }
+    if (
+      postUpdateState.binaryChanged &&
+      postUpdateState.detectedBinaryStamp &&
+      postUpdateState.lastAutoRelaunchStamp === postUpdateState.detectedBinaryStamp
+    ) {
+      stopPostUpdateWatch('already-relaunched-stamp');
+      return { acted: false, reason: 'already-relaunched-stamp' };
+    }
 
-  return executePostUpdateAutoRelaunch(options);
+    const res = await executePostUpdateAutoRelaunch(options);
+    if (
+      postUpdateState.watchActive &&
+      res &&
+      (res.reason === 'updater-running' || res.reason === 'awaiting-cdp-startup')
+    ) {
+      postUpdateState.watchUntil = Math.min(
+        maxWatchUntil,
+        Math.max(postUpdateState.watchUntil || 0, Date.now() + 60000)
+      );
+    }
+    return res;
+  } finally {
+    postUpdateState.watchTickInFlight = false;
+  }
 }
 
 function checkAndAutoHealShortcuts(reason = 'periodic', { force = false } = {}) {
@@ -1650,7 +1832,7 @@ async function collectStartupHealthSnapshot({ probeCommon = false } = {}) {
   const latestCfg = readConfig();
   const excludePorts = [Number(latestCfg.bridgePort) || 47835, ...getBoundGatewayPorts()];
   const binary = processLauncher.resolveAntigravityBinary(latestCfg.executablePath);
-  const [discovery, proxy] = await Promise.all([
+  const [discovery, proxy, hostFlags] = await Promise.all([
     discoverInspectablePages(latestCfg.cdpPort, { excludePorts }).catch(() => ({
       connected: false,
       activePort: null,
@@ -1682,22 +1864,31 @@ async function collectStartupHealthSnapshot({ probeCommon = false } = {}) {
           reachable: null,
           latencyMs: 0,
           detectedLocalProxies: []
-        })
-  ]);
-  const hostFlags =
-    typeof processLauncher.inspectRunningHostFlags === 'function'
-      ? processLauncher.inspectRunningHostFlags(binary, latestCfg.cdpPort)
-      : {
+        }),
+    typeof processLauncher.inspectRunningHostFlagsAsync === 'function'
+      ? processLauncher.inspectRunningHostFlagsAsync(binary, latestCfg.cdpPort).catch(() => ({
           runningPids: [],
           cdpPids: [],
           flaglessPids: [],
-          runningWithCdp: Boolean(discovery && discovery.connected),
+          runningWithCdp: false,
           runningWithProxyFlag: false
-        };
+        }))
+      : Promise.resolve(
+          typeof processLauncher.inspectRunningHostFlags === 'function'
+            ? processLauncher.inspectRunningHostFlags(binary, latestCfg.cdpPort)
+            : {
+                runningPids: [],
+                cdpPids: [],
+                flaglessPids: [],
+                runningWithCdp: false,
+                runningWithProxyFlag: false
+              }
+        )
+  ]);
   const shortcuts = summarizeHostShortcuts(latestCfg);
   const autoRelaunch = getPostUpdateAutoRelaunchSummary(latestCfg);
   const hostRunningWithCdp = Boolean(
-    (discovery && discovery.connected) || hostFlags.runningWithCdp
+    (discovery && discovery.connected) || (hostFlags && hostFlags.runningWithCdp)
   );
 
   return {
@@ -3732,8 +3923,10 @@ module.exports = {
   requestCustomPromptOptimization,
   evaluateWatchdogPageState,
   POST_UPDATE_WATCH_WINDOW_MS,
+  POST_UPDATE_WATCH_MAX_WINDOW_MS,
   POST_UPDATE_WATCH_INTERVAL_MS,
   POST_UPDATE_SETTLE_DELAY_MS,
+  POST_UPDATE_DEAD_CDP_GRACE_MS,
   POST_UPDATE_RELAUNCH_COOLDOWN_MS,
   evaluatePostUpdateAutoRelaunch,
   getPostUpdateAutoRelaunchSummary,

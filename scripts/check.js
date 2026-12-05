@@ -3960,7 +3960,7 @@ async function checkP0P1ReleaseReadinessSuite() {
     const mockHealthSrv = http.createServer((req, res) => {
       if (req.url === '/api/health') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, protocolVersion: 33, pid: process.pid }));
+        res.end(JSON.stringify({ ok: true, protocolVersion: 34, pid: process.pid }));
         return;
       }
       res.writeHead(404);
@@ -4127,7 +4127,7 @@ cfgStore.updateConfig({
   lanGatewayToken: 'gw-token-keep-abcdef'
 });
 const bridgeMod = require(path.join(ROOT, 'src', 'bridge', 'bridge-server'));
-assert.strictEqual(bridgeMod.BRIDGE_PROTOCOL_VERSION, 33, 'BRIDGE_PROTOCOL_VERSION must equal 33');
+assert.strictEqual(bridgeMod.BRIDGE_PROTOCOL_VERSION, 34, 'BRIDGE_PROTOCOL_VERSION must equal 34');
 const runtimePayloadSample = bridgeMod.composeRuntimeScript(cfgStore.readConfig(), 'rev1', 9229);
 assert.ok(runtimePayloadSample.includes('"installMode":"portable"'), 'composeRuntimeScript must embed installMode in bootstrap');
 
@@ -4211,8 +4211,8 @@ const httpReq = (method, route, headers = {}, bodyObj = null) =>
     const diagRes = await httpReq('GET', '/api/host/diagnostics', authHeaders);
     assert.strictEqual(diagRes.status, 200);
     assert.strictEqual(diagRes.json.ok, true);
-    assert.strictEqual(diagRes.json.protocolVersion, 33);
-    assert.strictEqual(diagRes.json.bridge.protocolVersion, 33);
+    assert.strictEqual(diagRes.json.protocolVersion, 34);
+    assert.strictEqual(diagRes.json.bridge.protocolVersion, 34);
     assert.ok(diagRes.json.storage && diagRes.json.binary && diagRes.json.cdp && diagRes.json.autoStart);
     assert.ok(diagRes.json.shortcuts && diagRes.json.proxy, 'diagnostics must include shortcuts and proxy health');
     assert.strictEqual(diagRes.json.bridgeLog.exists, true);
@@ -6121,6 +6121,16 @@ function checkHostUpgradeGovernanceSuite() {
   }
 
   const FLAG_KEY = 'jetski.developer.customFlagOverrides';
+  assert.ok(
+    Array.isArray(labsCtx.LEGACY_GRADUATED_FLAGS) &&
+      labsCtx.LEGACY_GRADUATED_FLAGS.includes('enable-context-usage-indicator'),
+    '03-labs.js must export LEGACY_GRADUATED_FLAGS containing enable-context-usage-indicator'
+  );
+  assert.strictEqual(
+    typeof labsCtx.cleanupGraduatedFlags,
+    'function',
+    '03-labs.js must export cleanupGraduatedFlags()'
+  );
   const deadGraduatedFlags = [
     'enable-conversation-selection-quoting',
     'enable-split-view',
@@ -6128,7 +6138,8 @@ function checkHostUpgradeGovernanceSuite() {
     'enable-thought-steering-from-selection',
     'enable-aux-pane-redesign',
     'enable-conversation-navigator',
-    'enable-jetbox-terminal-v2'
+    'enable-jetbox-terminal-v2',
+    'enable-context-usage-indicator'
   ];
   const seeded = { 'enable-user-custom-flag': true };
   for (const dead of deadGraduatedFlags) seeded[dead] = true;
@@ -6155,6 +6166,32 @@ function checkHostUpgradeGovernanceSuite() {
   assert.strictEqual(afterApply['enable-conversation-navigator-chapter-titles'], true);
   assert.strictEqual(afterApply['enable-bottom-terminal-panel'], true);
   assert.strictEqual(afterApply['enable-user-custom-flag'], true);
+
+  // Direct cleanupGraduatedFlags() object-arg and no-arg localStorage cleanup for enable-context-usage-indicator
+  const directObj = { 'enable-context-usage-indicator': true, 'enable-user-custom-flag': true };
+  const removedDirect = Array.from(labsCtx.cleanupGraduatedFlags(directObj));
+  assert.deepStrictEqual(removedDirect, ['enable-context-usage-indicator']);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(directObj, 'enable-context-usage-indicator'), false);
+  assert.strictEqual(directObj['enable-user-custom-flag'], true);
+
+  mockLocalStorage.setItem(
+    FLAG_KEY,
+    JSON.stringify({ 'enable-context-usage-indicator': true, 'enable-user-custom-flag': true })
+  );
+  const removedKeep = Array.from(labsCtx.cleanupGraduatedFlags());
+  assert.deepStrictEqual(removedKeep, ['enable-context-usage-indicator']);
+  assert.deepStrictEqual(JSON.parse(mockLocalStorage.getItem(FLAG_KEY) || '{}'), {
+    'enable-user-custom-flag': true
+  });
+
+  mockLocalStorage.setItem(FLAG_KEY, JSON.stringify({ 'enable-context-usage-indicator': true }));
+  const removedEmpty = Array.from(labsCtx.cleanupGraduatedFlags());
+  assert.deepStrictEqual(removedEmpty, ['enable-context-usage-indicator']);
+  assert.strictEqual(
+    mockLocalStorage.getItem(FLAG_KEY),
+    null,
+    'cleanupGraduatedFlags() must remove FLAG_STORAGE_KEY when only legacy graduated dead flags remain'
+  );
 
   // When only dead graduated flags remain in storage, applyLabs() must remove the storage key completely
   mockLocalStorage.setItem(FLAG_KEY, JSON.stringify({ 'enable-split-view': true, 'enable-aux-pane-redesign': true }));
@@ -6252,6 +6289,54 @@ function checkHostUpgradeGovernanceSuite() {
     'enable-removed-prereq'
   ]);
   assert.deepStrictEqual(staleLabDiff.reappearedGraduatedFlags, ['enable-split-view']);
+
+  assert.strictEqual(
+    typeof auditMod.parseLegacyGraduatedFlagsFromSource,
+    'function',
+    'audit-host.js must export parseLegacyGraduatedFlagsFromSource'
+  );
+  assert.strictEqual(
+    typeof auditMod.loadLocalLegacyGraduatedFlags,
+    'function',
+    'audit-host.js must export loadLocalLegacyGraduatedFlags'
+  );
+  const loadedLegacyFlags = auditMod.loadLocalLegacyGraduatedFlags(ROOT);
+  assert.ok(
+    Array.isArray(loadedLegacyFlags) && loadedLegacyFlags.includes('enable-context-usage-indicator'),
+    'auditMod.loadLocalLegacyGraduatedFlags() must include enable-context-usage-indicator'
+  );
+  const legacyCleanDiff = auditMod.diffLabFlags(
+    ['enable-side-question-rework'],
+    [
+      {
+        id: 'sideQuestionRework',
+        status: 'active',
+        flags: ['enable-side-question-rework'],
+        graduatedFlags: ['enable-aux-pane-redesign']
+      }
+    ],
+    loadedLegacyFlags
+  );
+  assert.strictEqual(legacyCleanDiff.ok, true);
+  assert.ok(
+    legacyCleanDiff.graduatedTrackedFlags.includes('enable-context-usage-indicator'),
+    'diffLabFlags(..., legacyGraduatedFlags) must include enable-context-usage-indicator in graduatedTrackedFlags'
+  );
+  assert.deepStrictEqual(legacyCleanDiff.reappearedGraduatedFlags, []);
+
+  const legacyReappearedDiff = auditMod.diffLabFlags(
+    ['enable-side-question-rework', 'enable-context-usage-indicator'],
+    [
+      {
+        id: 'sideQuestionRework',
+        status: 'active',
+        flags: ['enable-side-question-rework'],
+        graduatedFlags: []
+      }
+    ],
+    loadedLegacyFlags
+  );
+  assert.deepStrictEqual(legacyReappearedDiff.reappearedGraduatedFlags, ['enable-context-usage-indicator']);
 
   // Unit tests for auditModelPricingCoverage()
   const pricedRes = auditMod.auditModelPricingCoverage([
@@ -6385,6 +6470,25 @@ async function checkPostUpdateAutoRelaunchSuite() {
     }),
     false
   );
+  assert.strictEqual(typeof launcher.listRunningHostUpdaterProcessesAsync, 'function');
+  assert.strictEqual(typeof launcher.isHostUpdaterRunningAsync, 'function');
+  assert.strictEqual(typeof launcher.inspectRunningHostFlagsAsync, 'function');
+  assert.strictEqual(
+    await launcher.isHostUpdaterRunningAsync({
+      platform: 'win32',
+      _listProcesses: async () => [{ pid: 4012, name: 'Antigravity-x64.exe', exePath: '', commandLine: '' }]
+    }),
+    true
+  );
+  assert.strictEqual(
+    await launcher.isHostUpdaterRunningAsync({
+      platform: 'win32',
+      _listProcesses: async () => [
+        { pid: 4013, name: 'Antigravity.exe', exePath: 'C:\\Programs\\Antigravity\\Antigravity.exe', commandLine: '' }
+      ]
+    }),
+    false
+  );
 
   const tmpPendingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agyplus-pending-test-'));
   try {
@@ -6422,8 +6526,9 @@ async function checkPostUpdateAutoRelaunchSuite() {
   assert.strictEqual(skipNoTarget.reason, 'no-running-target');
   assert.strictEqual(launchAttempted, false);
 
-  // 3. Bridge evaluator guardrails (all 11 branches)
+  // 3. Bridge evaluator guardrails (all branches including dead-CDP grace & takeover)
   assert.strictEqual(bridgeMod.POST_UPDATE_RELAUNCH_COOLDOWN_MS, 10 * 60 * 1000);
+  assert.strictEqual(bridgeMod.POST_UPDATE_DEAD_CDP_GRACE_MS, 10 * 1000);
   const baseEval = {
     autoRelaunchAfterUpdate: true,
     hadConnectedCdp: true,
@@ -6467,13 +6572,30 @@ async function checkPostUpdateAutoRelaunchSuite() {
     bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, updaterRunning: true }).reason,
     'updater-running'
   );
+  const awaitingCdpRes = bridgeMod.evaluatePostUpdateAutoRelaunch({
+    ...baseEval,
+    runningWithoutCdp: false,
+    runningWithCdp: true,
+    unresponsiveCdpElapsedMs: 3000
+  });
+  assert.strictEqual(awaitingCdpRes.shouldRelaunch, false);
+  assert.strictEqual(awaitingCdpRes.reason, 'awaiting-cdp-startup');
+  assert.strictEqual(awaitingCdpRes.remainingGraceMs, 7000);
+
+  const deadCdpTakeoverRes = bridgeMod.evaluatePostUpdateAutoRelaunch({
+    ...baseEval,
+    runningWithoutCdp: false,
+    runningWithCdp: true,
+    unresponsiveCdpElapsedMs: 10000
+  });
+  assert.strictEqual(deadCdpTakeoverRes.shouldRelaunch, true);
+  assert.strictEqual(deadCdpTakeoverRes.reason, 'post-update-dead-cdp-host');
+  assert.strictEqual(deadCdpTakeoverRes.includeAllHosts, true);
+  assert.strictEqual(deadCdpTakeoverRes.targetStamp, 'stamp-2360');
+
   assert.strictEqual(
-    bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, runningWithCdp: true }).reason,
-    'host-already-has-cdp'
-  );
-  assert.strictEqual(
-    bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, runningWithoutCdp: false }).reason,
-    'no-flagless-host'
+    bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, runningWithoutCdp: false, runningWithCdp: false }).reason,
+    'no-running-host'
   );
   assert.strictEqual(
     bridgeMod.evaluatePostUpdateAutoRelaunch({ ...baseEval, lastAutoRelaunchStamp: 'stamp-2360' }).reason,
@@ -6491,6 +6613,7 @@ async function checkPostUpdateAutoRelaunchSuite() {
   const allowRes = bridgeMod.evaluatePostUpdateAutoRelaunch(baseEval);
   assert.strictEqual(allowRes.shouldRelaunch, true);
   assert.strictEqual(allowRes.reason, 'post-update-flagless-host');
+  assert.strictEqual(allowRes.includeAllHosts, false);
   assert.strictEqual(allowRes.targetStamp, 'stamp-2360');
 
   // 4. executePostUpdateAutoRelaunch full 3-step orchestration + dedup lock + settle abort branches
@@ -6614,10 +6737,101 @@ async function checkPostUpdateAutoRelaunchSuite() {
   assert.strictEqual(abortCdpRes.reason, 'cdp-reconnected-during-settle');
   assert.strictEqual(relaunchCalledOnAbort, false);
 
-  // 5. Wiring & Clean-Room tooltip contract across bridge-server.js, 01-state.js, and 05-panel.js
+  // 4b. Dead-CDP host after NSIS --force-run (has --remote-debugging-port in CommandLine yet CDP port is unreachable)
+  const deadCdpCallLog = [];
+  let simulatedNow = 10_000_000;
+  const deadCdpState = {
+    binaryChanged: true,
+    detectedBinaryStamp: 'stamp-v2380',
+    pendingUpdateDetected: true,
+    autoRelaunchInFlight: false,
+    unresponsiveCdpHostSince: 0,
+    unresponsiveCdpHostPids: [],
+    watchStatusReason: '',
+    lastAutoRelaunchAt: 0,
+    lastAutoRelaunchStamp: '',
+    lastAutoRelaunchResult: '',
+    lastAutoRelaunchReason: ''
+  };
+  const deadCdpBaseOpts = {
+    state: deadCdpState,
+    hadConnectedCdp: true,
+    cdpConnected: false,
+    deadCdpGraceMs: 10000,
+    settleDelayMs: 5,
+    _readConfig: () => ({ autoRelaunchAfterUpdate: true, cdpPort: 9229, bridgePort: 47835, executablePath: '' }),
+    _resolveBinary: () => process.execPath,
+    _isUpdaterRunning: async () => false,
+    _inspectFlags: async () => ({
+      runningPids: [58268],
+      cdpPids: [58268],
+      flaglessPids: [],
+      runningWithoutCdp: false,
+      runningWithCdp: true,
+      commandLines: ['"Antigravity.exe" --remote-debugging-port=9229']
+    }),
+    _discoverPages: async () => ({ connected: false, activePort: null, pages: [] }),
+    _healShortcuts: (reason, opts) => {
+      deadCdpCallLog.push(`heal:${reason}:${Boolean(opts && opts.force)}`);
+      return { checked: true, healed: 0 };
+    },
+    _sleep: async (ms) => {
+      deadCdpCallLog.push(`sleep:${ms}`);
+    },
+    _relaunch: async (_bin, _cfg, opts) => {
+      deadCdpCallLog.push(`relaunch:${Boolean(opts && opts.includeAllHosts)}:${Boolean(opts && opts.requireRunningTarget)}`);
+      return { ok: true, relaunched: true, terminatedPids: [58268], orphansCleaned: 0, activeProxy: '' };
+    },
+    _now: () => simulatedNow,
+    _log: () => {}
+  };
+
+  const deadTick1 = await bridgeMod.executePostUpdateAutoRelaunch(deadCdpBaseOpts);
+  assert.strictEqual(deadTick1.relaunched, false);
+  assert.strictEqual(deadTick1.reason, 'awaiting-cdp-startup');
+  assert.strictEqual(deadCdpState.unresponsiveCdpHostSince, 10_000_000);
+  assert.strictEqual(deadCdpState.watchStatusReason, 'awaiting-cdp-startup');
+
+  simulatedNow = 10_005_000;
+  const deadTick2 = await bridgeMod.executePostUpdateAutoRelaunch(deadCdpBaseOpts);
+  assert.strictEqual(deadTick2.relaunched, false);
+  assert.strictEqual(deadTick2.reason, 'awaiting-cdp-startup');
+
+  simulatedNow = 10_010_500;
+  const deadTick3 = await bridgeMod.executePostUpdateAutoRelaunch(deadCdpBaseOpts);
+  assert.strictEqual(deadTick3.ok, true);
+  assert.strictEqual(deadTick3.relaunched, true);
+  assert.strictEqual(deadTick3.reason, 'relaunched-dead-cdp');
+  assert.deepStrictEqual(deadCdpCallLog, ['heal:client-update:true', 'sleep:5', 'relaunch:true:true']);
+  assert.strictEqual(deadCdpState.lastAutoRelaunchStamp, 'stamp-v2380');
+  assert.strictEqual(deadCdpState.unresponsiveCdpHostSince, 0);
+
+  // Re-triggering same stamp after dead-CDP takeover must be blocked by single-stamp dedup lock
+  deadCdpState.binaryChanged = true;
+  deadCdpState.detectedBinaryStamp = 'stamp-v2380';
+  simulatedNow = 10_010_500 + 15 * 60 * 1000;
+  const deadTick4 = await bridgeMod.executePostUpdateAutoRelaunch(deadCdpBaseOpts);
+  assert.strictEqual(deadTick4.relaunched, false);
+  assert.strictEqual(deadTick4.reason, 'already-relaunched-stamp');
+
+  // 5. Wiring & Clean-Room tooltip contract across bridge-server.js, bin/agy-plus.js, 01-state.js, and 05-panel.js
   const bridgeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge', 'bridge-server.js'), 'utf8');
+  const cliSrc = fs.readFileSync(path.join(ROOT, 'bin', 'agy-plus.js'), 'utf8');
   const stateSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '01-state.js'), 'utf8');
   const panelSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '05-panel.js'), 'utf8');
+  assert.ok(
+    bridgeSrc.includes('scheduleNextPostUpdateWatchTick') &&
+      bridgeSrc.includes('watchTickInFlight') &&
+      bridgeSrc.includes('isHostUpdaterRunningAsync') &&
+      bridgeSrc.includes('inspectRunningHostFlagsAsync') &&
+      !bridgeSrc.includes('postUpdateState.watchTimer = setInterval('),
+    'bridge-server.js must use non-blocking async host inspection and chained setTimeout for post-update watch'
+  );
+  assert.ok(
+    cliSrc.includes('inspectRunningHostFlags(binary, config.cdpPort)') &&
+      cliSrc.includes('relaunchHostWithCdp(binary, config, { includeAllHosts: true })'),
+    'bin/agy-plus.js must detect unreachable dead-CDP hosts and pass includeAllHosts: true on --relaunch'
+  );
   assert.ok(
     bridgeSrc.includes('autoRelaunchAfterUpdate: autoRelaunch.autoRelaunchAfterUpdate') &&
       bridgeSrc.includes('lastAutoRelaunchAt: autoRelaunch.lastAutoRelaunchAt') &&
@@ -6644,7 +6858,7 @@ async function checkPostUpdateAutoRelaunchSuite() {
   const rowCallMatch = autoRowSnippet.match(/createRow\([\s\S]*?\);/);
   assert.ok(rowCallMatch, '05-panel.js must create auto-relaunch-update-row via createRow()');
   assert.ok(
-    !/autoRelaunchAfterUpdate|2\.36\.0|persist:|--remote-debugging-port/.test(rowCallMatch[0]),
+    !/autoRelaunchAfterUpdate|2\.36\.0|2\.38\.0|persist:|--remote-debugging-port/.test(rowCallMatch[0]),
     '05-panel.js auto-relaunch user Tooltip must not leak internal config keys, host versions, or CLI flags'
   );
 }
@@ -6653,18 +6867,18 @@ function checkHost2360CompatSuite() {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.strictEqual(
     pkg.agyPlus && pkg.agyPlus.testedHostVersion,
-    '2.36.0',
-    'package.json agyPlus.testedHostVersion must be 2.36.0'
+    '2.38.0',
+    'package.json agyPlus.testedHostVersion must be 2.38.0'
   );
 
   const auditSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'audit-host.js'), 'utf8');
   const bridgeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge', 'bridge-server.js'), 'utf8');
   const panelSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '05-panel.js'), 'utf8');
   assert.ok(
-    auditSrc.includes("FALLBACK_TESTED_HOST_VERSION = '2.36.0'") &&
-      bridgeSrc.includes("testedHostVersion: '2.36.0'") &&
-      panelSrc.includes("'2.36.0'"),
-    'audit-host.js, bridge-server.js, and 05-panel.js fallbacks must match testedHostVersion 2.36.0'
+    auditSrc.includes("FALLBACK_TESTED_HOST_VERSION = '2.38.0'") &&
+      bridgeSrc.includes("testedHostVersion: '2.38.0'") &&
+      panelSrc.includes("'2.38.0'"),
+    'audit-host.js, bridge-server.js, and 05-panel.js fallbacks must match testedHostVersion 2.38.0'
   );
 
   // 1. v2.36.0 dictionary terms & dynamic regexes in VM sandbox + 04-i18n invariants
@@ -6844,6 +7058,154 @@ function checkHost2360CompatSuite() {
       telSrc.includes('footerWidth < 360') &&
       telSrc.includes('footerWidth < 430'),
     '09-telemetry-and-autopilot.js must guard collapsed floating composer, adapt telemetry pill widths, and protect popovers'
+  );
+}
+
+function checkHost2380CompatSuite() {
+  const dictSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '03b-i18n-dict.js'), 'utf8');
+  const i18nSrc = fs.readFileSync(path.join(ROOT, 'src', 'injector', 'modules', '04-i18n.js'), 'utf8');
+  assert.ok(
+    i18nSrc.includes('lastZh === raw') && i18nSrc.includes('CODE_ISOLATION_SELECTOR'),
+    '04-i18n.js must preserve lastZh === raw O(1) short-circuit and CODE_ISOLATION_SELECTOR isolation'
+  );
+
+  const i18nSandbox = vm.createContext({
+    window: {},
+    document: { documentElement: { setAttribute() {} }, body: null },
+    location: { protocol: 'https:' },
+    ctx: { state: { language: 'zh-CN', nativePreviewMode: false }, isInsideExt: () => false },
+    Map,
+    Set,
+    WeakMap,
+    RegExp,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean
+  });
+  vm.runInContext(dictSrc, i18nSandbox, { filename: '03b-i18n-dict.js' });
+  vm.runInContext(i18nSrc, i18nSandbox, { filename: '04-i18n.js' });
+
+  const dictObj = i18nSandbox.window.__AGYPLUS_I18N_DICT__;
+  for (const key of [
+    // Banked Resets & quota recovery
+    'Banked Resets',
+    'Covered by Banked Resets',
+    'Use 1 banked reset?',
+    'Gemini quota restored to 100%!',
+    // API Keys
+    'API Keys',
+    'Gemini API Key',
+    'Delete key',
+    'Hide API key',
+    'Show API key',
+    // Approved Sites & Chrome Cookie import
+    'Approved Sites',
+    'Site Access',
+    'Browser File Downloads',
+    'Select Chrome profile',
+    'Import from Chrome',
+    'Back to Cookies by Site',
+    // Computer use app permissions & sensitive actions
+    'Computer app access',
+    'Computer use: app permissions',
+    'Revoke all Always',
+    'Sensitive action confirmation',
+    'Take over myself',
+    'Deny & Stop',
+    // Seasonal touches, Privacy & Voice feedback
+    'Hide name and email',
+    'Hide Seasonal Touches',
+    'Hide snow',
+    'Seasonal touches',
+    'Natural voice',
+    'Fast replies',
+    'Call dropped',
+    'Voice dictation error',
+    'Connecting...'
+  ]) {
+    assert.ok(
+      typeof dictObj[key] === 'string' && dictObj[key].length > 0,
+      `03b-i18n-dict.js must translate v2.38.0 term: ${key}`
+    );
+  }
+
+  const dynCases2380 = [
+    // Banked Resets
+    ['Gemini quota restored to 100%!', 'Gemini 配额已恢复至 100%！'],
+    ['Use 2 banked resets?', '使用 2 次积攒重置？'],
+    ['Use banked reset (3 left)', '使用积攒重置（剩余 3 次）'],
+    ['4 banked resets available', '4 次积攒重置可用'],
+    [
+      'Redeemed 1 banked reset! Gemini 5-hour and weekly limits are back to 100%.',
+      '已兑换 1 次积攒重置！Gemini 5 小时和每周限额已恢复至 100%。'
+    ],
+    ['Gemini 5h + Weekly', 'Gemini 5 小时 + 每周'],
+    ['\u00b7 Expires Dec 31 (25d left)', '\u00b7 12 月 31 日 过期（剩余 25 天）'],
+    [', expires Dec 31', '，将于 12 月 31 日 过期'],
+    [
+      "You still have at least 35% quota remaining. Unused quota won't carry over.",
+      '您仍剩余至少 35% 的配额，未使用的配额不会结转。'
+    ],
+    // API Keys
+    ['Saved Gemini API key ending in abcd', '已保存尾号为 abcd 的 Gemini API 密钥'],
+    ['Changes take effect after restarting Antigravity.', '更改将在重启 Antigravity 后生效。'],
+    [
+      'Environment variable "PATH" is reserved by the system and cannot be used. Choose a different name.',
+      '环境变量 "PATH" 为系统保留名称，无法使用。请换用其他名称。'
+    ],
+    // Approved Sites & Chrome Cookie import
+    ['Import cookies from Chrome (Default)', '从 Chrome 导入 Cookie（Default）'],
+    ['12 cookies', '12 条 Cookie'],
+    ['Delete cookies for example.com', '删除 example.com 的 Cookie'],
+    [
+      'Imported 5 cookies for example.com from Default.',
+      '已从 Default 为 example.com 导入 5 条 Cookie。'
+    ],
+    // Computer use app permissions
+    ['Permission for Notes', 'Notes 的权限'],
+    [
+      'Always allow Notes (still asks before deleting or sending)',
+      '始终允许 Notes（删除或发送前仍会询问）'
+    ],
+    ['Never allow Terminal', '从不允许 Terminal'],
+    ['Verified by macOS', '已由 macOS 核验'],
+    ['Screenshot of Button in Finder', 'Finder 中 Button 的截图'],
+    // Trust, contrast & agent notifications
+    ['Trust folders in this project?', '信任 此项目 中的文件夹吗？'],
+    ['Low contrast ratio (2.1:1). Text may be hard to read.', '对比度偏低（2.1:1），文字可能难以辨认。'],
+    ['Agent finished: Build task', '智能体已完成：Build task']
+  ];
+  for (const [raw, expected] of dynCases2380) {
+    const actual = vm.runInContext(`translateDynamicString(${JSON.stringify(raw)}, null)`, i18nSandbox);
+    assert.strictEqual(actual, expected, `v2.38.0 dynamic i18n mismatch for: ${raw}`);
+  }
+
+  // Contextual banked-resets-count "available" rule
+  i18nSandbox.__bankedCountNode = {
+    parentElement: {
+      closest: (sel) => (sel === '[data-testid="banked-resets-count"]' ? {} : null)
+    }
+  };
+  assert.strictEqual(
+    vm.runInContext('translateDynamicString("available", __bankedCountNode)', i18nSandbox),
+    '次可用',
+    'banked-resets-count contextual rule must translate "available" -> "次可用"'
+  );
+
+  // Lowercase technical word protection (LOWER_WORDS_EXCLUDE)
+  for (const excludedWord of ['code', 'diff', 'error', 'trust', 'action', 'command', 'folder']) {
+    assert.strictEqual(
+      vm.runInContext(`lowerMap.has(${JSON.stringify(excludedWord)}) || map.has(${JSON.stringify(excludedWord)})`, i18nSandbox),
+      false,
+      `LOWER_WORDS_EXCLUDE must prevent translating lowercase technical word: ${excludedWord}`
+    );
+  }
+  assert.strictEqual(
+    vm.runInContext('map.get("Code")', i18nSandbox),
+    '代码',
+    'Title-case "Code" must still resolve in exact map'
   );
 }
 
@@ -7221,6 +7583,7 @@ async function main() {
   checkHostUpgradeGovernanceSuite();
   await checkPostUpdateAutoRelaunchSuite();
   checkHost2360CompatSuite();
+  checkHost2380CompatSuite();
   await checkUnreadAndStandalonePinFixSuite();
   const packedCount = checkPackagingHygiene();
   console.log(
