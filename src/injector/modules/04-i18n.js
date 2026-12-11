@@ -556,6 +556,8 @@ function translateDynamicString(valNorm, node) {
   if ((m = valNorm.match(/^See more in\s+(.+)$/i))) return `在“${translateSubTerm(m[1])}”中查看更多`;
   if ((m = valNorm.match(/^Opens external link:\s*(.+)$/i))) return `打开外部链接：${m[1]}`;
   if ((m = valNorm.match(/^Install\s+(.+)$/i))) return `安装 ${translateSubTerm(m[1])}`;
+  if ((m = valNorm.match(/^Add network secret:\s*(.+)$/i))) return `添加网络密钥：${m[1]}`;
+  if ((m = valNorm.match(/^Add environment variable:\s*(.+)$/i))) return `添加环境变量：${m[1]}`;
   if ((m = valNorm.match(/^Add\s+(.+)$/i))) return `添加 ${translateSubTerm(m[1])}`;
   if ((m = valNorm.match(/^Close\s+(.+)$/i))) return `关闭 ${translateSubTerm(m[1])}`;
   if ((m = valNorm.match(/^Toggle\s+(.+)$/i))) return `切换 ${translateSubTerm(m[1])}`;
@@ -927,6 +929,23 @@ function translateDynamicString(valNorm, node) {
   }
   if ((m = valNorm.match(/^(.+?)\s+agents are busy$/i))) return `${m[1]} 智能体当前繁忙`;
   if ((m = valNorm.match(/^Agent finished:\s*(.+)$/i))) return `智能体已完成：${m[1]}`;
+  if ((m = valNorm.match(/^Forked from\s+(.+)$/i))) return `分叉自 ${m[1]}`;
+  if ((m = valNorm.match(/^Clone from\s+(.+)$/i))) return `从 ${translateSubTerm(m[1])} 克隆`;
+  if ((m = valNorm.match(/^Build with\s+(.+?)\s+Plugins$/i))) return `使用 ${m[1]} 插件构建`;
+  if ((m = valNorm.match(/^There are currently no Build with\s+(.+?)\s+plugins available\.$/i))) {
+    return `当前暂无可用的“使用 ${m[1]} 构建”插件。`;
+  }
+  if ((m = valNorm.match(/^Account Error:\s*(.+)$/i))) return `账号错误：${m[1]}`;
+  if ((m = valNorm.match(/^Failed to select workspace:\s*(.+)$/i))) return `选择工作区失败：${m[1]}`;
+  if ((m = valNorm.match(/^Couldn't connect to\s+(.+?)\.?$/i))) return `无法连接到 ${m[1]}`;
+  if ((m = valNorm.match(/^Replace secret:\s*(.+)$/i))) return `替换密钥：${m[1]}`;
+  if ((m = valNorm.match(/^New secret for\s+(.+)$/i))) return `新建 ${m[1]} 的密钥`;
+  if ((m = valNorm.match(/^Secret for a new\s+(.+)$/i))) return `新建 ${m[1]} 密钥`;
+  if ((m = valNorm.match(/^Secret for\s+(.+)$/i))) return `${m[1]} 的密钥`;
+  if ((m = valNorm.match(/^Delete side question:\s*(.+)$/i))) return `删除旁路追问：${m[1]}`;
+  if ((m = valNorm.match(/^Retry loading sign-in for\s+(.+)$/i))) return `重试加载 ${m[1]} 登录`;
+  if ((m = valNorm.match(/^Permanently delete your\s+(.+?)\??$/i))) return `永久删除您的 ${m[1]}`;
+  if ((m = valNorm.match(/^Open the\s+(.+?)\s+UI$/i))) return `打开 ${m[1]} 面板`;
   if (
     /^(?:(Exploring|Explored|Editing|Edited|Running|Ran)\s+)?(\d+)\s+(files?|folders?|searches?|commands?|tasks?|pages?|browsers?|images?|actions?|artifacts?)(?:,\s*(?:(Exploring|Explored|Editing|Edited|Running|Ran)\s+)?(\d+)\s+(files?|folders?|searches?|commands?|tasks?|pages?|browsers?|images?|actions?|artifacts?))*$/i.test(
       valNorm
@@ -1052,7 +1071,11 @@ ctx.translateContextMenuItems = translateContextMenuItems;
 
 ctx.installContextMenuI18nHook = function installContextMenuI18nHook() {
   try {
-    let ryaName = window.__AGYPLUS_CTX_MENU_BUILDER_NAME__;
+    let ryaName =
+      typeof window.__AGYPLUS_CTX_MENU_BUILDER_NAME__ === 'string' &&
+      !window.__AGYPLUS_CTX_MENU_BUILDER_NAME__.includes(':')
+        ? window.__AGYPLUS_CTX_MENU_BUILDER_NAME__
+        : null;
     let origRya = window.__AGYPLUS_ORIG_CTX_MENU_BUILDER__;
     if (!origRya || !ryaName) {
       if (typeof ctx.resolveHostHooks === 'function') {
@@ -1102,6 +1125,8 @@ ctx.installContextMenuI18nHook = function installContextMenuI18nHook() {
       };
       wrappedRya.__agyplusWrapped = true;
       window[ryaName] = wrappedRya;
+    } else if (typeof ctx.installReactRuntimeHooks === 'function') {
+      ctx.installReactRuntimeHooks();
     }
   } catch {}
 };

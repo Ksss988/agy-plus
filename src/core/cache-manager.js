@@ -42,6 +42,51 @@ const PROTECTED_UPDATER_DIRS = new Set([
 ]);
 
 const PROTECTED_INSTALLER_FILE_RE = /\.(exe|msi|dmg|pkg|appimage|deb|rpm|nupkg)$/i;
+const SQLITE_SIDECAR_RE = /^(.+\.db)-(wal|shm)$/i;
+
+function normalizePathKey(p) {
+  const resolved = path.resolve(String(p || ''));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isSqliteSidecarFile(filePath) {
+  const base = path.basename(String(filePath || ''));
+  return SQLITE_SIDECAR_RE.test(base);
+}
+
+function getSqliteParentDbPath(filePath) {
+  const raw = String(filePath || '');
+  const base = path.basename(raw);
+  const m = base.match(SQLITE_SIDECAR_RE);
+  if (!m) return '';
+  return path.join(path.dirname(raw), m[1]);
+}
+
+function getSqliteSidecarKind(filePath) {
+  const base = path.basename(String(filePath || ''));
+  const m = base.match(SQLITE_SIDECAR_RE);
+  return m ? m[2].toLowerCase() : '';
+}
+
+function hasActiveParentDb(sidecarPath) {
+  const parentDb = getSqliteParentDbPath(sidecarPath);
+  if (!parentDb) return false;
+  try {
+    fs.lstatSync(parentDb);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getSqliteSafeDeletePriority(fileName) {
+  const lower = String(fileName || '').toLowerCase();
+  if (lower.endsWith('.pb')) return 0;
+  if (lower.endsWith('.db')) return 2;
+  if (lower.endsWith('.db-wal')) return 3;
+  if (lower.endsWith('.db-shm')) return 4;
+  return 1;
+}
 
 function isProtectedUpdaterEntry(entryName) {
   const raw = String(entryName || '').trim();
@@ -438,6 +483,16 @@ function removeDirectoryContentsSafe(dirPath, allowedRoot) {
     return { freedBytes, deletedFiles, skippedLocked };
   }
 
+  // Enforce SQLite-safe deletion order within any directory: .pb -> regular -> .db -> .db-wal -> .db-shm
+  names.sort((a, b) => {
+    const pa = getSqliteSafeDeletePriority(a);
+    const pb = getSqliteSafeDeletePriority(b);
+    if (pa !== pb) return pa - pb;
+    return a.localeCompare(b);
+  });
+
+  const lockedDbPaths = new Set();
+
   for (const name of names) {
     if (isProtectedUpdaterEntry(name)) continue;
     const full = path.join(resolvedTarget, name);
@@ -454,12 +509,42 @@ function removeDirectoryContentsSafe(dirPath, allowedRoot) {
         } catch {}
       } else if (lst.isFile()) {
         if (!isRealPathInsideRoot(full, resolvedRoot)) continue;
+        // Guard SQLite WAL/SHM sidecars: NEVER delete -wal/-shm if parent .db is locked or still exists
+        const sidecarKind = getSqliteSidecarKind(full);
+        if (sidecarKind) {
+          const parentDb = getSqliteParentDbPath(full);
+          const parentKey = normalizePathKey(parentDb);
+          if (lockedDbPaths.has(parentKey) || hasActiveParentDb(full)) {
+            skippedLocked += 1;
+            continue;
+          }
+          if (sidecarKind === 'shm') {
+            const walPath = `${parentDb}-wal`;
+            try {
+              fs.lstatSync(walPath);
+              skippedLocked += 1;
+              continue;
+            } catch {}
+          }
+        }
         const sz = lst.size || 0;
-        fs.unlinkSync(full);
-        freedBytes += sz;
-        deletedFiles += 1;
+        try {
+          fs.unlinkSync(full);
+          freedBytes += sz;
+          deletedFiles += 1;
+        } catch (unlinkErr) {
+          if (name.toLowerCase().endsWith('.db')) {
+            lockedDbPaths.add(normalizePathKey(full));
+          }
+          if (!unlinkErr || unlinkErr.code !== 'ENOENT') {
+            skippedLocked += 1;
+          }
+        }
       }
     } catch {
+      if (name.toLowerCase().endsWith('.db')) {
+        lockedDbPaths.add(normalizePathKey(full));
+      }
       skippedLocked += 1;
     }
   }
@@ -479,6 +564,30 @@ function removeSingleFileSafe(filePath, allowedRoot) {
   ) {
     return { freedBytes: 0, deletedFiles: 0, skippedLocked: 0 };
   }
+  // Never allow standalone deletion of -wal / -shm while parent .db still exists on disk
+  const sidecarKind = getSqliteSidecarKind(resolvedTarget);
+  if (sidecarKind) {
+    if (hasActiveParentDb(resolvedTarget)) {
+      return {
+        freedBytes: 0,
+        deletedFiles: 0,
+        skippedLocked: 1,
+        skippedProtectedSidecar: true
+      };
+    }
+    if (sidecarKind === 'shm') {
+      const walPath = `${getSqliteParentDbPath(resolvedTarget)}-wal`;
+      try {
+        fs.lstatSync(walPath);
+        return {
+          freedBytes: 0,
+          deletedFiles: 0,
+          skippedLocked: 1,
+          skippedProtectedSidecar: true
+        };
+      } catch {}
+    }
+  }
   try {
     const st = fs.lstatSync(resolvedTarget);
     if (st.isSymbolicLink() || !st.isFile()) {
@@ -496,6 +605,145 @@ function removeSingleFileSafe(filePath, allowedRoot) {
     }
     return { freedBytes: 0, deletedFiles: 0, skippedLocked: 1 };
   }
+}
+
+function cleanConversationFilesSafe(conversationsDir, conversationId, options = {}) {
+  const dirs = resolveAntigravityDataDirs();
+  const targetDir = path.resolve(conversationsDir || dirs.conversationsDir);
+  const allowedRoot = path.resolve(options.allowedRoot || targetDir);
+  const cleanId = String(conversationId || '').trim();
+  const activeIdSet = new Set(
+    Array.isArray(options.activeIds)
+      ? options.activeIds.map((id) => String(id || '').trim()).filter(Boolean)
+      : []
+  );
+
+  const emptyResult = {
+    ok: false,
+    conversationId: cleanId,
+    skippedActive: false,
+    dbLocked: false,
+    freedBytes: 0,
+    deletedFiles: 0,
+    skippedLocked: 0,
+    deletedSteps: [],
+    skippedSteps: []
+  };
+
+  if (!cleanId || /[\\/]|\.\.|\0/.test(cleanId) || isProtectedUpdaterEntry(cleanId)) {
+    return emptyResult;
+  }
+  if (activeIdSet.has(cleanId)) {
+    return { ...emptyResult, skippedActive: true };
+  }
+
+  let freedBytes = 0;
+  let deletedFiles = 0;
+  let skippedLocked = 0;
+  let dbLocked = false;
+  const deletedSteps = [];
+  const skippedSteps = [];
+
+  const pbPath = path.join(targetDir, `${cleanId}.pb`);
+  const dbPath = path.join(targetDir, `${cleanId}.db`);
+  const walPath = path.join(targetDir, `${cleanId}.db-wal`);
+  const shmPath = path.join(targetDir, `${cleanId}.db-shm`);
+
+  const fileExistsNonSymlink = (fp) => {
+    try {
+      const st = fs.lstatSync(fp);
+      return !st.isSymbolicLink() && st.isFile();
+    } catch {
+      return false;
+    }
+  };
+
+  // Strict sequence: 1) .pb -> 2) .db -> 3) .db-wal -> 4) .db-shm
+  // Step 1: .pb
+  if (fileExistsNonSymlink(pbPath)) {
+    const res = removeSingleFileSafe(pbPath, allowedRoot);
+    freedBytes += res.freedBytes;
+    deletedFiles += res.deletedFiles;
+    skippedLocked += res.skippedLocked;
+    if (res.deletedFiles > 0) deletedSteps.push('.pb');
+    else if (res.skippedLocked > 0) skippedSteps.push('.pb');
+  }
+
+  // Step 2: .db
+  if (fileExistsNonSymlink(dbPath)) {
+    const res = removeSingleFileSafe(dbPath, allowedRoot);
+    freedBytes += res.freedBytes;
+    deletedFiles += res.deletedFiles;
+    skippedLocked += res.skippedLocked;
+    if (res.deletedFiles > 0) {
+      deletedSteps.push('.db');
+    } else {
+      dbLocked = true;
+      skippedSteps.push('.db');
+    }
+  }
+
+  // Re-verify .db is completely gone before touching -wal or -shm
+  const dbStillPresent = dbLocked || fileExistsNonSymlink(dbPath);
+  if (dbStillPresent) {
+    dbLocked = true;
+    if (fileExistsNonSymlink(walPath)) {
+      skippedLocked += 1;
+      skippedSteps.push('.db-wal');
+    }
+    if (fileExistsNonSymlink(shmPath)) {
+      skippedLocked += 1;
+      skippedSteps.push('.db-shm');
+    }
+    return {
+      ok: false,
+      conversationId: cleanId,
+      skippedActive: false,
+      dbLocked: true,
+      freedBytes,
+      deletedFiles,
+      skippedLocked,
+      deletedSteps,
+      skippedSteps
+    };
+  }
+
+  // Step 3: .db-wal (safe only because parent .db is gone)
+  if (fileExistsNonSymlink(walPath)) {
+    const res = removeSingleFileSafe(walPath, allowedRoot);
+    freedBytes += res.freedBytes;
+    deletedFiles += res.deletedFiles;
+    skippedLocked += res.skippedLocked;
+    if (res.deletedFiles > 0) deletedSteps.push('.db-wal');
+    else if (res.skippedLocked > 0) skippedSteps.push('.db-wal');
+  }
+
+  // Step 4: .db-shm (safe only because both .db and .db-wal are gone)
+  if (fileExistsNonSymlink(shmPath)) {
+    if (fileExistsNonSymlink(walPath)) {
+      skippedLocked += 1;
+      skippedSteps.push('.db-shm');
+    } else {
+      const res = removeSingleFileSafe(shmPath, allowedRoot);
+      freedBytes += res.freedBytes;
+      deletedFiles += res.deletedFiles;
+      skippedLocked += res.skippedLocked;
+      if (res.deletedFiles > 0) deletedSteps.push('.db-shm');
+      else if (res.skippedLocked > 0) skippedSteps.push('.db-shm');
+    }
+  }
+
+  return {
+    ok: skippedSteps.length === 0,
+    conversationId: cleanId,
+    skippedActive: false,
+    dbLocked: false,
+    freedBytes,
+    deletedFiles,
+    skippedLocked,
+    deletedSteps,
+    skippedSteps
+  };
 }
 
 function cleanSingleBrainTask(brainDir, taskId, includeLogs = true) {
@@ -569,6 +817,8 @@ function cleanAntigravityCache(options = {}) {
   let deletedFiles = 0;
   let skippedLocked = 0;
 
+  let conversationCleanup = null;
+
   if (mode === 'task') {
     const targetId = String(options.targetTaskId || '').trim();
     if (!targetId) {
@@ -581,6 +831,16 @@ function cleanAntigravityCache(options = {}) {
     freedBytes += res.freedBytes;
     deletedFiles += res.deletedFiles;
     skippedLocked += res.skippedLocked;
+
+    if (options.includeConversationFiles === true && fs.existsSync(dirs.conversationsDir)) {
+      conversationCleanup = cleanConversationFilesSafe(dirs.conversationsDir, targetId, {
+        activeIds: [...activeIdSet],
+        allowedRoot: dirs.agyRoot
+      });
+      freedBytes += conversationCleanup.freedBytes;
+      deletedFiles += conversationCleanup.deletedFiles;
+      skippedLocked += conversationCleanup.skippedLocked;
+    }
   } else {
     const preScan = scanAntigravityCache({
       keepRecentCount,
@@ -635,6 +895,7 @@ function cleanAntigravityCache(options = {}) {
     freedBytes,
     deletedFiles,
     skippedLocked,
+    ...(conversationCleanup ? { conversationCleanup } : {}),
     scan: updatedScan
   };
 }
@@ -667,8 +928,11 @@ function revealBrainTaskFolder(targetTaskId = '', skipOsSpawn = false) {
 module.exports = {
   resolveAntigravityDataDirs,
   isProtectedUpdaterEntry,
+  isSqliteSidecarFile,
+  hasActiveParentDb,
   removeDirectoryContentsSafe,
   removeSingleFileSafe,
+  cleanConversationFilesSafe,
   scanAntigravityCache,
   cleanAntigravityCache,
   revealBrainTaskFolder

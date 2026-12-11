@@ -19,7 +19,7 @@ const { normalizeModelPricingKey } = require('../src/core/usage-ledger');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_CDP_PORT = 9229;
-const FALLBACK_TESTED_HOST_VERSION = '2.38.0';
+const FALLBACK_TESTED_HOST_VERSION = '2.39.0';
 const FALLBACK_MIN_HOST_VERSION = '2.30.0';
 
 const OFFICIAL_OVERLAP_SPECS = [
@@ -138,6 +138,20 @@ const CORE_HOOK_SPECS = [
   {
     key: '__AGYPLUS_P4_FN_NAME__',
     label: '更多菜单下拉渲染器 (p4)',
+    kind: 'wrappedFnName',
+    wrapFlag: '__agyplusWrapped',
+    required: true
+  },
+  {
+    key: '__AGYPLUS_PROJECT_HEADER_FN_NAME__',
+    label: '项目标题与菜单容器 (dVd)',
+    kind: 'wrappedFnName',
+    wrapFlag: '__agyplusWrapped',
+    required: true
+  },
+  {
+    key: '__AGYPLUS_PROJECT_MENU_FN_NAME__',
+    label: '项目选项菜单生成器 (yTd)',
     kind: 'wrappedFnName',
     wrapFlag: '__agyplusWrapped',
     required: true
@@ -992,8 +1006,28 @@ function buildMainWorkbenchProbeExpression() {
         };
       } else if (spec.kind === 'wrappedFnName') {
         const fnName = window[spec.key];
-        const targetFn = typeof fnName === 'string' && fnName ? window[fnName] : null;
-        const wrapped = Boolean(targetFn && spec.wrapFlag && targetFn[spec.wrapFlag]);
+        let wrapped = false;
+        if (typeof fnName === 'string' && fnName) {
+          if (fnName.startsWith('react:useMemo:')) {
+            wrapped = Boolean(window.React && window.React.useMemo && window.React.useMemo.__agyplusWrapped);
+          } else if (fnName.startsWith('react:createElement:')) {
+            wrapped = Boolean(
+              window.React && window.React.createElement && window.React.createElement.__agyplusWrapped
+            );
+          } else if (fnName === 'window:builtinBrowserHost') {
+            wrapped = Boolean(window.builtinBrowserHost && window.builtinBrowserHost.__agyplusWcvWrapped);
+          } else if (fnName === 'dom:webview:partition') {
+            wrapped = Boolean(
+              typeof Document !== 'undefined' &&
+                Document.prototype &&
+                Document.prototype.createElement &&
+                Document.prototype.createElement.__agyplusWebviewWrapped
+            );
+          } else {
+            const targetFn = window[fnName];
+            wrapped = Boolean(targetFn && spec.wrapFlag && targetFn[spec.wrapFlag]);
+          }
+        }
         out.hooks[spec.key] = {
           ok: Boolean(typeof fnName === 'string' && fnName.length > 0 && wrapped),
           value: fnName || null,
@@ -1051,6 +1085,20 @@ function buildMainWorkbenchProbeExpression() {
         } catch (err) {
           errors.push('retrieveUserQuotaSummary: ' + String(err && err.message || err));
         }
+      }
+      if (groups.length === 0 && typeof ctx.getHostServices === 'function') {
+        try {
+          const st = ctx.getHostServices()?.store?.getState?.();
+          const qMap = st?.modelQuotaApi?.queries;
+          if (qMap && typeof qMap === 'object') {
+            for (const qEntry of Object.values(qMap)) {
+              if (qEntry && Array.isArray(qEntry.data?.groups) && qEntry.data.groups.length > 0) {
+                groups = qEntry.data.groups;
+                break;
+              }
+            }
+          }
+        } catch {}
       }
 
       out.serverI18n.modelsCount = cfgs.length;

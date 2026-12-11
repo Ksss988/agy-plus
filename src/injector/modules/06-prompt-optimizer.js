@@ -2,6 +2,13 @@ const OPTIMIZER_BAR_ATTR = 'prompt-optimizer-bar';
 const OPTIMIZER_TOAST_ATTR = 'prompt-optimizer-toast';
 const OPT_COMPOSER_RIGHT_SLOT_ATTR = 'composer-right-slot';
 
+if (window.__AGYPLUS_OPT_SHORTCUT_KEYDOWN__) {
+  try {
+    window.removeEventListener('keydown', window.__AGYPLUS_OPT_SHORTCUT_KEYDOWN__, true);
+  } catch {}
+  delete window.__AGYPLUS_OPT_SHORTCUT_KEYDOWN__;
+}
+
 function isOptimizerColorful() {
   return Boolean(ctx.state && !ctx.state.nativePreviewMode && (ctx.state.colorMode || 'off') !== 'off');
 }
@@ -848,6 +855,205 @@ function showComposerToast(cardEl, message, isError = true, options = {}) {
   }
 }
 
+function decodeOptFileUriToPath(uri) {
+  const s = String(uri || '').trim();
+  if (!s) return '';
+  if (!/^file:\/\//i.test(s)) return s;
+  let p = s.replace(/^file:\/\//i, '');
+  try {
+    p = decodeURIComponent(p);
+  } catch {}
+  if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+  return p;
+}
+
+function resolveOptimizerWorkspacePath() {
+  try {
+    const svc = typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : null;
+    const st = svc?.store?.getState?.() || ctx._cachedStore?.getState?.() || null;
+    if (st && typeof st === 'object') {
+      const m = String(location.pathname || '').match(/\/(?:conversation|chat)\/([a-zA-Z0-9_-]{8,})/);
+      const activeCid = m ? m[1] : '';
+      const projects = Array.isArray(st.sidebarProjects?.projects) ? st.sidebarProjects.projects : [];
+      if (activeCid) {
+        const summary = st.trajectorySummaries?.summaries?.[activeCid];
+        const summaryPath =
+          summary?.workspacePath ||
+          summary?.cwd ||
+          (Array.isArray(summary?.workspaces) && summary.workspaces[0]?.workspaceFolderAbsoluteUri);
+        if (summaryPath) {
+          const decoded = decodeOptFileUriToPath(summaryPath);
+          if (decoded) return decoded;
+        }
+        const byProject = st.trajectorySummaries?.indexes?.byProject || {};
+        for (const [pid, bucket] of Object.entries(byProject)) {
+          if (bucket && typeof bucket === 'object' && activeCid in bucket) {
+            const proj = projects.find((p) => p && String(p.id) === String(pid));
+            if (proj && Array.isArray(proj.folderUris) && proj.folderUris[0]) {
+              const decoded = decodeOptFileUriToPath(proj.folderUris[0]);
+              if (decoded) return decoded;
+            }
+          }
+        }
+      }
+      for (const proj of projects) {
+        if (proj && Array.isArray(proj.folderUris) && proj.folderUris[0]) {
+          const decoded = decodeOptFileUriToPath(proj.folderUris[0]);
+          if (decoded) return decoded;
+        }
+      }
+    }
+  } catch {}
+  try {
+    if (typeof ctx.getKnownSidebarProjects === 'function') {
+      const known = ctx.getKnownSidebarProjects();
+      const first = Array.isArray(known) ? known.find((p) => p && p.folderPath) : null;
+      if (first && first.folderPath) return decodeOptFileUriToPath(first.folderPath);
+    }
+  } catch {}
+  return '';
+}
+
+function extractProjectSearchQuery(draftText) {
+  const text = String(draftText || '').replace(/@@AGYREF_\d+@@/g, ' ');
+  const fileHits = text.match(/[A-Za-z0-9_.-]+\.(?:js|ts|tsx|jsx|mjs|cjs|py|go|rs|java|cpp|c|h|css|scss|html|json|md|yml|yaml|toml|sql|sh)/gi);
+  if (fileHits && fileHits.length > 0) {
+    return Array.from(new Set(fileHits.slice(0, 3))).join(' ').slice(0, 64);
+  }
+  const tokens = (text.match(/[A-Za-z_][A-Za-z0-9_-]{2,}/g) || []).filter(
+    (w) => !/^(the|and|for|with|from|this|that|into|please|help|fix|add|update|change|make)$/i.test(w)
+  );
+  if (tokens.length > 0) {
+    return Array.from(new Set(tokens.slice(0, 4))).join(' ').slice(0, 64);
+  }
+  return '';
+}
+
+async function fetchProjectFilesContextSummary(draftText, outerSignal) {
+  const projectAware = Boolean(ctx.state && (ctx.state.promptOptimizerProjectAware ?? false));
+  if (
+    !projectAware ||
+    ctx.hostMode === 'web' ||
+    Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__) ||
+    !ctx.state?.bridgePort ||
+    typeof ctx.bridgeFetch !== 'function'
+  ) {
+    return '';
+  }
+  const root = resolveOptimizerWorkspacePath();
+  if (!root) return '';
+  const query = extractProjectSearchQuery(draftText);
+
+  const localAc = typeof AbortController === 'function' ? new AbortController() : null;
+  const timeoutId = localAc ? setTimeout(() => localAc.abort(), 2800) : null;
+  const onOuterAbort = () => {
+    try {
+      localAc?.abort();
+    } catch {}
+  };
+  if (outerSignal) {
+    if (outerSignal.aborted) {
+      if (timeoutId) clearTimeout(timeoutId);
+      return '';
+    }
+    outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+
+  try {
+    const qs = `root=${encodeURIComponent(root)}&q=${encodeURIComponent(query)}`;
+    const res = await ctx.bridgeFetch(`/api/host/project-files?${qs}`, {
+      method: 'GET',
+      ...(localAc ? { signal: localAc.signal } : {})
+    });
+    if (!res || !res.ok) return '';
+    const data = await res.json().catch(() => null);
+    if (!data || data.ok === false) return '';
+    const rawList = Array.isArray(data.files)
+      ? data.files
+      : Array.isArray(data.items)
+      ? data.items
+      : Array.isArray(data.paths)
+      ? data.paths
+      : [];
+    const formatted = rawList
+      .slice(0, 18)
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object') {
+          const p = String(item.path || item.relativePath || item.file || '').trim();
+          const s = String(item.summary || '').trim();
+          return p ? (s ? `${p} — ${s.slice(0, 48)}` : p) : '';
+        }
+        return '';
+      })
+      .filter(Boolean);
+    if (formatted.length === 0) {
+      const summaryStr = String(data.summary || '').trim().slice(0, 600);
+      return summaryStr ? `<PROJECT_FILES_SUMMARY>\n${summaryStr}\n</PROJECT_FILES_SUMMARY>` : '';
+    }
+    let body = formatted.join('\n');
+    if (body.length > 680) {
+      body = `${body.slice(0, 680).trimEnd()}\n...`;
+    }
+    return `<PROJECT_FILES_SUMMARY>\n${body}\n</PROJECT_FILES_SUMMARY>`;
+  } catch {
+    return '';
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+    if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort);
+  }
+}
+
+async function optimizeViaModelRpcChannel(draftText, contextHint, signal) {
+  const useModelRpc = (ctx.state?.promptOptimizerUseModelRpc ?? true) !== false;
+  if (
+    !useModelRpc ||
+    ctx.hostMode === 'web' ||
+    Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__) ||
+    !ctx.state?.bridgePort ||
+    typeof ctx.bridgeFetch !== 'function'
+  ) {
+    return null;
+  }
+
+  const userPrompt = contextHint
+    ? `<CONVERSATION_CONTEXT>\n${String(contextHint).slice(0, 1800)}\n</CONVERSATION_CONTEXT>\n\n<DRAFT_TO_OPTIMIZE>\n${draftText}\n</DRAFT_TO_OPTIMIZE>`
+    : `<DRAFT_TO_OPTIMIZE>\n${draftText}\n</DRAFT_TO_OPTIMIZE>`;
+
+  try {
+    const res = await ctx.bridgeFetch('/api/host/model-response', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: userPrompt,
+        systemPrompt: NATIVE_OPTIMIZER_PROMPT_HEADER,
+        model: '',
+        maxTokens: 2048,
+        purpose: 'prompt-optimizer'
+      }),
+      signal
+    });
+    if (!res || !res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data || data.ok === false || data.fallbackRequired) return null;
+    const rawReply =
+      typeof data.text === 'string'
+        ? data.text
+        : typeof data.response === 'string'
+        ? data.response
+        : typeof data.content === 'string'
+        ? data.content
+        : typeof data.output === 'string'
+        ? data.output
+        : '';
+    const cleaned = cleanOptimizedText(rawReply);
+    return cleaned || null;
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw err;
+    return null;
+  }
+}
+
 async function optimizeViaNativeChannel(draftText, contextHint, signal) {
   const agentService = discoverAgentService();
   if (!agentService) {
@@ -1405,11 +1611,10 @@ function syncBarVisualState(bar, ed) {
     if (optBtn.style.opacity !== nextOpacity) optBtn.style.opacity = nextOpacity;
     const nextCursor = hasDraft ? 'pointer' : 'not-allowed';
     if (optBtn.style.cursor !== nextCursor) optBtn.style.cursor = nextCursor;
-    const hk = /mac|iphone|ipad|ipod/i.test(
+    const isMacPlatform = /mac|iphone|ipad|ipod/i.test(
       (typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || ''
-    )
-      ? '⌥O'
-      : 'Alt+O';
+    );
+    const hk = isMacPlatform ? '⌥O / ⌘⇧E' : 'Alt+O / Ctrl+Shift+E';
     const idleTitle = hasDraft
       ? optT(`优化提示词 (${hk})`, `Optimize Prompt (${hk})`)
       : optT(`输入内容后优化 (${hk})`, `Type draft to optimize (${hk})`);
@@ -1420,8 +1625,13 @@ function syncBarVisualState(bar, ed) {
 ctx.runPromptOptimizationForCard = async function runPromptOptimizationForCard(cardEl) {
   if (!cardEl) return;
   const ed = cardEl.querySelector('[data-lexical-editor="true"]');
-  const bar = cardEl.querySelector(`[data-agyplus-ext="${OPTIMIZER_BAR_ATTR}"]`);
-  if (!ed || !bar) return;
+  if (!ed) return;
+  let bar = cardEl.querySelector(`[data-agyplus-ext="${OPTIMIZER_BAR_ATTR}"]`);
+  if (!bar) {
+    mountBarOnComposerCard(cardEl);
+    bar = cardEl.querySelector(`[data-agyplus-ext="${OPTIMIZER_BAR_ATTR}"]`);
+  }
+  if (!bar) return;
 
   // Toggle-cancel if already running on this card
   if (bar.getAttribute('data-agyplus-running') === 'true') {
@@ -1465,12 +1675,26 @@ ctx.runPromptOptimizationForCard = async function runPromptOptimizationForCard(c
 
   try {
     const recentCtx = extractRecentConversationContext();
-    const combinedContextHint = [recentCtx, structured.referenceLegend].filter(Boolean).join('\n\n');
+    const projectFilesSummary = await fetchProjectFilesContextSummary(draftText, abortCtrl.signal);
+    if (abortCtrl.signal.aborted) return;
+    const combinedContextHint = [recentCtx, projectFilesSummary, structured.referenceLegend]
+      .filter(Boolean)
+      .join('\n\n');
     const providerMode = ctx.state.promptOptimizerProvider === 'custom' ? 'custom' : 'native';
-    const optimized =
-      providerMode === 'custom'
-        ? await optimizeViaCustomChannel(draftText, combinedContextHint, abortCtrl.signal)
-        : await optimizeViaNativeChannel(draftText, combinedContextHint, abortCtrl.signal);
+    let optimized = '';
+    if (providerMode === 'custom') {
+      optimized = await optimizeViaCustomChannel(draftText, combinedContextHint, abortCtrl.signal);
+    } else {
+      const rpcOptimized = await optimizeViaModelRpcChannel(
+        draftText,
+        combinedContextHint,
+        abortCtrl.signal
+      );
+      if (abortCtrl.signal.aborted) return;
+      optimized =
+        rpcOptimized ||
+        (await optimizeViaNativeChannel(draftText, combinedContextHint, abortCtrl.signal));
+    }
 
     if (abortCtrl.signal.aborted) return;
 
@@ -1680,6 +1904,69 @@ ctx.triggerActivePromptOptimizer = function triggerActivePromptOptimizer() {
   ctx.runPromptOptimizationForCard(card);
   return true;
 };
+
+ctx.restoreActivePromptDraft = function restoreActivePromptDraft(cardEl) {
+  const card = resolveOptComposerCard(cardEl);
+  if (!card) return false;
+  const ed = card.querySelector('[data-lexical-editor="true"]');
+  if (!ed) return false;
+  const snap = editorSnapshots.get(ed);
+  if (!snap) return false;
+  const lex = ed.__lexicalEditor;
+  if (lex && snap.editorState && typeof lex.setEditorState === 'function') {
+    lex.setEditorState(snap.editorState);
+    ed.focus();
+  } else {
+    writeTextToLexicalComposer(ed, snap.rawText);
+  }
+  editorSnapshots.delete(ed);
+  const bar = card.querySelector(`[data-agyplus-ext="${OPTIMIZER_BAR_ATTR}"]`);
+  if (bar) syncBarVisualState(bar, ed);
+  return true;
+};
+
+const isOptMacPlatform = /mac|iphone|ipad|ipod/i.test(
+  (typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || ''
+);
+
+const onPromptOptimizerShortcutKeyDown = (e) => {
+  if (!e || e.isComposing || e.repeat) return;
+  if (ctx.state?.nativePreviewMode) return;
+  if (ctx.state?.promptOptimizerEnabled === false) return;
+  const modMatch = isOptMacPlatform ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  if (!modMatch || !e.shiftKey || e.altKey) return;
+  if (e.code !== 'KeyE' && String(e.key || '').toLowerCase() !== 'e') return;
+
+  const card = resolveOptComposerCard();
+  if (!card) return;
+  const ed = card.querySelector('[data-lexical-editor="true"]');
+  if (!ed) return;
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const inComposer = Boolean(activeEl && card.contains(activeEl));
+  const inCodeOrTerm = Boolean(
+    activeEl &&
+      typeof activeEl.closest === 'function' &&
+      activeEl.closest('.monaco-editor, .xterm, .terminal')
+  );
+  if (inCodeOrTerm && !inComposer) return;
+  if (!inComposer && !extractComposerDraftText(ed, card)) return;
+
+  e.preventDefault();
+  e.stopPropagation();
+  ctx.runPromptOptimizationForCard(card);
+};
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('keydown', onPromptOptimizerShortcutKeyDown, true);
+  window.__AGYPLUS_OPT_SHORTCUT_KEYDOWN__ = onPromptOptimizerShortcutKeyDown;
+  window.__AGYPLUS_OPT_CLEANUPS__ = window.__AGYPLUS_OPT_CLEANUPS__ || [];
+  window.__AGYPLUS_OPT_CLEANUPS__.push(() => {
+    if (window.__AGYPLUS_OPT_SHORTCUT_KEYDOWN__ === onPromptOptimizerShortcutKeyDown) {
+      window.removeEventListener('keydown', onPromptOptimizerShortcutKeyDown, true);
+      delete window.__AGYPLUS_OPT_SHORTCUT_KEYDOWN__;
+    }
+  });
+}
 
 ctx.extractActiveComposerText = function extractActiveComposerText(cardEl) {
   const card = resolveOptComposerCard(cardEl);

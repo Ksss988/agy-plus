@@ -1,4 +1,7 @@
+const crypto = require('crypto');
 const fs = require('fs');
+const http = require('http');
+const https = require('https');
 const net = require('net');
 const os = require('os');
 const path = require('path');
@@ -2699,11 +2702,22 @@ function escapePosixSingleQuote(val) {
   return `'${String(val ?? '').replace(/'/g, "'\\''")}'`;
 }
 
-function buildPosixCliShellLine({ cliBinary, cwd, env, activeProxy }) {
+function buildPosixCliShellLine({ cliBinary, cwd, env, activeProxy, extraExports = null }) {
   const exportsParts = [
     'unset ELECTRON_RUN_AS_NODE VSCODE_IPC_HOOK VSCODE_PID',
     'export COLORTERM=truecolor'
   ];
+  if (extraExports && typeof extraExports === 'object') {
+    const extraPairs = [];
+    for (const [k, v] of Object.entries(extraExports)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) continue;
+      if (v === undefined || v === null || v === '') continue;
+      extraPairs.push(`${k}=${escapePosixSingleQuote(String(v))}`);
+    }
+    if (extraPairs.length > 0) {
+      exportsParts.push(`export ${extraPairs.join(' ')}`);
+    }
+  }
   if (activeProxy) {
     const qProxy = escapePosixSingleQuote(activeProxy);
     const qNoProxy = escapePosixSingleQuote((env && env.NO_PROXY) || 'localhost,127.0.0.1,::1');
@@ -2716,7 +2730,14 @@ function buildPosixCliShellLine({ cliBinary, cwd, env, activeProxy }) {
   )} && exec ${escapePosixSingleQuote(cliBinary)}`;
 }
 
-function buildCliTerminalLaunchSpec({ cliBinary, cwd, env, activeProxy, platform = process.platform }) {
+function buildCliTerminalLaunchSpec({
+  cliBinary,
+  cwd,
+  env,
+  activeProxy,
+  platform = process.platform,
+  extraExports = null
+}) {
   if (platform === 'win32') {
     const winEnv = { ...env, AGYPLUS_CLI_BIN: String(cliBinary || '') };
     const verbatimCmd =
@@ -2736,7 +2757,7 @@ function buildCliTerminalLaunchSpec({ cliBinary, cwd, env, activeProxy, platform
     };
   }
 
-  const posixShellLine = buildPosixCliShellLine({ cliBinary, cwd, env, activeProxy });
+  const posixShellLine = buildPosixCliShellLine({ cliBinary, cwd, env, activeProxy, extraExports });
 
   if (platform === 'darwin') {
     const appleEscaped = posixShellLine.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -2855,6 +2876,1066 @@ function launchAgyCliTerminal(options = {}) {
   };
 }
 
+// === Isolated Multi-Account Session Launcher ===
+
+function writePrivateAtomicFileSync(filePath, contentStr) {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    fs.writeFileSync(tmpPath, contentStr, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+  }
+}
+
+function extractIsolatedAccountTokenInput(account) {
+  if (!account || typeof account !== 'object') return null;
+
+  let decrypted = null;
+  if (typeof account.encryptedTokens === 'string' && account.encryptedTokens.startsWith('enc:v1:')) {
+    try {
+      const { decryptTokenBundle } = require('./account-vault');
+      if (typeof decryptTokenBundle === 'function') {
+        decrypted = decryptTokenBundle(account.encryptedTokens);
+      }
+    } catch {}
+  }
+
+  const nested =
+    (account.tokens && typeof account.tokens === 'object' ? account.tokens : null) ||
+    (account.token && typeof account.token === 'object' ? account.token : null) ||
+    decrypted ||
+    {};
+
+  const refreshToken = String(
+    account.refreshToken ||
+      account.refresh_token ||
+      nested.refreshToken ||
+      nested.refresh_token ||
+      ''
+  ).trim();
+  const accessToken = String(
+    account.accessToken ||
+      account.access_token ||
+      nested.accessToken ||
+      nested.access_token ||
+      ''
+  ).trim();
+
+  if (!refreshToken && !accessToken) return null;
+
+  const rawExpiry =
+    account.expiryMs || nested.expiryMs || nested.expiry_date || (nested.expiry ? Date.parse(nested.expiry) : 0);
+  const expiryMs = Number.isFinite(Number(rawExpiry)) && Number(rawExpiry) > 0 ? Number(rawExpiry) : 0;
+
+  return {
+    accountId: String(account.id || '').trim(),
+    email: String(account.email || nested.email || account.id_token_email || '').trim(),
+    projectId: String(account.projectId || nested.projectId || nested.project_id || '').trim(),
+    authMethod: String(account.authMethod || nested.authMethod || account.auth_method || 'consumer').trim() || 'consumer',
+    idToken: String(account.idToken || nested.idToken || nested.id_token || '').trim(),
+    accessToken,
+    refreshToken,
+    expiryMs,
+    expiresIn: Number(account.expiresIn || nested.expiresIn || nested.expires_in || 0) || 0
+  };
+}
+
+function buildIsolatedTokenEnvelope(tokenInput) {
+  try {
+    const { buildHostTokenEnvelope } = require('./credential-store');
+    if (typeof buildHostTokenEnvelope === 'function') {
+      return buildHostTokenEnvelope(tokenInput);
+    }
+  } catch {}
+
+  const expiryMs = Number(tokenInput.expiryMs) > 0 ? Number(tokenInput.expiryMs) : Date.now() + 3500 * 1000;
+  const expiresIn = Math.max(
+    1,
+    Math.round(Number(tokenInput.expiresIn) || Math.max(60, (expiryMs - Date.now()) / 1000))
+  );
+  const isoExpiry = new Date(expiryMs).toISOString().replace(/\.(\d{3})Z$/, '.$1000Z');
+  const envelope = {
+    token: {
+      access_token: String(tokenInput.accessToken || '').trim(),
+      token_type: 'Bearer',
+      refresh_token: String(tokenInput.refreshToken || '').trim(),
+      expiry: isoExpiry,
+      expires_in: expiresIn
+    },
+    auth_method: String(tokenInput.authMethod || 'consumer').trim() || 'consumer',
+    writer_id: crypto.randomBytes(32).toString('base64url')
+  };
+  if (tokenInput.projectId) {
+    envelope.token.project_id = String(tokenInput.projectId).trim();
+  }
+  if (tokenInput.email) {
+    envelope.id_token_email = String(tokenInput.email).trim();
+  }
+  return envelope;
+}
+
+function launchIsolatedAccountSession({
+  account,
+  workspacePath = '',
+  workspaceUri = '',
+  mode = 'cli',
+  proxyUrl = '',
+  executablePath = '',
+  cliPath = '',
+  cdpPort = 0,
+  strictWorkspace = false,
+  dryRun = false,
+  skipProfileWrite = false,
+  platform = process.platform,
+  antigravityDir = '',
+  baseEnv = process.env
+} = {}) {
+  const tokenInput = extractIsolatedAccountTokenInput(account);
+  if (!tokenInput) {
+    return {
+      ok: false,
+      code: 'MISSING_ACCOUNT_TOKEN',
+      error: '缺少有效的账号 OAuth 凭据（refreshToken / accessToken），无法启动隔离工作区'
+    };
+  }
+
+  const normalizedMode = String(mode || 'cli').trim().toLowerCase() === 'desktop' ? 'desktop' : 'cli';
+  const identitySeed =
+    tokenInput.accountId ||
+    tokenInput.email.toLowerCase() ||
+    tokenInput.refreshToken ||
+    tokenInput.accessToken;
+  const profileHash = crypto
+    .createHash('sha256')
+    .update(`agyplus-isolated:${identitySeed}`)
+    .digest('hex')
+    .slice(0, 16);
+
+  const baseAgDir = antigravityDir || path.join(os.homedir(), '.gemini', 'antigravity');
+  const profileDir = path.join(baseAgDir, 'agyplus-isolated-profiles', profileHash);
+  const isolatedHome = path.join(profileDir, 'home');
+  const userDataDir = path.join(profileDir, 'user-data');
+  const isolatedGeminiDir = path.join(isolatedHome, '.gemini');
+  const standaloneTokenFile = path.join(isolatedGeminiDir, 'jetski-standalone-oauth-token');
+  const cliTokenFile = path.join(isolatedGeminiDir, 'antigravity-cli', 'antigravity-oauth-token');
+  const desktopFallbackTokenFile = path.join(isolatedGeminiDir, 'antigravity', 'antigravity-oauth-token');
+
+  const wsRes = resolveAgyCliWorkspace({
+    workspacePath,
+    workspaceUri,
+    strictWorkspace: Boolean(strictWorkspace),
+    antigravityDir
+  });
+  if (!wsRes.ok) {
+    return {
+      ok: false,
+      code: 'WORKSPACE_NOT_FOUND',
+      error: wsRes.error || '指定的工作区目录不存在'
+    };
+  }
+
+  if (!skipProfileWrite) {
+    const envelope = buildIsolatedTokenEnvelope(tokenInput);
+    const tokenJson = JSON.stringify(envelope, null, 2);
+    writePrivateAtomicFileSync(standaloneTokenFile, tokenJson);
+    writePrivateAtomicFileSync(cliTokenFile, tokenJson);
+    writePrivateAtomicFileSync(desktopFallbackTokenFile, tokenJson);
+    if (normalizedMode === 'desktop') {
+      fs.mkdirSync(userDataDir, { recursive: true });
+    }
+    try {
+      const meta = {
+        profileHash,
+        accountId: tokenInput.accountId,
+        email: tokenInput.email,
+        mode: normalizedMode,
+        updatedAt: Date.now()
+      };
+      writePrivateAtomicFileSync(path.join(profileDir, 'profile.json'), JSON.stringify(meta, null, 2));
+    } catch {}
+  }
+
+  const { env: baseCliEnv, activeProxy } = buildAgyCliEnv({ proxyUrl }, baseEnv);
+  const isolatedEnv = {
+    ...baseCliEnv,
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+    AGYPLUS_ISOLATED_PROFILE: profileHash,
+    HOME: isolatedHome
+  };
+  const envOverrides = {
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+    HOME: isolatedHome
+  };
+  if (platform === 'win32') {
+    isolatedEnv.USERPROFILE = isolatedHome;
+    envOverrides.USERPROFILE = isolatedHome;
+  } else {
+    isolatedEnv.XDG_CONFIG_HOME = path.join(isolatedHome, '.config');
+    isolatedEnv.XDG_CACHE_HOME = path.join(isolatedHome, '.cache');
+    envOverrides.XDG_CONFIG_HOME = isolatedEnv.XDG_CONFIG_HOME;
+    envOverrides.XDG_CACHE_HOME = isolatedEnv.XDG_CACHE_HOME;
+  }
+
+  const tokenFiles = {
+    standaloneTokenFile,
+    cliTokenFile,
+    desktopFallbackTokenFile
+  };
+
+  if (normalizedMode === 'desktop') {
+    const binaryPath = resolveAntigravityBinary(executablePath);
+    if (!binaryPath && !dryRun) {
+      return {
+        ok: false,
+        code: 'HOST_BINARY_NOT_FOUND',
+        error: '未检测到本地 Antigravity 客户端可执行文件'
+      };
+    }
+    const effectiveBinary =
+      binaryPath || (platform === 'win32' ? 'Antigravity.exe' : 'Antigravity');
+    const flags = [`--user-data-dir=${userDataDir}`];
+    const requestedCdpPort = Number(cdpPort);
+    if (Number.isInteger(requestedCdpPort) && requestedCdpPort > 0 && requestedCdpPort <= 65535) {
+      flags.push(`--remote-debugging-port=${requestedCdpPort}`);
+    }
+    if (activeProxy) {
+      flags.push(`--proxy-server=${activeProxy}`);
+      flags.push(`--proxy-bypass-list=${LOOPBACK_PROXY_BYPASS_LIST}`);
+    }
+    if (wsRes.source === 'explicit' && wsRes.cwd) {
+      flags.push(wsRes.cwd);
+    }
+
+    const spawnOptions = {
+      cwd: wsRes.cwd,
+      env: isolatedEnv,
+      detached: true,
+      stdio: 'ignore'
+    };
+    const launchSpec = {
+      command: effectiveBinary,
+      args: flags,
+      spawnOptions
+    };
+
+    if (dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        mode: 'desktop',
+        profileHash,
+        profileDir,
+        isolatedHome,
+        userDataDir,
+        tokenFiles,
+        cwd: wsRes.cwd,
+        workspaceSource: wsRes.source,
+        binaryPath: effectiveBinary,
+        flags,
+        activeProxy,
+        envOverrides,
+        launchSpec
+      };
+    }
+
+    const child = spawn(launchSpec.command, launchSpec.args, launchSpec.spawnOptions);
+    child.on('error', () => {});
+    child.unref();
+
+    return {
+      ok: true,
+      mode: 'desktop',
+      profileHash,
+      profileDir,
+      isolatedHome,
+      userDataDir,
+      tokenFiles,
+      cwd: wsRes.cwd,
+      workspaceSource: wsRes.source,
+      binaryPath: effectiveBinary,
+      flags,
+      activeProxy,
+      envOverrides
+    };
+  }
+
+  // CLI isolated mode
+  const cliBinary = resolveAgyCliBinary(cliPath, executablePath);
+  if (!cliBinary && !dryRun) {
+    return {
+      ok: false,
+      code: 'CLI_NOT_FOUND',
+      error: '未检测到本地 agy CLI 可执行文件，请确认已安装 Antigravity CLI 工具'
+    };
+  }
+
+  const effectiveCliBinary = cliBinary || (platform === 'win32' ? 'agy.cmd' : 'agy');
+  const launchSpec = buildCliTerminalLaunchSpec({
+    cliBinary: effectiveCliBinary,
+    cwd: wsRes.cwd,
+    env: isolatedEnv,
+    activeProxy,
+    platform,
+    extraExports: envOverrides
+  });
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      mode: 'cli',
+      profileHash,
+      profileDir,
+      isolatedHome,
+      tokenFiles,
+      cwd: wsRes.cwd,
+      workspaceSource: wsRes.source,
+      cliBinary: effectiveCliBinary,
+      activeProxy,
+      terminal: launchSpec.terminal,
+      envOverrides,
+      launchSpec
+    };
+  }
+
+  const child = spawn(launchSpec.command, launchSpec.args, launchSpec.spawnOptions);
+  child.on('error', () => {});
+  child.unref();
+
+  return {
+    ok: true,
+    mode: 'cli',
+    profileHash,
+    profileDir,
+    isolatedHome,
+    tokenFiles,
+    cwd: wsRes.cwd,
+    workspaceSource: wsRes.source,
+    cliBinary: effectiveCliBinary,
+    activeProxy,
+    terminal: launchSpec.terminal,
+    envOverrides
+  };
+}
+
+// === Local Hub Daemon Discovery & Direct GetModelResponse RPC ===
+
+const HUB_DAEMON_META_MAX_BYTES = 4096;
+
+function isProcessPidAlive(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return false;
+  try {
+    process.kill(num, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+function discoverLocalHubDaemon(options = {}) {
+  const daemonDir =
+    options.daemonDir || path.join(os.homedir(), '.gemini', 'antigravity', 'daemon');
+  const isPidAliveFn =
+    typeof options._isPidAlive === 'function' ? options._isPidAlive : isProcessPidAlive;
+
+  let entries;
+  try {
+    if (!fs.existsSync(daemonDir)) return null;
+    entries = fs.readdirSync(daemonDir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+
+  const candidates = [];
+  for (const entry of entries) {
+    if (!entry || !/^hub_[^\\/]+\.json$/i.test(entry.name)) continue;
+    const fullPath = path.join(daemonDir, entry.name);
+    let st;
+    try {
+      st = fs.lstatSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (!st.isFile() || st.isSymbolicLink()) continue;
+    if (st.size <= 0 || st.size > HUB_DAEMON_META_MAX_BYTES) continue;
+
+    let parsed;
+    try {
+      const raw = fs.readFileSync(fullPath, 'utf8');
+      parsed = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+
+    const pid = Number(parsed.pid);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    if (!isPidAliveFn(pid)) continue;
+
+    const csrfToken = String(parsed.csrfToken || parsed.csrf_token || '').trim();
+    if (!csrfToken) continue;
+
+    const httpPort = Number(parsed.httpPort || parsed.http_port || 0);
+    const httpsPort = Number(parsed.httpsPort || parsed.https_port || 0);
+    const genericPort = Number(parsed.port || 0);
+    const validHttp = Number.isInteger(httpPort) && httpPort > 0 && httpPort <= 65535 ? httpPort : 0;
+    const validHttps = Number.isInteger(httpsPort) && httpsPort > 0 && httpsPort <= 65535 ? httpsPort : 0;
+    const validGeneric =
+      Number.isInteger(genericPort) && genericPort > 0 && genericPort <= 65535 ? genericPort : 0;
+
+    let port = 0;
+    let protocol = 'http';
+    if (validHttp) {
+      port = validHttp;
+      protocol = 'http';
+    } else if (validHttps) {
+      port = validHttps;
+      protocol = 'https';
+    } else if (validGeneric) {
+      port = validGeneric;
+      protocol = String(parsed.protocol || '').trim().toLowerCase() === 'https' ? 'https' : 'http';
+    } else {
+      continue;
+    }
+
+    candidates.push({
+      port,
+      csrfToken,
+      pid,
+      protocol,
+      httpPort: validHttp,
+      httpsPort: validHttps,
+      lsVersion: String(parsed.lsVersion || parsed.ls_version || '').trim(),
+      filePath: fullPath,
+      mtimeMs: Number(st.mtimeMs) || 0
+    });
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || b.pid - a.pid);
+  const best = candidates[0];
+  return {
+    port: best.port,
+    csrfToken: best.csrfToken,
+    pid: best.pid,
+    protocol: best.protocol,
+    httpPort: best.httpPort,
+    httpsPort: best.httpsPort,
+    lsVersion: best.lsVersion,
+    filePath: best.filePath
+  };
+}
+
+function sendLoopbackJsonPost({ protocol, port, rpcPath, headers, bodyObj, timeoutMs }) {
+  return new Promise((resolve, reject) => {
+    const payloadStr = JSON.stringify(bodyObj || {});
+    const payloadBuf = Buffer.from(payloadStr, 'utf8');
+    const isHttps = protocol === 'https';
+    const transport = isHttps ? https : http;
+    const maxBytes = 4 * 1024 * 1024;
+    let settled = false;
+
+    const doneErr = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    const doneOk = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+
+    const req = transport.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: rpcPath,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(payloadBuf.length),
+          ...headers
+        },
+        timeout: timeoutMs,
+        ...(isHttps ? { rejectUnauthorized: false } : {})
+      },
+      (res) => {
+        const chunks = [];
+        let total = 0;
+        res.on('data', (chunk) => {
+          total += chunk.length;
+          if (total > maxBytes) {
+            req.destroy(new Error('Local RPC response exceeded size limit'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          doneOk({
+            statusCode: res.statusCode || 0,
+            headers: res.headers || {},
+            bodyText: Buffer.concat(chunks, total).toString('utf8')
+          });
+        });
+        res.on('error', doneErr);
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error(`Local RPC timeout after ${timeoutMs}ms`)));
+    req.on('error', doneErr);
+    req.write(payloadBuf);
+    req.end();
+  });
+}
+
+function extractModelResponseTextAndUsage(data) {
+  if (!data || typeof data !== 'object') {
+    return { text: '', usage: null };
+  }
+
+  let text = '';
+  const directFields = [
+    data.response,
+    data.text,
+    data.content,
+    data.output,
+    data.message && typeof data.message === 'object' ? data.message.content : '',
+    data.result && typeof data.result === 'object' ? data.result.response || data.result.text : ''
+  ];
+  for (const cand of directFields) {
+    if (typeof cand === 'string' && cand.trim()) {
+      text = cand.trim();
+      break;
+    }
+  }
+
+  if (!text && Array.isArray(data.candidates) && data.candidates[0]?.content?.parts) {
+    const partsText = data.candidates[0].content.parts
+      .filter((p) => p && !p.thought && typeof p.text === 'string')
+      .map((p) => p.text)
+      .join('');
+    if (partsText.trim()) text = partsText.trim();
+  }
+
+  if (!text && Array.isArray(data.choices) && typeof data.choices[0]?.message?.content === 'string') {
+    text = data.choices[0].message.content.trim();
+  }
+
+  const rawUsage = data.usage || data.modelUsage || data.tokenUsage || data.usageMetadata || null;
+  let usage = null;
+  if (rawUsage && typeof rawUsage === 'object') {
+    const inputTokens =
+      Number(rawUsage.inputTokens ?? rawUsage.promptTokens ?? rawUsage.promptTokenCount ?? 0) || 0;
+    const outputTokens =
+      Number(
+        rawUsage.outputTokens ?? rawUsage.completionTokens ?? rawUsage.candidatesTokenCount ?? 0
+      ) || 0;
+    const cacheReadTokens =
+      Number(rawUsage.cacheReadTokens ?? rawUsage.cachedContentTokenCount ?? 0) || 0;
+    const totalTokens =
+      Number(rawUsage.totalTokens ?? rawUsage.totalTokenCount ?? 0) || inputTokens + outputTokens;
+    usage = {
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      totalTokens
+    };
+  }
+
+  return { text, usage };
+}
+
+async function callLocalModelResponseRpc({
+  prompt,
+  systemPrompt = '',
+  model = '',
+  maxTokens = 0,
+  timeoutMs = 20000,
+  daemonDir = '',
+  _discoverDaemon = null,
+  _isPidAlive = null,
+  _request = null
+} = {}) {
+  const cleanPrompt = String(prompt ?? '').trim();
+  if (!cleanPrompt) {
+    return {
+      ok: false,
+      fallbackRequired: true,
+      statusCode: 0,
+      rateLimited: false,
+      error: 'Prompt must not be empty'
+    };
+  }
+
+  const daemon =
+    typeof _discoverDaemon === 'function'
+      ? _discoverDaemon()
+      : discoverLocalHubDaemon({ daemonDir, _isPidAlive });
+  if (!daemon || !daemon.port || !daemon.csrfToken) {
+    return {
+      ok: false,
+      fallbackRequired: true,
+      statusCode: 0,
+      rateLimited: false,
+      error: 'No active local Antigravity hub daemon found'
+    };
+  }
+
+  const cleanSystem = String(systemPrompt ?? '').trim();
+  const effectivePrompt = cleanSystem ? `${cleanSystem}\n\n${cleanPrompt}` : cleanPrompt;
+  const effectiveTimeoutMs = Math.max(1000, Math.min(60000, Number(timeoutMs) || 20000));
+  const rpcPath = '/exa.language_server_pb.LanguageServerService/GetModelResponse';
+  const headers = {
+    'Connect-Protocol-Version': '1',
+    'x-codeium-csrf-token': daemon.csrfToken
+  };
+
+  const payload = { prompt: effectivePrompt };
+  const trimmedModel = model !== undefined && model !== null ? String(model).trim() : '';
+  if (trimmedModel) {
+    payload.model = /^\d+$/.test(trimmedModel) ? Number(trimmedModel) : trimmedModel;
+  }
+  const cleanMaxTokens = Number(maxTokens);
+  if (Number.isInteger(cleanMaxTokens) && cleanMaxTokens > 0) {
+    payload.maxTokens = Math.min(32768, cleanMaxTokens);
+  }
+
+  const endpoints = [{ protocol: daemon.protocol || 'http', port: daemon.port }];
+  if (daemon.httpsPort && (daemon.protocol !== 'https' || daemon.httpsPort !== daemon.port)) {
+    endpoints.push({ protocol: 'https', port: daemon.httpsPort });
+  } else if (daemon.httpPort && (daemon.protocol !== 'http' || daemon.httpPort !== daemon.port)) {
+    endpoints.push({ protocol: 'http', port: daemon.httpPort });
+  }
+
+  const requestFn = typeof _request === 'function' ? _request : sendLoopbackJsonPost;
+  const startedAt = Date.now();
+  let lastError = 'Local GetModelResponse RPC unavailable';
+  let lastStatusCode = 0;
+
+  for (const ep of endpoints) {
+    let res;
+    try {
+      res = await requestFn({
+        protocol: ep.protocol,
+        port: ep.port,
+        rpcPath,
+        headers,
+        bodyObj: payload,
+        timeoutMs: effectiveTimeoutMs
+      });
+    } catch (err) {
+      lastError = err && err.message ? err.message : String(err);
+      continue;
+    }
+
+    lastStatusCode = Number(res && res.statusCode) || 0;
+    const rawBody = String((res && res.bodyText) || '');
+
+    // If the local LS rejects optional fields (e.g., maxTokens) with unknown_field 400, retry once with minimal payload
+    if (
+      lastStatusCode === 400 &&
+      /unknown\s+field/i.test(rawBody) &&
+      ('maxTokens' in payload || 'model' in payload)
+    ) {
+      try {
+        const minimalPayload = { prompt: effectivePrompt };
+        if (payload.model !== undefined && !/unknown\s+field\s+"?model"?/i.test(rawBody)) {
+          minimalPayload.model = payload.model;
+        }
+        res = await requestFn({
+          protocol: ep.protocol,
+          port: ep.port,
+          rpcPath,
+          headers,
+          bodyObj: minimalPayload,
+          timeoutMs: effectiveTimeoutMs
+        });
+        lastStatusCode = Number(res && res.statusCode) || 0;
+      } catch (err) {
+        lastError = err && err.message ? err.message : String(err);
+        break;
+      }
+    }
+
+    const bodyStr = String((res && res.bodyText) || '');
+    let parsed = null;
+    try {
+      parsed = bodyStr ? JSON.parse(bodyStr) : {};
+    } catch {
+      parsed = null;
+    }
+
+    if (lastStatusCode >= 200 && lastStatusCode < 300) {
+      const { text, usage } = extractModelResponseTextAndUsage(parsed);
+      if (text) {
+        return {
+          ok: true,
+          fallbackRequired: false,
+          text,
+          usage,
+          model: String(parsed?.model || parsed?.responseModel || trimmedModel || '').trim(),
+          daemonPid: daemon.pid,
+          daemonPort: ep.port,
+          protocol: ep.protocol,
+          latencyMs: Math.max(0, Date.now() - startedAt)
+        };
+      }
+      lastError = 'Local GetModelResponse returned empty text';
+      break;
+    }
+
+    const rpcErrMsg =
+      (parsed && (parsed.message || parsed.error?.message || parsed.code)) ||
+      bodyStr.slice(0, 200) ||
+      `HTTP ${lastStatusCode}`;
+    lastError = String(rpcErrMsg).trim();
+    break;
+  }
+
+  return {
+    ok: false,
+    fallbackRequired: true,
+    statusCode: lastStatusCode,
+    rateLimited:
+      lastStatusCode === 429 || /resource_exhausted|rate[_\s-]*limit|too\s+many\s+requests/i.test(lastError),
+    error: lastError
+  };
+}
+
+// === Workspace Project File Search (git ls-files + safe fuzzy match) ===
+
+const PROJECT_FILE_IGNORED_SEGMENTS = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'build',
+  '.next',
+  '.nuxt',
+  'out',
+  'coverage',
+  '__pycache__',
+  '.venv',
+  'venv',
+  'target'
+]);
+
+const PROJECT_FILE_BINARY_EXTS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff', '.psd',
+  '.mp3', '.wav', '.ogg', '.mp4', '.mov', '.avi', '.webm',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot',
+  '.pdf', '.zip', '.tar', '.gz', '.tgz', '.7z', '.rar',
+  '.exe', '.dll', '.so', '.dylib', '.bin', '.dat', '.asar',
+  '.db', '.db-wal', '.db-shm', '.sqlite', '.sqlite3', '.pb',
+  '.class', '.jar', '.pyc', '.o', '.obj', '.a', '.lib', '.wasm', '.node',
+  '.dmg', '.pkg', '.nupkg', '.msi', '.iso', '.map'
+]);
+
+function isIgnoredProjectRelPath(relPosixPath) {
+  const clean = String(relPosixPath || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+  if (!clean || clean.includes('\0')) return true;
+  const segments = clean.split('/');
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') return true;
+    if (PROJECT_FILE_IGNORED_SEGMENTS.has(seg.toLowerCase())) return true;
+  }
+  const base = segments[segments.length - 1].toLowerCase();
+  const dotIdx = base.lastIndexOf('.');
+  if (dotIdx > 0) {
+    const ext = base.slice(dotIdx);
+    if (PROJECT_FILE_BINARY_EXTS.has(ext)) return true;
+  }
+  if (base.endsWith('.db-wal') || base.endsWith('.db-shm')) return true;
+  return false;
+}
+
+function walkWorkspaceFilesFallback(rootDir, { maxFiles = 2500, maxDepth = 6, budgetMs = 1500 } = {}) {
+  const results = [];
+  const deadline = Date.now() + budgetMs;
+  const queue = [{ abs: rootDir, rel: '', depth: 0 }];
+
+  while (queue.length > 0 && results.length < maxFiles && Date.now() < deadline) {
+    const cur = queue.shift();
+    let entries;
+    try {
+      entries = fs.readdirSync(cur.abs, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (results.length >= maxFiles || Date.now() >= deadline) break;
+      if (!entry || !entry.name || entry.isSymbolicLink()) continue;
+      const lowerName = entry.name.toLowerCase();
+      if (PROJECT_FILE_IGNORED_SEGMENTS.has(lowerName)) continue;
+      const nextRel = cur.rel ? `${cur.rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (cur.depth + 1 <= maxDepth) {
+          queue.push({ abs: path.join(cur.abs, entry.name), rel: nextRel, depth: cur.depth + 1 });
+        }
+      } else if (entry.isFile()) {
+        if (!isIgnoredProjectRelPath(nextRel)) {
+          results.push(nextRel);
+        }
+      }
+    }
+  }
+  return results;
+}
+
+function normalizeFuzzyCompact(str) {
+  return String(str || '').toLowerCase().replace(/[\\/_.\-\s]+/g, '');
+}
+
+function scoreSubsequence(needle, haystack) {
+  if (!needle || !haystack || needle.length > haystack.length) return 0;
+  let ni = 0;
+  let consecutive = 0;
+  let bonus = 0;
+  for (let hi = 0; hi < haystack.length && ni < needle.length; hi++) {
+    if (haystack[hi] === needle[ni]) {
+      ni += 1;
+      consecutive += 1;
+      bonus += consecutive > 1 ? 2 : 1;
+    } else {
+      consecutive = 0;
+    }
+  }
+  if (ni !== needle.length) return 0;
+  return 12 + Math.min(24, bonus);
+}
+
+function scoreWorkspaceFileMatch(relPath, rawQuery) {
+  const q = String(rawQuery || '').trim();
+  if (!q) return 1;
+
+  const lowerPath = relPath.toLowerCase();
+  const baseName = path.posix.basename(relPath);
+  const lowerBase = baseName.toLowerCase();
+  const compactPath = normalizeFuzzyCompact(relPath);
+  const compactBase = normalizeFuzzyCompact(baseName);
+  const lowerQ = q.toLowerCase();
+  const compactQ = normalizeFuzzyCompact(q);
+
+  let score = 0;
+  if (lowerPath === lowerQ || lowerBase === lowerQ) {
+    score = 160;
+  } else if (compactBase && compactBase === compactQ) {
+    score = 140;
+  } else if (compactBase && compactQ && compactBase.startsWith(compactQ)) {
+    score = 105;
+  } else if (compactBase && compactQ && compactBase.includes(compactQ)) {
+    score = 85;
+  } else if (compactPath && compactQ && compactPath.includes(compactQ)) {
+    score = 65;
+  }
+
+  const tokens = lowerQ
+    .split(/[\s/\\_-]+/)
+    .map((t) => normalizeFuzzyCompact(t))
+    .filter(Boolean);
+  if (tokens.length > 0) {
+    let matchedTokens = 0;
+    let baseTokenHits = 0;
+    for (const tok of tokens) {
+      if (compactBase.includes(tok)) {
+        matchedTokens += 1;
+        baseTokenHits += 1;
+      } else if (compactPath.includes(tok)) {
+        matchedTokens += 1;
+      }
+    }
+    if (matchedTokens === tokens.length) {
+      score = Math.max(score, 50 + matchedTokens * 8 + baseTokenHits * 6);
+    } else if (tokens.length > 1 && matchedTokens > 0 && score === 0) {
+      // Partial token hit only if at least half of meaningful tokens match
+      if (matchedTokens >= Math.ceil(tokens.length * 0.6)) {
+        score = 20 + matchedTokens * 6 + baseTokenHits * 4;
+      }
+    }
+  }
+
+  if (score === 0 && compactQ.length >= 2) {
+    const baseSub = scoreSubsequence(compactQ, compactBase);
+    const pathSub = baseSub ? 0 : scoreSubsequence(compactQ, compactPath);
+    if (baseSub > 0) score = baseSub + 10;
+    else if (pathSub > 0) score = pathSub;
+  }
+
+  return score;
+}
+
+function buildWorkspaceFilesSummary(allFiles, matchedFiles, query) {
+  const dirCounts = new Map();
+  for (const rel of allFiles) {
+    const slashIdx = rel.indexOf('/');
+    const top = slashIdx === -1 ? '(root)' : `${rel.slice(0, slashIdx)}/`;
+    dirCounts.set(top, (dirCounts.get(top) || 0) + 1);
+  }
+  const topDirs = [...dirCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 8)
+    .map(([dir, count]) => `${dir}(${count})`)
+    .join(', ');
+
+  const header = query
+    ? `Matched ${matchedFiles.length}/${allFiles.length} files for "${query}" | Layout: ${topDirs}`
+    : `Indexed ${allFiles.length} files | Layout: ${topDirs}`;
+  const lines = [header];
+  let totalLen = header.length;
+  for (const rel of matchedFiles) {
+    if (totalLen + rel.length + 3 > 1800) break;
+    lines.push(`- ${rel}`);
+    totalLen += rel.length + 3;
+  }
+  return lines.join('\n');
+}
+
+async function listWorkspaceProjectFiles(workspacePath, query = '', limit = 40, options = {}) {
+  const cleanQuery = String(query ?? '').trim().slice(0, 200);
+  const maxResults = Math.max(1, Math.min(200, Math.round(Number(limit) || 40)));
+  const rawInput = String(workspacePath ?? '').trim();
+
+  if (!rawInput || /[\0\r\n]/.test(rawInput)) {
+    return {
+      ok: false,
+      root: '',
+      source: '',
+      query: cleanQuery,
+      totalIndexed: 0,
+      matchedCount: 0,
+      files: [],
+      summary: '',
+      error: 'Invalid workspace directory path'
+    };
+  }
+
+  const localPath = fileUriToLocalPath(rawInput);
+  if (!localPath) {
+    return {
+      ok: false,
+      root: '',
+      source: '',
+      query: cleanQuery,
+      totalIndexed: 0,
+      matchedCount: 0,
+      files: [],
+      summary: '',
+      error: 'Unable to resolve workspace directory path'
+    };
+  }
+
+  let root = '';
+  try {
+    if (!fs.existsSync(localPath) || !fs.statSync(localPath).isDirectory()) {
+      return {
+        ok: false,
+        root: localPath,
+        source: '',
+        query: cleanQuery,
+        totalIndexed: 0,
+        matchedCount: 0,
+        files: [],
+        summary: '',
+        error: `Workspace directory does not exist: ${localPath}`
+      };
+    }
+    root = fs.realpathSync(localPath);
+  } catch {
+    return {
+      ok: false,
+      root: localPath,
+      source: '',
+      query: cleanQuery,
+      totalIndexed: 0,
+      matchedCount: 0,
+      files: [],
+      summary: '',
+      error: `Workspace directory is inaccessible: ${localPath}`
+    };
+  }
+
+  let rawPaths = [];
+  let source = 'git';
+  const timeoutMs = Math.max(500, Math.min(5000, Number(options.timeoutMs) || 3000));
+
+  try {
+    const gitOut =
+      typeof options._execGit === 'function'
+        ? await Promise.resolve(options._execGit(root, timeoutMs))
+        : await execFileAsync(
+            'git',
+            ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+            {
+              cwd: root,
+              timeout: timeoutMs,
+              maxBuffer: 8 * 1024 * 1024
+            }
+          );
+    rawPaths = String(gitOut || '')
+      .split('\0')
+      .map((s) => s.replace(/\\/g, '/').trim())
+      .filter(Boolean);
+  } catch {
+    source = 'fs';
+    rawPaths = walkWorkspaceFilesFallback(root);
+  }
+
+  const deduped = [];
+  const seen = new Set();
+  for (const rel of rawPaths) {
+    if (isIgnoredProjectRelPath(rel)) continue;
+    if (seen.has(rel)) continue;
+    seen.add(rel);
+    deduped.push(rel);
+  }
+
+  let matched;
+  if (!cleanQuery) {
+    matched = [...deduped].sort((a, b) => {
+      const da = a.split('/').length;
+      const db = b.split('/').length;
+      if (da !== db) return da - db;
+      return a.localeCompare(b);
+    });
+  } else {
+    const scored = [];
+    for (const rel of deduped) {
+      const sc = scoreWorkspaceFileMatch(rel, cleanQuery);
+      if (sc > 0) {
+        scored.push({ rel, score: sc, depth: rel.split('/').length });
+      }
+    }
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (a.depth !== b.depth) return a.depth - b.depth;
+      if (a.rel.length !== b.rel.length) return a.rel.length - b.rel.length;
+      return a.rel.localeCompare(b.rel);
+    });
+    matched = scored.map((item) => item.rel);
+  }
+
+  const files = matched.slice(0, maxResults);
+  const summary = buildWorkspaceFilesSummary(deduped, files, cleanQuery);
+
+  return {
+    ok: true,
+    root,
+    source,
+    query: cleanQuery,
+    totalIndexed: deduped.length,
+    matchedCount: matched.length,
+    files,
+    summary
+  };
+}
+
 module.exports = {
   LOOPBACK_PROXY_BYPASS_LIST,
   REQUIRED_NO_PROXY_ENTRIES,
@@ -2894,5 +3975,10 @@ module.exports = {
   resolveAgyCliWorkspace,
   buildAgyCliEnv,
   buildCliTerminalLaunchSpec,
-  launchAgyCliTerminal
+  launchAgyCliTerminal,
+  launchIsolatedAccountSession,
+  isProcessPidAlive,
+  discoverLocalHubDaemon,
+  callLocalModelResponseRpc,
+  listWorkspaceProjectFiles
 };

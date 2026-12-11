@@ -492,17 +492,268 @@ async function verifyWorkbenchPageTarget(target) {
   }
 }
 
-async function discoverInspectablePages(preferredPort = 9229, options = {}) {
-  const dynamicPort = readDevToolsActivePort();
-  const portCandidates = [...new Set([dynamicPort, Number(preferredPort) || 9229].filter(Boolean))];
-  const shouldVerify = options.verifyWorkbench !== false;
+function isLoopbackPortFree(port) {
+  return new Promise((resolve) => {
+    const p = Number(port);
+    if (!Number.isInteger(p) || p <= 0 || p > 65535) {
+      resolve(false);
+      return;
+    }
+    const tester = net.createServer();
+    if (typeof tester.unref === 'function') tester.unref();
+    tester.once('error', () => resolve(false));
+    tester.listen(p, '127.0.0.1', () => {
+      tester.close(() => resolve(true));
+    });
+  });
+}
 
-  for (const port of portCandidates) {
+async function inspectCdpPortTarget(port, options = {}) {
+  const p = Number(port);
+  const empty = {
+    port: Number.isInteger(p) ? p : 0,
+    reachable: false,
+    browser: '',
+    userAgent: '',
+    isAntigravity: false,
+    isElectron: false,
+    isForeignBrowser: false,
+    warning: ''
+  };
+  if (!Number.isInteger(p) || p <= 0 || p > 65535) {
+    return empty;
+  }
+
+  const fetchJsonFn = typeof options._fetchJson === 'function' ? options._fetchJson : fetchJson;
+  const timeoutMs = Math.max(150, Number(options.timeoutMs) || 700);
+
+  let info;
+  try {
+    info = await fetchJsonFn(`http://127.0.0.1:${p}/json/version`, timeoutMs);
+  } catch {
+    return empty;
+  }
+
+  if (!info || typeof info !== 'object' || Array.isArray(info)) {
+    return empty;
+  }
+
+  const browser = String(info.Browser || info.browser || '').trim();
+  const userAgent = String(info['User-Agent'] || info.userAgent || '').trim();
+  const hasCdpMeta = Boolean(
+    browser || userAgent || info['Protocol-Version'] || info.webSocketDebuggerUrl
+  );
+  if (!hasCdpMeta) {
+    return empty;
+  }
+
+  const combined = `${browser} ${userAgent}`.trim();
+  const isAntigravity = /\bAntigravity\b/i.test(combined);
+  const isElectron = /\bElectron\/\d/i.test(combined);
+
+  let foreignLabel = '';
+  if (!isAntigravity && !isElectron) {
+    if (/\bEdg(?:A|iOS|e)?\//i.test(combined) || /\bEdge\b/i.test(browser)) {
+      foreignLabel = 'Microsoft Edge';
+    } else if (/\bHeadlessChrome\b/i.test(combined)) {
+      foreignLabel = 'Headless Chrome';
+    } else if (/\bBrave\b/i.test(combined)) {
+      foreignLabel = 'Brave';
+    } else if (/\b(?:OPR|Opera)\b/i.test(combined)) {
+      foreignLabel = 'Opera';
+    } else if (/\bVivaldi\b/i.test(combined)) {
+      foreignLabel = 'Vivaldi';
+    } else if (/\bFirefox\b/i.test(combined)) {
+      foreignLabel = 'Firefox';
+    } else if (/\bChrome\b|\bChromium\b/i.test(combined)) {
+      foreignLabel = 'Chrome';
+    } else if (browser) {
+      foreignLabel = browser;
+    }
+  }
+
+  const isForeignBrowser = Boolean(foreignLabel);
+  const browserDetail =
+    browser && foreignLabel && foreignLabel !== browser ? `${foreignLabel} (${browser})` : foreignLabel;
+  const warning = isForeignBrowser
+    ? `CDP 端口 ${p} 正被非 Antigravity 外部浏览器（${browserDetail}）占用，已跳过该端口`
+    : '';
+
+  return {
+    port: p,
+    reachable: true,
+    browser,
+    userAgent,
+    isAntigravity,
+    isElectron,
+    isForeignBrowser,
+    warning
+  };
+}
+
+async function findAvailableCdpPort(basePort = 9229, span = 10, options = {}) {
+  const base =
+    Number.isInteger(Number(basePort)) && Number(basePort) > 0 && Number(basePort) <= 65535
+      ? Number(basePort)
+      : 9229;
+  const count = Math.max(1, Math.min(50, Math.round(Number(span) || 10)));
+  const maxPort = Math.min(65535, base + count - 1);
+
+  const probeFreeFn =
+    typeof options._probePortFree === 'function' ? options._probePortFree : isLoopbackPortFree;
+  const fetchJsonFn = typeof options._fetchJson === 'function' ? options._fetchJson : fetchJson;
+  const inspectFn =
+    typeof options._inspectTarget === 'function'
+      ? options._inspectTarget
+      : (p) => inspectCdpPortTarget(p, { timeoutMs: 650, _fetchJson: fetchJsonFn });
+
+  const foreignBrowsers = [];
+  const occupiedPorts = [];
+
+  const isExistingAntigravityPort = async (p, versionInfo) => {
+    if (!versionInfo || !versionInfo.reachable || versionInfo.isForeignBrowser) return false;
+    if (versionInfo.isAntigravity) return true;
+    if (versionInfo.isElectron) {
+      try {
+        const targets = await fetchJsonFn(`http://127.0.0.1:${p}/json`, 650);
+        if (Array.isArray(targets) && filterInspectablePages(targets, options).length > 0) {
+          return true;
+        }
+      } catch {}
+    }
+    return false;
+  };
+
+  // 1. Check DevToolsActivePort first if present
+  const dynamicPort = options.skipActivePortFile ? null : readDevToolsActivePort();
+  if (dynamicPort && dynamicPort > 0 && dynamicPort <= 65535) {
+    const dynInfo = await inspectFn(dynamicPort);
+    if (await isExistingAntigravityPort(dynamicPort, dynInfo)) {
+      return {
+        port: dynamicPort,
+        reusedExisting: true,
+        drifted: dynamicPort !== base,
+        occupiedPorts,
+        foreignBrowsers,
+        warning: ''
+      };
+    }
+    if (dynInfo && dynInfo.reachable && dynInfo.isForeignBrowser) {
+      foreignBrowsers.push({
+        port: dynamicPort,
+        browser: dynInfo.browser,
+        warning: dynInfo.warning
+      });
+    }
+  }
+
+  // 2. Scan [base .. base + span - 1] for an existing Antigravity instance or first free port
+  let firstFreePort = null;
+  for (let port = base; port <= maxPort; port++) {
+    const free = await Promise.resolve(probeFreeFn(port));
+    if (free) {
+      if (firstFreePort === null) {
+        firstFreePort = port;
+      }
+      continue;
+    }
+
+    occupiedPorts.push(port);
+    const info = await inspectFn(port);
+    if (await isExistingAntigravityPort(port, info)) {
+      return {
+        port,
+        reusedExisting: true,
+        drifted: port !== base,
+        occupiedPorts,
+        foreignBrowsers,
+        warning: foreignBrowsers[0]?.warning || ''
+      };
+    }
+    if (info && info.reachable && info.isForeignBrowser) {
+      if (!foreignBrowsers.some((item) => item.port === port)) {
+        foreignBrowsers.push({
+          port,
+          browser: info.browser,
+          warning: info.warning
+        });
+      }
+    }
+  }
+
+  if (firstFreePort !== null) {
+    return {
+      port: firstFreePort,
+      reusedExisting: false,
+      drifted: firstFreePort !== base,
+      occupiedPorts,
+      foreignBrowsers,
+      warning: foreignBrowsers[0]?.warning || ''
+    };
+  }
+
+  return {
+    port: null,
+    reusedExisting: false,
+    drifted: false,
+    exhausted: true,
+    occupiedPorts,
+    foreignBrowsers,
+    warning:
+      foreignBrowsers[0]?.warning ||
+      `CDP 调试端口区间 ${base}-${maxPort} 均被占用，请释放端口或调整 cdpPort 配置`
+  };
+}
+
+async function discoverInspectablePages(preferredPort = 9229, options = {}) {
+  const basePort = Number(preferredPort) || 9229;
+  const dynamicPort = options.skipActivePortFile ? null : readDevToolsActivePort();
+  const primaryCandidates = [
+    ...new Set([dynamicPort, basePort].filter((p) => Number.isInteger(p) && p > 0 && p <= 65535))
+  ];
+  const shouldVerify = options.verifyWorkbench !== false;
+  const fetchJsonFn = typeof options._fetchJson === 'function' ? options._fetchJson : fetchJson;
+  const inspectFn =
+    typeof options._inspectTarget === 'function'
+      ? options._inspectTarget
+      : (p) => inspectCdpPortTarget(p, { timeoutMs: 650, _fetchJson: fetchJsonFn });
+  const probeFreeFn =
+    typeof options._probePortFree === 'function' ? options._probePortFree : isLoopbackPortFree;
+
+  const foreignBrowsers = [];
+  const checkedPorts = new Set();
+
+  const tryProbePort = async (port, isDriftCandidate) => {
+    checkedPorts.add(port);
+    if (isDriftCandidate) {
+      const free = await Promise.resolve(probeFreeFn(port));
+      if (free) return null;
+    }
+
+    let versionInfo = null;
     try {
-      const targets = await fetchJson(`http://127.0.0.1:${port}/json`, 900);
+      versionInfo = await inspectFn(port);
+    } catch {}
+
+    if (versionInfo && versionInfo.reachable && versionInfo.isForeignBrowser) {
+      if (!foreignBrowsers.some((item) => item.port === port)) {
+        foreignBrowsers.push({
+          port,
+          browser: versionInfo.browser,
+          warning: versionInfo.warning
+        });
+      }
+      return null;
+    }
+
+    try {
+      const targets = await fetchJsonFn(`http://127.0.0.1:${port}/json`, 900);
       if (Array.isArray(targets)) {
         const candidates = filterInspectablePages(targets, options);
         if (!shouldVerify || candidates.length === 0) {
+          if (isDriftCandidate && candidates.length === 0 && !(versionInfo && versionInfo.isAntigravity)) {
+            return null;
+          }
           return {
             connected: true,
             activePort: port,
@@ -520,6 +771,9 @@ async function discoverInspectablePages(preferredPort = 9229, options = {}) {
             });
           }
         }
+        if (isDriftCandidate && verifiedPages.length === 0 && !(versionInfo && versionInfo.isAntigravity)) {
+          return null;
+        }
         return {
           connected: true,
           activePort: port,
@@ -527,12 +781,49 @@ async function discoverInspectablePages(preferredPort = 9229, options = {}) {
         };
       }
     } catch {}
+    return null;
+  };
+
+  for (const port of primaryCandidates) {
+    const res = await tryProbePort(port, false);
+    if (res) {
+      return {
+        ...res,
+        foreignBrowserWarning: foreignBrowsers[0]?.warning || '',
+        foreignBrowsers
+      };
+    }
+  }
+
+  const driftSpan = Math.max(1, Math.min(20, Math.round(Number(options.driftSpan) || 10)));
+  const explicitScanDrift =
+    options.scanDrift === true ||
+    (options.driftSpan !== undefined && Number(options.driftSpan) > 1);
+  const shouldScanDrift =
+    explicitScanDrift || (options.scanDrift !== false && foreignBrowsers.length > 0);
+
+  if (shouldScanDrift) {
+    const maxPort = Math.min(65535, basePort + driftSpan - 1);
+    for (let port = basePort; port <= maxPort; port++) {
+      if (checkedPorts.has(port)) continue;
+      const res = await tryProbePort(port, true);
+      if (res) {
+        return {
+          ...res,
+          drifted: res.activePort !== basePort,
+          foreignBrowserWarning: foreignBrowsers[0]?.warning || '',
+          foreignBrowsers
+        };
+      }
+    }
   }
 
   return {
     connected: false,
     activePort: null,
-    pages: []
+    pages: [],
+    foreignBrowserWarning: foreignBrowsers[0]?.warning || '',
+    foreignBrowsers
   };
 }
 
@@ -740,6 +1031,9 @@ module.exports = {
   openPersistentCdpSession,
   getDevToolsActivePortFiles,
   readDevToolsActivePort,
+  isLoopbackPortFree,
+  inspectCdpPortTarget,
+  findAvailableCdpPort,
   isSwarmSidecarUrl,
   filterInspectablePages,
   discoverInspectablePages,

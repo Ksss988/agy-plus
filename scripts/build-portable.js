@@ -109,7 +109,10 @@ function collectDirFiles(absDir, relPrefix, out = []) {
       out.push({
         relPath,
         data: fs.readFileSync(fullPath),
-        executable: item.name.endsWith('.command') || relPath === 'bin/agy-plus.js'
+        executable:
+          item.name.endsWith('.command') ||
+          relPath === 'bin/agy-plus.js' ||
+          (relPath.startsWith('src/hooks/') && item.name.endsWith('.js'))
       });
     }
   }
@@ -177,6 +180,7 @@ function buildReleaseArtifacts() {
     'AGYPlus.exe',
     'start-agy-plus.command',
     'scripts/build-launcher.js',
+    'scripts/build-sidecar.js',
     'scripts/build-extension.js',
     'scripts/build-userscript.js',
     'scripts/serve-userscript.js'

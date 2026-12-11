@@ -416,7 +416,10 @@ async function requestHttpsBuffer(
       continue;
     }
 
-    return res;
+    return {
+      ...res,
+      finalUrl: currentUrl.toString()
+    };
   }
 
   throw new Error('Redirect resolution failed');
@@ -733,17 +736,201 @@ async function fetchNpmLatestMetadata({ packageName = 'agy-plus', timeoutMs = 10
   };
 }
 
-async function fetchGithubLatestRelease(repo) {
-  const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
+function parseSha256SumsManifest(sumsText) {
+  const raw = String(sumsText || '').trim();
+  if (!raw) {
+    return {
+      ok: false,
+      version: '',
+      parsedVersion: null,
+      portableAssetName: '',
+      assets: []
+    };
+  }
+
+  const assets = [];
+  const seen = new Set();
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const match = trimmed.match(/^([0-9a-fA-F]{64})\s+\*?(.+?)$/);
+    if (!match) continue;
+    const sha256 = match[1].toLowerCase();
+    const rawFile = match[2].trim().replace(/\\/g, '/');
+    if (!rawFile || rawFile.includes('\0')) continue;
+    const name = path.posix.basename(rawFile);
+    if (!name || name === '.' || name === '..' || seen.has(name)) continue;
+    seen.add(name);
+    assets.push({ name, sha256 });
+  }
+
+  const portableEntry =
+    assets.find((a) => /^agy-plus-v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?-portable\.zip$/i.test(a.name)) ||
+    assets.find((a) => /portable\.zip$/i.test(a.name)) ||
+    null;
+
+  let parsedVersion = null;
+  const extractFromName = (name) => {
+    const mPortable = String(name || '').match(
+      /^agy-plus-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-portable\.zip$/i
+    );
+    if (mPortable) return parseSemver(mPortable[1]);
+    const mAsset = String(name || '').match(
+      /(?:^|[-_])v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?=[-._]|$)/i
+    );
+    if (mAsset) return parseSemver(mAsset[1]);
+    return null;
+  };
+
+  if (portableEntry) {
+    parsedVersion = extractFromName(portableEntry.name);
+  }
+  if (!parsedVersion) {
+    for (const entry of assets) {
+      const candidate = extractFromName(entry.name);
+      if (candidate) {
+        parsedVersion = candidate;
+        break;
+      }
+    }
+  }
+
+  return {
+    ok: Boolean(parsedVersion),
+    version: parsedVersion ? parsedVersion.raw : '',
+    parsedVersion: parsedVersion || null,
+    portableAssetName: portableEntry ? portableEntry.name : '',
+    assets
+  };
+}
+
+async function fetchGithubLatestReleaseViaChecksums(repo, options = {}) {
+  const cleanRepo = normalizeGithubRepo(repo);
+  if (!cleanRepo) {
+    return {
+      ok: false,
+      notFound: false,
+      rateLimitedOrNetwork: false,
+      statusCode: 0,
+      source: 'github-checksums',
+      error: 'Invalid GitHub repository coordinate'
+    };
+  }
+
+  const latestSumsUrl = `https://github.com/${cleanRepo}/releases/latest/download/SHA256SUMS.txt`;
+  assertAllowedGithubAssetUrl(latestSumsUrl);
+  const reqFn = typeof options._request === 'function' ? options._request : requestHttpsBuffer;
+
   let res;
   try {
-    res = await requestHttpsBuffer(apiUrl, {
+    res = await reqFn(latestSumsUrl, {
+      method: 'GET',
+      headers: { Accept: 'text/plain, application/octet-stream' },
+      timeoutMs: Math.max(2000, Number(options.timeoutMs) || 18000),
+      maxRedirects: 5,
+      maxBytes: 512 * 1024,
+      hostValidator: isAllowedGithubReleaseHost
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      notFound: false,
+      rateLimitedOrNetwork: true,
+      statusCode: 0,
+      source: 'github-checksums',
+      error: err.message || String(err)
+    };
+  }
+
+  if (res.statusCode === 404) {
+    return {
+      ok: true,
+      notFound: true,
+      rateLimitedOrNetwork: false,
+      statusCode: 404,
+      source: 'github-checksums'
+    };
+  }
+
+  if (res.statusCode < 200 || res.statusCode >= 300) {
+    return {
+      ok: false,
+      notFound: false,
+      rateLimitedOrNetwork: res.statusCode === 429 || res.statusCode >= 500,
+      statusCode: res.statusCode,
+      source: 'github-checksums',
+      error: `GitHub SHA256SUMS.txt HTTP ${res.statusCode}`
+    };
+  }
+
+  const sumsText = Buffer.isBuffer(res.bodyBuffer)
+    ? res.bodyBuffer.toString('utf8')
+    : String(res.bodyBuffer || '');
+  const manifest = parseSha256SumsManifest(sumsText);
+
+  let parsedLatest = manifest.parsedVersion;
+  if (!parsedLatest && res.finalUrl) {
+    const tagMatch = String(res.finalUrl).match(
+      /\/releases\/download\/v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\//i
+    );
+    if (tagMatch) {
+      parsedLatest = parseSemver(tagMatch[1]);
+    }
+  }
+
+  if (!parsedLatest) {
+    return {
+      ok: false,
+      notFound: false,
+      rateLimitedOrNetwork: false,
+      statusCode: res.statusCode,
+      source: 'github-checksums',
+      error: 'Unable to parse latest release version from SHA256SUMS.txt'
+    };
+  }
+
+  const latestVersion = parsedLatest.raw;
+  const tagName = `v${latestVersion}`;
+  const assetName = manifest.portableAssetName || '';
+  const portableAssetUrl = assetName
+    ? `https://github.com/${cleanRepo}/releases/download/${tagName}/${encodeURIComponent(assetName)}`
+    : '';
+  const checksumAssetUrl = `https://github.com/${cleanRepo}/releases/download/${tagName}/SHA256SUMS.txt`;
+  assertAllowedGithubAssetUrl(checksumAssetUrl);
+  if (portableAssetUrl) {
+    assertAllowedGithubAssetUrl(portableAssetUrl);
+  }
+
+  return {
+    ok: true,
+    notFound: false,
+    rateLimitedOrNetwork: false,
+    statusCode: res.statusCode,
+    source: 'github-checksums',
+    latestVersion,
+    parsedLatest,
+    releaseUrl: `https://github.com/${cleanRepo}/releases/tag/${tagName}`,
+    releaseNotes: '',
+    publishedAt: '',
+    assetName,
+    assets: manifest.assets,
+    portableAssetUrl,
+    checksumAssetUrl
+  };
+}
+
+async function fetchGithubLatestRelease(repo, options = {}) {
+  const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
+  const reqFn = typeof options._request === 'function' ? options._request : requestHttpsBuffer;
+  let res;
+  try {
+    res = await reqFn(apiUrl, {
       method: 'GET',
       headers: {
         Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28'
       },
-      timeoutMs: 18000,
+      timeoutMs: Math.max(2000, Number(options.timeoutMs) || 18000),
       maxBytes: 4 * 1024 * 1024
     });
   } catch (err) {
@@ -765,6 +952,17 @@ async function fetchGithubLatestRelease(repo) {
   try {
     data = JSON.parse(res.bodyBuffer.toString('utf8') || '{}');
   } catch {}
+
+  if (res.statusCode === 403 || res.statusCode === 429) {
+    const checksumFallback = await fetchGithubLatestReleaseViaChecksums(repo, options);
+    if (checksumFallback && checksumFallback.ok && !checksumFallback.notFound && checksumFallback.latestVersion) {
+      return {
+        ...checksumFallback,
+        rateLimitFallback: true,
+        apiStatusCode: res.statusCode
+      };
+    }
+  }
 
   if (res.statusCode < 200 || res.statusCode >= 300) {
     const apiErr = String(data.message || `GitHub API HTTP ${res.statusCode}`).trim();
@@ -844,7 +1042,7 @@ function buildGithubUpdateResult(gh, { repo, currentVersion, installMode, offici
       ok: true,
       configured: true,
       officialRepoLocked,
-      channel: 'github',
+      channel: gh.source === 'github-checksums' ? 'github-cdn' : 'github',
       repo,
       currentVersion,
       latestVersion: gh.latestVersion || null,
@@ -1562,6 +1760,9 @@ module.exports = {
   assertAllowedUpdateUrl,
   assertAllowedGithubAssetUrl,
   fetchNpmLatestMetadata,
+  parseSha256SumsManifest,
+  fetchGithubLatestReleaseViaChecksums,
+  fetchGithubLatestRelease,
   validateZipEntryPath,
   extractZipBufferToDir,
   verifyAssetSha256,

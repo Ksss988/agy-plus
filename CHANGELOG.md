@@ -4,6 +4,39 @@ All notable changes to `agy-plus` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-12
+
+### Added
+- **Antigravity `v2.39.0` Full Compatibility & Zero-Invasion React Runtime Bridge**:
+  - Updated `agyPlus.testedHostVersion` to `2.39.0` across `package.json`, documentation, issue templates, and runtime fallback constants, verifying all `13/13` runtime hooks, `32/32` server-delivered strings, and `20/20` model mappings via `npm run audit:host -- --strict`.
+  - Built an idempotent, hot-reload-safe **React Runtime Bridge** (`installReactRuntimeHooks` wrapping `window.React.useMemo` and `window.React.createElement`) to preserve sidebar pagination (`1–10` per project), project pinning, hidden projects, unread sorting, and native context/kebab menu localization after `v2.39.0` moved `/main.js` inside an IIFE closure—without modifying `app.asar`.
+  - Restored cross-account shared built-in browser sessions under `v2.39.0` via a `window.builtinBrowserHost` Proxy (preserving `isThreeLayerStack`) and scoped `<webview>` partition self-healing, updated colorful Logo support for `[data-testid="app-logo-menu-trigger"]`, added Redux `modelQuotaApi.queries` quota fallback, and added `85+` incremental `v2.39.0` localization entries and `18` dynamic regex templates (`5,457` normalized entries).
+- **Sidebar Hidden Projects & Streamlined Conversation Pinning**:
+  - Added persistent `hiddenProjectIds` filtering (`Hide Project` in project right-click and `...` menus, compact sidebar hidden-count restore popover, and searchable management list in **Chat & Efficiency**) without deleting any conversation data.
+  - Unified terminology (`Pin This Conversation` / `Pin in Project`), added distinct visual icons for project-scoped pinning, and hid redundant workspace-pin items from individual conversation menus.
+- **Zero-RPC Read-Only SQLite Telemetry, Subagent Monitoring & Telemetry Modal v2**:
+  - Added zero-dependency `src/core/sqlite-telemetry.js` using Node's built-in `node:sqlite` (graceful `transcript.jsonl` fallback on Node 18/20) with a lightweight Protobuf wire decoder and `.db`/`.db-wal` composite fingerprint LRU cache to read `conversations/<uuid>.db` (`gen_metadata`) for context usage, TTFT, decode throughput, and real underlying `responseModel`.
+  - Added Subagent & parallel conversation context monitoring (`GetAllCascadeTrajectories` `trajectoryMetadata`) and Turn-1 context underestimation fix (`Math.max(estimatedTokensUsed, inputTokens + cacheReadTokens)`).
+  - Upgraded the Telemetry Monitor Modal with a **7-segment Context Anatomy Chart** (Treemap / 100-cell Waffle toggle + Prompt Cache hit rate), `CHECKPOINT`-based compaction line learning & remaining-turn prediction, **52-week heatmap click-to-drilldown 3-column SVG Sankey flow**, **interactive Quota Window Timeline**, **Tool & MCP P95 latency/failure analytics**, and a **Safe ID-Indexed Read-Only Context Viewer** (`src/core/context-inspector.js`, opaque random `itemId`, TOCTOU symlink protection, secret redaction, `textContent`-only rendering).
+- **Official Lifecycle Hooks, Webhook Notifications & Mobile Approval Bar**:
+  - Added `src/core/host-hooks.js` with opt-in `PreInvocation` **Post-Compact Rehydration** (`src/hooks/rehydrate-hook.js`, incremental `CHECKPOINT` detection + redacted `<systemMessage>` restore) and `PreToolUse` **Fail-Closed Safety Guard** (`src/hooks/safety-guard-hook.js`, explicit `deny` on malformed payloads, compound/subshell high-risk command blocking, and out-of-workspace write guard), safely merging `~/.gemini/config/hooks.json` without overwriting user hooks.
+  - Added 5-channel **Long-Task Webhook Notifications** (`src/core/webhook-notifier.js`: Feishu HMAC-SHA256, DingTalk HMAC-SHA256, WeCom, Bark, Custom JSON, 5s dedupe, secret masking, optional token-free LAN gateway `?focus=` deep-link) and a compact bottom **Mobile Quick-Approval Bar** (`scripts/serve-userscript.js`) for narrow viewports.
+- **Chat Efficiency, Multi-Account Governance & Experimental Pro Tools**:
+  - Added cross-session **Message Bookmarks** (per-turn bookmark buttons + dual-tab Outline/Bookmarks search popover with cross-conversation jump), CLI-style **Parameterized Prompt Templates** (`/tpl:<name> $1..$9 $ARGUMENTS $KEY=val` with missing-param inline fill bar), built-in zero-pollution **`GetModelResponse` RPC** + optional `git ls-files` **Project-Aware Prompt Optimizer** (`Ctrl/Cmd+Shift+E`), and opt-in **Dual-Layer Inline Typing Predictor** (`06b-typing-predictor.js`, external ghost overlay with zero Lexical DOM pollution, atomic `Tab` insert + single `Ctrl+Z` undo).
+  - Added **Shared Subscription Project Detection** (`cloudaicompanionProject` short hash), **Split-Pool Gemini/Claude Best-Account Recommendations**, **Weekly-Reset Catch-Up**, **AES-256-GCM Encrypted OAuth Recovery Journal** (`.oauth-recovery.enc`), and **Isolated Multi-Account Session Launch** (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, CLI `agy-plus launch-isolated` and Account Center button).
+  - Added opt-in experimental **Transparent Context-Threshold Proxy** (`src/core/context-threshold-proxy.js`, strict TLS verification + 2-failure auto circuit-breaker), **Official Native Sidecar Companion Generator** (`src/core/native-sidecar.js`, `scripts/build-sidecar.js`, `agy-plus sidecar`), and a **6-check Deterministic Config Doctor** (`agy-plus doctor` + `System & Maintenance`).
+
+### Fixed
+- **Cloud Code Quota Accuracy, 403 Risk Isolation & Account Credential Hardening**:
+  - Split `CLOUD_CODE_HOSTS` so quota and model queries strictly use `Daily -> Sandbox` (removing `cloudcode-pa.googleapis.com` inverted quota pollution).
+  - Handled `disabled: true` on 5-hour quota buckets so exhausted weekly limits cleanly fall back to weekly quota display without recording false `100%` samples or fake resets, merged retired Argon buckets back into `gemini`, recognized `PLUS` (`g1-plus-tier`) / `PAYGO` tiers and `isDefault`, tolerated `thinkingLevel: 100`, and mapped all latest Gemini 3.8/4 and Claude 5.5 placeholder IDs (`M318–M681`, `M400–M405`).
+  - Whitelisted `forms.gle` appeal links with official fallback, isolated `UNSUPPORTED_LOCATION` (`location_ineligible`) and `SECURITY_POLICY_VIOLATED` from account bans, prevented control-plane `200 OK` responses from clearing confirmed `tos_disabled` state (added explicit manual reset `POST /api/accounts/clear-tos`), synced Hub 2.x `~/.gemini/antigravity/antigravity-oauth-token` fallback credentials while preserving CLI isolation, detected `agy --hub` background processes, and refreshed `StoredToken.writer_id` on switch.
+  - Deduplicated `v2.39.0` forked conversation parent turns (`forkedFromCascadeId`) in `usage-ledger.js` and isolated Personal Gemini API Key (BYOK) usage from subscription quota alerts and auto-switch banners.
+- **Bridge `v35` Resilience, Startup Performance & Runtime Stability**:
+  - Upgraded the bridge daemon protocol to `v35` with sleep/wake clock-jump detection (`>20s` → `30s` wake grace period), 3-consecutive-failure confirmation, staggered non-blocking startup warmup, `15s` TTL ledger caching, and disk-fingerprint fast paths (`GET /api/telemetry/ledger` hot latency reduced to `~2ms`).
+  - Added CDP port auto-drift (`9229–9238`) with `/json/version` foreign browser (Chrome/Edge) occupation diagnostics, zero-API-quota GitHub `releases/latest/download/SHA256SUMS.txt` update fallback on `403/429`, and SQLite WAL safe deletion ordering (`.pb -> .db -> .db-wal -> .db-shm`).
+  - Fixed a synchronous TDZ `ReferenceError` on `flight` inside `fetchQuotaData()` when `v2.39.0` Redux `modelQuotaApi.queries` resolves synchronously without suspending.
+
 ## [0.2.4] - 2026-12-05
 
 ### Added

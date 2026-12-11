@@ -163,7 +163,10 @@ ctx.ensureSharedBrowserPartitionHook = function ensureSharedBrowserPartitionHook
   if (ctx.hostMode === 'web') return false;
 
   // 1. Hook partition resolver function (e.g. window.TB(email) -> 'persist:hub-browser-shared')
-  let resolverName = window.__AGYPLUS_PARTITION_RESOLVER_NAME__;
+  const isLegacyName = (n) => typeof n === 'string' && n.length > 0 && !n.includes(':');
+  let resolverName = isLegacyName(window.__AGYPLUS_PARTITION_RESOLVER_NAME__)
+    ? window.__AGYPLUS_PARTITION_RESOLVER_NAME__
+    : null;
   let origResolver = window.__AGYPLUS_ORIG_PARTITION_RESOLVER__;
   if (!resolverName || !origResolver) {
     const isPartitionResolverFn = (fn) => {
@@ -215,7 +218,9 @@ ctx.ensureSharedBrowserPartitionHook = function ensureSharedBrowserPartitionHook
   }
 
   // 2. Hook WCV bridge getter (e.g. window.Qeb -> wraps wcvBrowser.acquire)
-  let wcvGetterName = window.__AGYPLUS_WCV_GETTER_NAME__;
+  let wcvGetterName = isLegacyName(window.__AGYPLUS_WCV_GETTER_NAME__)
+    ? window.__AGYPLUS_WCV_GETTER_NAME__
+    : null;
   let origWcvGetter = window.__AGYPLUS_ORIG_WCV_GETTER__;
   if (!wcvGetterName || !origWcvGetter) {
     const isWcvGetterFn = (fn) => {
@@ -350,6 +355,133 @@ ctx.ensureSharedBrowserPartitionHook = function ensureSharedBrowserPartitionHook
     poolReady = Boolean(poolProto.acquire.__agyplusPoolAcquireWrapped);
   }
 
+  // 4. IIFE-safe runtime hooks (Antigravity 2.39+ wraps /main.js in an IIFE with no window.* globals)
+  if (!wcvGetterName) {
+    try {
+      const nativeWcv = window.electronNative && window.electronNative.wcvBrowser;
+      if (nativeWcv && typeof nativeWcv.acquire === 'function') {
+        const curHost = window.builtinBrowserHost;
+        if (curHost === undefined || (curHost && curHost.__agyplusWcvWrapped)) {
+          const wrappedWcv = wrapNativeWcvBridge(nativeWcv);
+          window.builtinBrowserHost = wrappedWcv;
+          if (window.builtinBrowserHost && window.builtinBrowserHost.__agyplusWcvWrapped) {
+            window.__AGYPLUS_WCV_GETTER_NAME__ = 'window:builtinBrowserHost';
+          }
+        }
+      }
+    } catch {}
+  }
+
+  if (!resolverReady || !poolReady) {
+    try {
+      const attachWebviewPartitionAndHeal = function agyplusWebviewPartitionHook(el) {
+        if (!el || el.__agyplusWebviewHooked) return el;
+        el.__agyplusWebviewHooked = true;
+        try {
+          const origSetAttr = el.setAttribute;
+          if (typeof origSetAttr === 'function') {
+            el.setAttribute = function agyplusWebviewSetAttribute(name, value) {
+              if (
+                String(name || '').toLowerCase() === 'partition' &&
+                shouldUseSharedBrowserPartition() &&
+                typeof value === 'string' &&
+                value.startsWith('persist:hub-browser-') &&
+                value !== SHARED_BROWSER_PARTITION
+              ) {
+                return origSetAttr.call(this, name, SHARED_BROWSER_PARTITION);
+              }
+              return origSetAttr.call(this, name, value);
+            };
+          }
+          const partDesc =
+            Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'partition') ||
+            Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'partition');
+          if (partDesc && typeof partDesc.set === 'function' && typeof partDesc.get === 'function') {
+            Object.defineProperty(el, 'partition', {
+              configurable: true,
+              enumerable: true,
+              get() {
+                return partDesc.get.call(this);
+              },
+              set(val) {
+                const nextVal =
+                  shouldUseSharedBrowserPartition() &&
+                  typeof val === 'string' &&
+                  val.startsWith('persist:hub-browser-') &&
+                  val !== SHARED_BROWSER_PARTITION
+                    ? SHARED_BROWSER_PARTITION
+                    : val;
+                return partDesc.set.call(this, nextVal);
+              }
+            });
+          }
+        } catch {}
+        try {
+          if (!el.__agyplusCrashHealAttached && typeof el.addEventListener === 'function') {
+            el.__agyplusCrashHealAttached = true;
+            const onGuestCrash = () => {
+              try {
+                const now = Date.now();
+                if (now - (el.__agyplusLastCrashReloadAt || 0) <= 10000) return;
+                if ((el.__agyplusCrashReloadCount || 0) >= 2) return;
+                if (!el.isConnected) return;
+                el.__agyplusLastCrashReloadAt = now;
+                el.__agyplusCrashReloadCount = (el.__agyplusCrashReloadCount || 0) + 1;
+                if (typeof ctx.reconcileWcvBrowserHoles === 'function') {
+                  ctx.reconcileWcvBrowserHoles(0);
+                }
+                setTimeout(() => {
+                  try {
+                    if (el.isConnected && typeof el.reload === 'function') {
+                      el.reload();
+                    }
+                  } catch {}
+                }, 350);
+              } catch {}
+            };
+            el.addEventListener('render-process-gone', onGuestCrash);
+            el.addEventListener('crashed', onGuestCrash);
+          }
+        } catch {}
+        return el;
+      };
+      window.__AGYPLUS_WEBVIEW_PARTITION_HOOK__ = attachWebviewPartitionAndHeal;
+
+      if (typeof Document !== 'undefined' && Document.prototype && typeof Document.prototype.createElement === 'function') {
+        if (!window.__AGYPLUS_ORIG_DOC_CREATE_ELEMENT__) {
+          window.__AGYPLUS_ORIG_DOC_CREATE_ELEMENT__ = Document.prototype.createElement;
+        }
+        const origDocCreateElement = window.__AGYPLUS_ORIG_DOC_CREATE_ELEMENT__;
+        if (!Document.prototype.createElement.__agyplusWebviewWrapped) {
+          const wrappedDocCreateElement = function agyplusDocCreateElement(tagName, options) {
+            const el = origDocCreateElement.call(this, tagName, options);
+            if (typeof tagName === 'string' && tagName.toLowerCase() === 'webview') {
+              const hook = window.__AGYPLUS_WEBVIEW_PARTITION_HOOK__;
+              if (typeof hook === 'function') {
+                try {
+                  hook(el);
+                } catch {}
+              }
+            }
+            return el;
+          };
+          wrappedDocCreateElement.__agyplusWebviewWrapped = true;
+          Document.prototype.createElement = wrappedDocCreateElement;
+        }
+        if (Document.prototype.createElement.__agyplusWebviewWrapped) {
+          if (!resolverReady) {
+            window.__AGYPLUS_PARTITION_RESOLVER_NAME__ = 'dom:webview:partition';
+            resolverReady = true;
+          }
+          if (!poolReady) {
+            window.__AGYPLUS_ORIG_POOL_ACQUIRE__ = window.__AGYPLUS_WEBVIEW_PARTITION_HOOK__;
+            poolReady = true;
+          }
+        }
+      }
+    } catch {}
+  }
+
   if (resolverReady && poolReady) {
     window.__AGYPLUS_BROWSER_PARTITION_HOOKED__ = true;
     if (shouldUseSharedBrowserPartition()) {
@@ -361,13 +493,12 @@ ctx.ensureSharedBrowserPartitionHook = function ensureSharedBrowserPartitionHook
 
 ctx.syncSharedBrowserPartition = function syncSharedBrowserPartition() {
   ctx.ensureSharedBrowserPartitionHook();
-  const poolInst = getHostBrowserPoolInstance();
-  if (!poolInst || !(poolInst.entries instanceof Map)) return;
-
   const useShared = shouldUseSharedBrowserPartition();
   if (useShared) {
     seedSharedBrowserHistoryOnce();
   }
+  const poolInst = getHostBrowserPoolInstance();
+  if (!poolInst || !(poolInst.entries instanceof Map)) return;
 
   for (const [key, entry] of [...poolInst.entries.entries()]) {
     if (!entry || entry.pinned || entry.placeholder !== null) continue;
@@ -388,11 +519,15 @@ const vaultState = window.__AGYPLUS_VAULT_STATE__ || {
   runningCliProcesses: [],
   recommendedAccountId: '',
   switchCandidateId: '',
+  dualPoolRecommendation: null,
+  weeklyCatchupDue: [],
   loaded: false,
   loading: false,
   refreshingAll: false,
   refreshingId: '',
   switchingId: '',
+  clearingTosId: '',
+  launchingIsolatedId: '',
   switchScope: 'both',
   pendingSwitch: null,
   lastIntendedDesktopEmail: '',
@@ -410,7 +545,11 @@ const vaultState = window.__AGYPLUS_VAULT_STATE__ || {
 if (!Array.isArray(vaultState.runningCliProcesses)) vaultState.runningCliProcesses = [];
 if (typeof vaultState.lastIntendedDesktopEmail !== 'string') vaultState.lastIntendedDesktopEmail = '';
 if (!('cliHijackAlert' in vaultState)) vaultState.cliHijackAlert = null;
+if (!('dualPoolRecommendation' in vaultState)) vaultState.dualPoolRecommendation = null;
+if (!Array.isArray(vaultState.weeklyCatchupDue)) vaultState.weeklyCatchupDue = [];
 if (typeof vaultState.bridgeError !== 'string') vaultState.bridgeError = '';
+vaultState.clearingTosId = '';
+vaultState.launchingIsolatedId = '';
 // Expire orphaned in-flight locks left behind by hot-reloads or aborted bridge requests
 vaultState.loading = false;
 if (!vaultState.switchingStartedAt || Date.now() - vaultState.switchingStartedAt > 35000) {
@@ -577,6 +716,18 @@ const ACC_ICON_WARN_SVG =
   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
 const ACC_ICON_CLOSE_SVG =
   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+const ACC_ICON_LINK_SVG =
+  '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>';
+const ACC_ICON_LAUNCH_SVG =
+  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>';
+const ACC_ICON_TERMINAL_SVG =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
+const ACC_ICON_WINDOW_SVG =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg>';
+const ACC_ICON_RESET_SVG =
+  '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>';
+const DEFAULT_TOS_APPEAL_URL = 'https://forms.gle/hGzM9MEUv2azZsrb9';
+const ISOLATED_LAUNCH_MENU_EXT = 'isolated-launch-menu';
 
 function isAccColorfulMode() {
   return (ctx.state && ctx.state.colorMode ? ctx.state.colorMode : 'off') !== 'off';
@@ -715,7 +866,9 @@ function normalizeTierTag(rawTier, rawTierName) {
   const s = String(rawTier || rawTierName || '').trim().toUpperCase();
   if (!s) return '';
   if (s.includes('ULTRA')) return 'ULTRA';
+  if (s.includes('PAYGO') || s.includes('PAY-AS-YOU-GO') || s.includes('PAY AS YOU GO')) return 'PAYGO';
   if (s.includes('ENTERPRISE') || s.includes('TEAM')) return 'ENTERPRISE';
+  if (s.includes('PLUS') || s.includes('G1-PLUS')) return 'PLUS';
   if (s.includes('PRO') || s.includes('STANDARD')) return 'PRO';
   if (s.includes('FREE') || s.includes('INDIVIDUAL') || s.includes('LEGACY')) return 'FREE';
   return s.replace(/^GOOGLE\s+AI\s+/i, '').slice(0, 12);
@@ -727,6 +880,7 @@ function renderTierBadgeHtml(tierRaw, tierNameRaw) {
   let bg = 'rgba(148, 163, 184, 0.14)';
   let fg = 'var(--muted-foreground)';
   let bd = 'rgba(148, 163, 184, 0.22)';
+  let tip = String(tierNameRaw || '').trim();
   if (tag === 'ULTRA') {
     bg = 'linear-gradient(135deg, rgba(147, 51, 234, 0.16) 0%, rgba(217, 119, 6, 0.14) 100%)';
     fg = 'color-mix(in srgb, #9333ea 76%, var(--foreground))';
@@ -735,12 +889,23 @@ function renderTierBadgeHtml(tierRaw, tierNameRaw) {
     bg = 'rgba(37, 99, 235, 0.14)';
     fg = ACC_TONE.accentFg;
     bd = 'rgba(37, 99, 235, 0.28)';
+  } else if (tag === 'PLUS') {
+    bg = 'rgba(8, 145, 178, 0.14)';
+    fg = 'color-mix(in srgb, #0891b2 78%, var(--foreground))';
+    bd = 'rgba(8, 145, 178, 0.30)';
+    if (!tip) tip = 'Google AI Plus';
+  } else if (tag === 'PAYGO') {
+    bg = 'rgba(217, 119, 6, 0.13)';
+    fg = ACC_TONE.warnFg;
+    bd = 'rgba(217, 119, 6, 0.30)';
+    if (!tip) tip = 'Pay-as-you-go';
   } else if (tag === 'ENTERPRISE') {
     bg = 'rgba(79, 70, 229, 0.14)';
     fg = 'color-mix(in srgb, #4f46e5 78%, var(--foreground))';
     bd = 'rgba(79, 70, 229, 0.28)';
   }
-  return `<span style="display:inline-flex;align-items:center;padding:1px 5px;border-radius:4px;font-size:10px;line-height:14px;font-weight:600;letter-spacing:0.02em;background:${bg};color:${fg};border:1px solid ${bd};flex-shrink:0;">${esc(
+  const titleAttr = tip ? ` title="${esc(tip)}"` : '';
+  return `<span${titleAttr} style="display:inline-flex;align-items:center;padding:1px 5px;border-radius:4px;font-size:10px;line-height:14px;font-weight:600;letter-spacing:0.02em;background:${bg};color:${fg};border:1px solid ${bd};flex-shrink:0;">${esc(
     tag
   )}</span>`;
 }
@@ -766,17 +931,87 @@ function createInfoIconNode(tooltipText) {
   return wrap.firstElementChild || wrap;
 }
 
+function isAccountLocationIneligible(acc) {
+  if (!acc || typeof acc !== 'object') return false;
+  return (
+    acc.healthStatus === 'location_ineligible' ||
+    acc.quota?.status === 'location_ineligible' ||
+    acc.quota?.reason === 'UNSUPPORTED_LOCATION'
+  );
+}
+
+function isAccountSecurityPolicyViolated(acc) {
+  if (!acc || typeof acc !== 'object') return false;
+  return (
+    acc.healthStatus === 'security_policy_violated' ||
+    acc.quota?.status === 'security_policy_violated' ||
+    acc.quota?.reason === 'SECURITY_POLICY_VIOLATED'
+  );
+}
+
 function isAccountTosRestricted(acc) {
   if (!acc || typeof acc !== 'object') return false;
+  if (isAccountLocationIneligible(acc) || isAccountSecurityPolicyViolated(acc)) return false;
   return acc.healthStatus === 'tos_disabled' || acc.quota?.status === 'tos_disabled';
 }
 
 function resolveAccountAppealUrl(acc) {
   const raw = String(acc?.appealUrl || acc?.quota?.appealUrl || '').trim();
-  return /^https:\/\/[^\s"'<>]+$/i.test(raw) ? raw : '';
+  if (/^https:\/\/[^\s"'<>]+$/i.test(raw)) return raw;
+  if (isAccountTosRestricted(acc)) return DEFAULT_TOS_APPEAL_URL;
+  return '';
+}
+
+function getAccountSharedPoolInfo(acc, accountsList = vaultState.accounts) {
+  const hash = String(acc?.sharedProjectHash || '').trim();
+  if (!hash) return null;
+  const list = Array.isArray(accountsList) ? accountsList : [];
+  const matching = list.filter((a) => a && String(a.sharedProjectHash || '').trim() === hash);
+  const count = Math.max(Number(acc.sharedProjectCount) || 0, matching.length);
+  if (count <= 1) return null;
+  const peerNames = (
+    Array.isArray(acc.sharedProjectPeers) && acc.sharedProjectPeers.length > 0
+      ? acc.sharedProjectPeers
+      : matching
+          .filter((a) => a.id !== acc.id)
+          .map((a) => a.email || getDistinctAccountDisplayName(a))
+  ).filter(Boolean);
+  return { hash, count, peerNames };
+}
+
+function renderSharedPoolBadgeHtml(acc, accountsList = vaultState.accounts) {
+  const info = getAccountSharedPoolInfo(acc, accountsList);
+  if (!info) return '';
+  const peerDesc = info.peerNames.length > 0 ? info.peerNames.slice(0, 4).join(aT('、', ', ')) : '';
+  const tip = peerDesc
+    ? aT(
+        `与 ${peerDesc} 等共 ${info.count} 个账号共用同一订阅额度池，在这些账号间切换不会增加可用配额`,
+        `Shares the same subscription quota pool across ${info.count} accounts (${peerDesc}); switching between them does not add extra quota`
+      )
+    : aT(
+        `与另外 ${info.count - 1} 个账号共用同一订阅额度池`,
+        `Shares the same subscription quota pool with ${info.count - 1} other account(s)`
+      );
+  return `<span data-agyplus-role="account-shared-pool-badge" title="${esc(
+    tip
+  )}" style="display:inline-flex;align-items:center;gap:3px;padding:1px 5px;border-radius:4px;font-size:10px;line-height:14px;font-weight:500;background:rgba(148,163,184,0.14);color:var(--muted-foreground);border:1px solid var(--border);flex-shrink:0;white-space:nowrap;">${ACC_ICON_LINK_SVG}<span>${esc(
+    aT(`共用额度池 ×${info.count}`, `Shared Pool ×${info.count}`)
+  )}</span></span>`;
 }
 
 function buildAccountQuotaTooltip(acc) {
+  if (isAccountLocationIneligible(acc)) {
+    return aT(
+      '当前代理出口地区不受支持，请更换代理节点后重试（非账号封禁）',
+      'Current proxy region is unsupported; switch proxy exit and retry (not banned)'
+    );
+  }
+  if (isAccountSecurityPolicyViolated(acc)) {
+    return aT(
+      '受组织安全策略限制，请联系组织管理员确认权限',
+      'Restricted by organization security policy; contact your workspace admin'
+    );
+  }
   if (isAccountTosRestricted(acc)) {
     const msg = acc?.statusMessage || acc?.quota?.statusMessage || '403';
     return aT(`风控受限 (${msg})`, `Restricted (${msg})`);
@@ -795,12 +1030,22 @@ function buildAccountQuotaTooltip(acc) {
   const parts = [];
   if (typeof q.gemini5hPct === 'number' || typeof q.geminiWeekPct === 'number') {
     const w = typeof q.geminiWeekPct === 'number' ? `${Math.round(q.geminiWeekPct)}%` : '--';
-    const h = typeof q.gemini5hPct === 'number' ? `${Math.round(q.gemini5hPct)}%` : '--';
+    const h =
+      q.gemini5hDisabled || q.geminiFiveHourDisabled
+        ? aT('停用', 'Off')
+        : typeof q.gemini5hPct === 'number'
+        ? `${Math.round(q.gemini5hPct)}%`
+        : '--';
     parts.push(`G ${w}/${h}`);
   }
   if (typeof q.claude5hPct === 'number' || typeof q.claudeWeekPct === 'number') {
     const w = typeof q.claudeWeekPct === 'number' ? `${Math.round(q.claudeWeekPct)}%` : '--';
-    const h = typeof q.claude5hPct === 'number' ? `${Math.round(q.claude5hPct)}%` : '--';
+    const h =
+      q.claude5hDisabled || q.claudeFiveHourDisabled
+        ? aT('停用', 'Off')
+        : typeof q.claude5hPct === 'number'
+        ? `${Math.round(q.claude5hPct)}%`
+        : '--';
     parts.push(`C ${w}/${h}`);
   }
   return parts.join(' · ') || aT('配额正常', 'Quota healthy');
@@ -810,12 +1055,13 @@ function applyClientQuotaRollover(rawQuota, nowMs = Date.now()) {
   if (!rawQuota || typeof rawQuota !== 'object') return rawQuota;
   const out = { ...rawQuota };
   const pairs = [
-    ['gemini5hPct', 'gemini5hResetMs'],
-    ['geminiWeekPct', 'geminiWeekResetMs'],
-    ['claude5hPct', 'claude5hResetMs'],
-    ['claudeWeekPct', 'claudeWeekResetMs']
+    ['gemini5hPct', 'gemini5hResetMs', Boolean(out.gemini5hDisabled || out.geminiFiveHourDisabled)],
+    ['geminiWeekPct', 'geminiWeekResetMs', false],
+    ['claude5hPct', 'claude5hResetMs', Boolean(out.claude5hDisabled || out.claudeFiveHourDisabled)],
+    ['claudeWeekPct', 'claudeWeekResetMs', false]
   ];
-  for (const [pctKey, resetKey] of pairs) {
+  for (const [pctKey, resetKey, isDisabled] of pairs) {
+    if (isDisabled) continue;
     const pct = out[pctKey];
     const r = Number(out[resetKey]) || 0;
     if (r > 0 && nowMs >= r) {
@@ -829,16 +1075,16 @@ function applyClientQuotaRollover(rawQuota, nowMs = Date.now()) {
   return out;
 }
 
-function renderSingleRingSvgHtml(pct, labelText, resetMs, tipText, dimmed = false) {
-  const hasVal = typeof pct === 'number' && !Number.isNaN(pct);
+function renderSingleRingSvgHtml(pct, labelText, resetMs, tipText, dimmed = false, disabled = false) {
+  const hasVal = !disabled && typeof pct === 'number' && !Number.isNaN(pct);
   const clamped = hasVal ? Math.max(0, Math.min(100, pct)) : 0;
   const color = hasVal ? getPctColor(clamped) : 'rgba(148,163,184,0.45)';
   const r = 5.6;
   const circ = 2 * Math.PI * r;
   const dash = (clamped / 100) * circ;
-  const disp = hasVal ? `${Math.round(clamped)}%` : '--';
-  const resetStr = formatCompactResetAbbrev(resetMs) || '--';
-  const dimStyle = dimmed ? 'opacity:0.52;' : '';
+  const disp = disabled ? '--' : hasVal ? `${Math.round(clamped)}%` : '--';
+  const resetStr = disabled ? aT('停用', 'Off') : formatCompactResetAbbrev(resetMs) || '--';
+  const dimStyle = disabled ? 'opacity:0.46;' : dimmed ? 'opacity:0.52;' : '';
   return `<span data-agyplus-role="quota-ring-unit" title="${esc(
     tipText || `${labelText}: ${disp}`
   )}" style="display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-width:48px;flex-shrink:0;font-variant-numeric:tabular-nums;${dimStyle}">
@@ -869,6 +1115,22 @@ function formatRingWindowTooltip(poolName, windowLabel, pct, resetMs) {
 
 function renderCompactDualPillsHtml(acc) {
   const q = applyClientQuotaRollover(acc && (acc.quota || acc));
+  if (isAccountLocationIneligible(acc) || q?.status === 'location_ineligible' || q?.reason === 'UNSUPPORTED_LOCATION') {
+    return `<span title="${esc(
+      aT('当前代理出口地区不受支持，请检查代理节点（非账号封禁）', 'Proxy exit region unsupported; check proxy location (account not banned)')
+    )}" style="font-size:10px;padding:0 5px;border-radius:4px;background:${ACC_TONE.warnBg};color:${ACC_TONE.warnFg};border:1px solid ${ACC_TONE.warnBorderColor};font-weight:600;">${aT(
+      '代理地区受限',
+      'Region Restricted'
+    )}</span>`;
+  }
+  if (isAccountSecurityPolicyViolated(acc) || q?.status === 'security_policy_violated' || q?.reason === 'SECURITY_POLICY_VIOLATED') {
+    return `<span title="${esc(
+      aT('受组织安全策略限制', 'Restricted by organization security policy')
+    )}" style="font-size:10px;padding:0 5px;border-radius:4px;background:${ACC_TONE.warnBg};color:${ACC_TONE.warnFg};border:1px solid ${ACC_TONE.warnBorderColor};font-weight:600;">${aT(
+      '组织策略受限',
+      'Org Policy'
+    )}</span>`;
+  }
   if (isAccountTosRestricted(acc) || q?.status === 'tos_disabled') {
     return `<span style="font-size:10px;padding:0 5px;border-radius:4px;background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};border:1px solid ${ACC_TONE.dangerBorderColor};font-weight:600;">${aT(
       '风控受限',
@@ -906,28 +1168,34 @@ function renderCompactDualPillsHtml(acc) {
 
   const wkLabel = aT('周', 'W');
   const blockedSuffix = ` · ${aT('受周额度 0% 限制', 'Blocked by 0% weekly limit')}`;
+  const g5Disabled = Boolean(q.gemini5hDisabled || q.geminiFiveHourDisabled);
+  const c5Disabled = Boolean(q.claude5hDisabled || q.claudeFiveHourDisabled);
   const gBlocked =
+    !g5Disabled &&
     typeof q.geminiWeekPct === 'number' &&
     q.geminiWeekPct <= 0 &&
     typeof q.gemini5hPct === 'number' &&
     q.gemini5hPct > 0;
   const cBlocked =
+    !c5Disabled &&
     typeof q.claudeWeekPct === 'number' &&
     q.claudeWeekPct <= 0 &&
     typeof q.claude5hPct === 'number' &&
     q.claude5hPct > 0;
-  const g5Tip =
-    formatRingWindowTooltip('Gemini', '5h', q.gemini5hPct, q.gemini5hResetMs) +
-    (gBlocked ? blockedSuffix : '');
+  const g5Tip = g5Disabled
+    ? aT('Gemini 5h 窗口当前停用，以周额度为准', 'Gemini 5h window disabled; weekly limit applies')
+    : formatRingWindowTooltip('Gemini', '5h', q.gemini5hPct, q.gemini5hResetMs) +
+      (gBlocked ? blockedSuffix : '');
   const gwTip = formatRingWindowTooltip(
     'Gemini',
     aT('周额度', 'Weekly'),
     q.geminiWeekPct,
     q.geminiWeekResetMs
   );
-  const c5Tip =
-    formatRingWindowTooltip('Claude', '5h', q.claude5hPct, q.claude5hResetMs) +
-    (cBlocked ? blockedSuffix : '');
+  const c5Tip = c5Disabled
+    ? aT('Claude 5h 窗口当前停用，以周额度为准', 'Claude 5h window disabled; weekly limit applies')
+    : formatRingWindowTooltip('Claude', '5h', q.claude5hPct, q.claude5hResetMs) +
+      (cBlocked ? blockedSuffix : '');
   const cwTip = formatRingWindowTooltip(
     'Claude',
     aT('周额度', 'Weekly'),
@@ -943,7 +1211,7 @@ function renderCompactDualPillsHtml(acc) {
         wkLabel,
         q.geminiWeekResetMs,
         gwTip
-      )}${renderSingleRingSvgHtml(q.gemini5hPct, '5h', q.gemini5hResetMs, g5Tip, gBlocked)}</span>
+      )}${renderSingleRingSvgHtml(q.gemini5hPct, '5h', q.gemini5hResetMs, g5Tip, gBlocked, g5Disabled)}</span>
     </div>
     <span style="width:1px;height:22px;background:var(--border);flex-shrink:0;"></span>
     <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0;">
@@ -953,7 +1221,7 @@ function renderCompactDualPillsHtml(acc) {
         wkLabel,
         q.claudeWeekResetMs,
         cwTip
-      )}${renderSingleRingSvgHtml(q.claude5hPct, '5h', q.claude5hResetMs, c5Tip, cBlocked)}</span>
+      )}${renderSingleRingSvgHtml(q.claude5hPct, '5h', q.claude5hResetMs, c5Tip, cBlocked, c5Disabled)}</span>
     </div>
   </div>`;
 }
@@ -981,12 +1249,15 @@ function convertLiveGroupsToQuotaShape(liveData, fallbackQuota, expectedEmail = 
       (g) => g.id === 'third-party' || /claude|gpt/i.test(g.zhTitle || g.enTitle || '')
     );
     const pick = (grp) => {
-      if (!grp || !Array.isArray(grp.buckets)) return { p5: null, r5: 0, pw: null, rw: 0 };
+      if (!grp || !Array.isArray(grp.buckets)) {
+        return { p5: null, r5: 0, d5: false, pw: null, rw: 0 };
+      }
       const b5 = grp.buckets.find((b) => b.isFiveHour) || null;
       const bw = grp.buckets.find((b) => !b.isFiveHour) || null;
       return {
         p5: b5 && typeof b5.pct === 'number' ? b5.pct : null,
         r5: b5 ? Number(b5.resetMs) || 0 : 0,
+        d5: Boolean(b5 && b5.disabled),
         pw: bw && typeof bw.pct === 'number' ? bw.pct : null,
         rw: bw ? Number(bw.resetMs) || 0 : 0
       };
@@ -998,10 +1269,14 @@ function convertLiveGroupsToQuotaShape(liveData, fallbackQuota, expectedEmail = 
       status: 'ok',
       gemini5hPct: g.p5 !== null ? g.p5 : (rolledFallback?.gemini5hPct ?? null),
       gemini5hResetMs: g.p5 !== null ? g.r5 : (rolledFallback?.gemini5hResetMs || 0),
+      gemini5hDisabled: g.p5 !== null ? g.d5 : Boolean(rolledFallback?.gemini5hDisabled || rolledFallback?.geminiFiveHourDisabled),
+      geminiFiveHourDisabled: g.p5 !== null ? g.d5 : Boolean(rolledFallback?.geminiFiveHourDisabled || rolledFallback?.gemini5hDisabled),
       geminiWeekPct: g.pw !== null ? g.pw : (rolledFallback?.geminiWeekPct ?? null),
       geminiWeekResetMs: g.pw !== null ? g.rw : (rolledFallback?.geminiWeekResetMs || 0),
       claude5hPct: c.p5 !== null ? c.p5 : (rolledFallback?.claude5hPct ?? null),
       claude5hResetMs: c.p5 !== null ? c.r5 : (rolledFallback?.claude5hResetMs || 0),
+      claude5hDisabled: c.p5 !== null ? c.d5 : Boolean(rolledFallback?.claude5hDisabled || rolledFallback?.claudeFiveHourDisabled),
+      claudeFiveHourDisabled: c.p5 !== null ? c.d5 : Boolean(rolledFallback?.claudeFiveHourDisabled || rolledFallback?.claude5hDisabled),
       claudeWeekPct: c.pw !== null ? c.pw : (rolledFallback?.claudeWeekPct ?? null),
       claudeWeekResetMs: c.pw !== null ? c.rw : (rolledFallback?.claudeWeekResetMs || 0)
     });
@@ -1094,6 +1369,14 @@ function applyVaultPayload(data) {
   if ('switchCandidateId' in data) {
     vaultState.switchCandidateId = data.switchCandidateId || '';
   }
+  if ('dualPoolRecommendation' in data) {
+    vaultState.dualPoolRecommendation = data.dualPoolRecommendation || null;
+  } else if ('recommendedByPool' in data) {
+    vaultState.dualPoolRecommendation = data.recommendedByPool || null;
+  }
+  if (Array.isArray(data.weeklyCatchupDue)) {
+    vaultState.weeklyCatchupDue = data.weeklyCatchupDue;
+  }
 }
 
 function notifyAccountViewsUpdated() {
@@ -1151,11 +1434,377 @@ function notifyAccountViewsUpdated() {
 }
 ctx.notifyAccountViewsUpdated = notifyAccountViewsUpdated;
 
+const TIER_WEIGHT_MAP = {
+  ULTRA: 5,
+  ENTERPRISE: 4,
+  PRO: 3,
+  PLUS: 2.5,
+  PAYGO: 2,
+  FREE: 1
+};
+
+function computeAccountPoolEffectivePct(acc, pool = 'gemini') {
+  const q = applyClientQuotaRollover(acc && acc.quota);
+  if (!q) return null;
+  if (
+    ['tos_disabled', 'validation_blocked', 'forbidden', 'expired', 'security_policy_violated'].includes(
+      q.status
+    )
+  ) {
+    return null;
+  }
+  if (pool === 'gemini') {
+    const w = typeof q.geminiWeekPct === 'number' ? q.geminiWeekPct : null;
+    const h =
+      q.gemini5hDisabled || q.geminiFiveHourDisabled
+        ? null
+        : typeof q.gemini5hPct === 'number'
+        ? q.gemini5hPct
+        : null;
+    if (w !== null && h !== null) return Math.min(w, h);
+    if (w !== null) return w;
+    if (h !== null) return h;
+    return typeof q.geminiEffectivePct === 'number' ? q.geminiEffectivePct : null;
+  }
+  const w = typeof q.claudeWeekPct === 'number' ? q.claudeWeekPct : null;
+  const h =
+    q.claude5hDisabled || q.claudeFiveHourDisabled
+      ? null
+      : typeof q.claude5hPct === 'number'
+      ? q.claude5hPct
+      : null;
+  if (w !== null && h !== null) return Math.min(w, h);
+  if (w !== null) return w;
+  if (h !== null) return h;
+  return typeof q.claudeEffectivePct === 'number' ? q.claudeEffectivePct : null;
+}
+
+function resolveDualPoolRecommendations(accountsList = vaultState.accounts) {
+  const list = Array.isArray(accountsList) ? accountsList : [];
+  if (list.length === 0) return { gemini: null, claude: null };
+  const byId = new Map(list.map((a) => [a.id, a]));
+
+  const isEligible = (acc) => {
+    if (!acc || acc.disabled || isAccountTosRestricted(acc) || isAccountSecurityPolicyViolated(acc)) {
+      return false;
+    }
+    const st = acc.quota?.status;
+    if (st && ['tos_disabled', 'validation_blocked', 'forbidden', 'expired', 'security_policy_violated'].includes(st)) {
+      return false;
+    }
+    return true;
+  };
+
+  const resolveFromBackendEntry = (rawEntry, pool) => {
+    if (!rawEntry) return null;
+    const id =
+      typeof rawEntry === 'string'
+        ? rawEntry
+        : String(rawEntry.accountId || rawEntry.id || rawEntry.account?.id || '').trim();
+    if (!id) return null;
+    const acc = byId.get(id);
+    if (!acc || !isEligible(acc)) return null;
+    const pct =
+      typeof rawEntry === 'object' && typeof rawEntry.effectivePct === 'number'
+        ? Math.round(rawEntry.effectivePct)
+        : typeof rawEntry === 'object' && typeof rawEntry.poolPct === 'number'
+        ? Math.round(rawEntry.poolPct)
+        : computeAccountPoolEffectivePct(acc, pool);
+    return {
+      account: acc,
+      poolPct: typeof pct === 'number' && !Number.isNaN(pct) ? Math.round(pct) : null,
+      source: 'backend'
+    };
+  };
+
+  const backendRaw = vaultState.dualPoolRecommendation;
+  let geminiRec =
+    resolveFromBackendEntry(backendRaw?.gemini || backendRaw?.geminiAccountId, 'gemini') || null;
+  let claudeRec =
+    resolveFromBackendEntry(
+      backendRaw?.claude || backendRaw?.thirdParty || backendRaw?.claudeAccountId,
+      'claude'
+    ) || null;
+
+  if (geminiRec && claudeRec) {
+    return { gemini: geminiRec, claude: claudeRec };
+  }
+
+  // Local dual-pool anti-collision fallback
+  const rankPool = (pool) => {
+    const scored = [];
+    for (const acc of list) {
+      if (!isEligible(acc)) continue;
+      const pct = computeAccountPoolEffectivePct(acc, pool);
+      const tierTag = normalizeTierTag(acc.tier, acc.tierName);
+      const tierW = TIER_WEIGHT_MAP[tierTag] || 1;
+      const effVal = typeof pct === 'number' && !Number.isNaN(pct) ? pct : -1;
+      scored.push({
+        account: acc,
+        poolPct: effVal >= 0 ? Math.round(effVal) : null,
+        score: effVal >= 0 ? effVal * 10 + tierW : tierW - 10,
+        source: 'local'
+      });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    return scored;
+  };
+
+  const gRanked = rankPool('gemini');
+  const cRanked = rankPool('claude');
+  if (!geminiRec && gRanked.length > 0) geminiRec = gRanked[0];
+  if (!claudeRec && cRanked.length > 0) claudeRec = cRanked[0];
+
+  const sharesSamePool = (a, b) => {
+    if (!a || !b) return false;
+    if (a.id === b.id) return true;
+    const ha = String(a.sharedProjectHash || '').trim();
+    const hb = String(b.sharedProjectHash || '').trim();
+    return Boolean(ha && hb && ha === hb);
+  };
+
+  if (
+    geminiRec &&
+    claudeRec &&
+    geminiRec.source === 'local' &&
+    claudeRec.source === 'local' &&
+    sharesSamePool(geminiRec.account, claudeRec.account)
+  ) {
+    const altGemini = gRanked.find(
+      (item) => !sharesSamePool(item.account, claudeRec.account) && (item.poolPct === null || item.poolPct >= 20)
+    );
+    const altClaude = cRanked.find(
+      (item) => !sharesSamePool(item.account, geminiRec.account) && (item.poolPct === null || item.poolPct >= 20)
+    );
+    if (altGemini && altClaude) {
+      const keepGScore = geminiRec.score + altClaude.score;
+      const keepCScore = altGemini.score + claudeRec.score;
+      if (keepCScore > keepGScore) geminiRec = altGemini;
+      else claudeRec = altClaude;
+    } else if (altClaude) {
+      claudeRec = altClaude;
+    } else if (altGemini) {
+      geminiRec = altGemini;
+    }
+  }
+
+  return { gemini: geminiRec, claude: claudeRec };
+}
+
+ctx.getDualPoolRecommendations = function getDualPoolRecommendations() {
+  return resolveDualPoolRecommendations(vaultState.accounts || []);
+};
+
+function decodeAccFileUriToPath(uri) {
+  const s = String(uri || '').trim();
+  if (!s) return '';
+  if (!/^file:\/\//i.test(s)) return s;
+  let p = s.replace(/^file:\/\//i, '');
+  try {
+    p = decodeURIComponent(p);
+  } catch {}
+  if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+  return p;
+}
+
+function resolveCurrentWorkspacePath() {
+  try {
+    const svc = typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : null;
+    const st = svc?.store?.getState?.() || ctx._cachedStore?.getState?.() || null;
+    if (st && typeof st === 'object') {
+      const m = String(location.pathname || '').match(/\/(?:conversation|chat)\/([a-zA-Z0-9_-]{8,})/);
+      const activeCid = m ? m[1] : '';
+      const projects = Array.isArray(st.sidebarProjects?.projects) ? st.sidebarProjects.projects : [];
+      if (activeCid) {
+        const summary = st.trajectorySummaries?.summaries?.[activeCid];
+        const summaryPath =
+          summary?.workspacePath ||
+          summary?.cwd ||
+          (Array.isArray(summary?.workspaces) && summary.workspaces[0]?.workspaceFolderAbsoluteUri);
+        if (summaryPath) {
+          const decoded = decodeAccFileUriToPath(summaryPath);
+          if (decoded) return decoded;
+        }
+        const byProject = st.trajectorySummaries?.indexes?.byProject || {};
+        for (const [pid, bucket] of Object.entries(byProject)) {
+          if (bucket && typeof bucket === 'object' && activeCid in bucket) {
+            const proj = projects.find((p) => p && String(p.id) === String(pid));
+            if (proj && Array.isArray(proj.folderUris) && proj.folderUris[0]) {
+              const decoded = decodeAccFileUriToPath(proj.folderUris[0]);
+              if (decoded) return decoded;
+            }
+          }
+        }
+      }
+      for (const proj of projects) {
+        if (proj && Array.isArray(proj.folderUris) && proj.folderUris[0]) {
+          const decoded = decodeAccFileUriToPath(proj.folderUris[0]);
+          if (decoded) return decoded;
+        }
+      }
+    }
+  } catch {}
+  try {
+    if (typeof ctx.getKnownSidebarProjects === 'function') {
+      const known = ctx.getKnownSidebarProjects();
+      const firstWithPath = Array.isArray(known) ? known.find((p) => p && p.folderPath) : null;
+      if (firstWithPath && firstWithPath.folderPath) {
+        return decodeAccFileUriToPath(firstWithPath.folderPath);
+      }
+    }
+  } catch {}
+  return '';
+}
+
+ctx.clearAccountTosStatus = async function clearAccountTosStatus(accountId) {
+  if (!accountId || vaultState.clearingTosId) return false;
+  vaultState.clearingTosId = accountId;
+  notifyAccountViewsUpdated();
+  try {
+    const res = await callAccountApi(
+      '/api/accounts/clear-tos',
+      'POST',
+      { id: accountId, accountId, activeEmail: getHostLiveEmailHint() },
+      20000
+    );
+    applyVaultPayload(res);
+    setBanner(
+      'ok',
+      aT('已手动复位风控状态，请点击刷新重新查询配额', 'Restriction status reset; click Refresh to verify quota')
+    );
+    showAccountSwitchToast('ok', aT('已手动复位风控状态', 'Restriction status cleared'));
+    return true;
+  } catch (err) {
+    setBanner('err', `${aT('复位失败: ', 'Reset failed: ')}${err.message || err}`);
+    return false;
+  } finally {
+    vaultState.clearingTosId = '';
+    notifyAccountViewsUpdated();
+  }
+};
+
+let isolatedLaunchMenuCloser = null;
+function closeIsolatedLaunchMenu() {
+  if (isolatedLaunchMenuCloser) {
+    try {
+      document.removeEventListener('mousedown', isolatedLaunchMenuCloser, true);
+      window.removeEventListener('keydown', isolatedLaunchMenuCloser, true);
+    } catch {}
+    isolatedLaunchMenuCloser = null;
+  }
+  document
+    .querySelectorAll(`[data-agyplus-ext="${ISOLATED_LAUNCH_MENU_EXT}"]`)
+    .forEach((el) => el.remove());
+}
+
+ctx.launchIsolatedAccount = async function launchIsolatedAccount(
+  accountId,
+  mode = 'cli',
+  workspacePathOverride = ''
+) {
+  if (!accountId || vaultState.launchingIsolatedId) return false;
+  closeIsolatedLaunchMenu();
+  const safeMode = mode === 'desktop' ? 'desktop' : 'cli';
+  const workspacePath = String(workspacePathOverride || resolveCurrentWorkspacePath() || '').trim();
+  vaultState.launchingIsolatedId = accountId;
+  notifyAccountViewsUpdated();
+  try {
+    await callAccountApi(
+      '/api/accounts/launch-isolated',
+      'POST',
+      { id: accountId, workspacePath, mode: safeMode },
+      25000
+    );
+    const modeLabel =
+      safeMode === 'desktop'
+        ? aT('隔离桌面实例', 'isolated desktop instance')
+        : aT('隔离 CLI 终端', 'isolated CLI terminal');
+    const msg = aT(`已启动${modeLabel}`, `Launched ${modeLabel}`);
+    setBanner('ok', msg);
+    showAccountSwitchToast('ok', msg);
+    return true;
+  } catch (err) {
+    const errMsg = `${aT('隔离多开启动失败: ', 'Isolated launch failed: ')}${err.message || err}`;
+    setBanner('err', errMsg);
+    showAccountSwitchToast('err', errMsg);
+    return false;
+  } finally {
+    vaultState.launchingIsolatedId = '';
+    notifyAccountViewsUpdated();
+  }
+};
+
+function openIsolatedLaunchMenu(anchorBtn, acc) {
+  if (!anchorBtn || !acc || !acc.id) return;
+  const existing = document.querySelector(`[data-agyplus-ext="${ISOLATED_LAUNCH_MENU_EXT}"]`);
+  if (existing && existing.getAttribute('data-agyplus-target-id') === acc.id) {
+    closeIsolatedLaunchMenu();
+    return;
+  }
+  closeIsolatedLaunchMenu();
+
+  const menu = document.createElement('div');
+  menu.setAttribute('data-agyplus-ext', ISOLATED_LAUNCH_MENU_EXT);
+  menu.setAttribute('data-agyplus-target-id', acc.id);
+  menu.setAttribute('data-browser-occluder', 'true');
+  menu.setAttribute('translate', 'no');
+  menu.className = 'bg-background text-foreground rounded-lg border border-border shadow-xl select-none';
+  menu.style.cssText =
+    'position:fixed;z-index:5260;min-width:168px;padding:4px;display:flex;flex-direction:column;gap:2px;font-size:11.5px;box-shadow:0 12px 28px -8px rgba(0,0,0,0.28);';
+
+  const makeItem = (iconSvg, label, mode) => {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.setAttribute('data-agyplus-role', `launch-isolated-${mode}`);
+    item.className =
+      'w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-foreground hover:bg-secondary cursor-pointer border-none bg-transparent outline-none transition-colors';
+    item.style.cssText = 'font-size:11.5px;line-height:16px;';
+    item.innerHTML = `${iconSvg}<span>${esc(label)}</span>`;
+    item.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      ctx.launchIsolatedAccount(acc.id, mode);
+    });
+    return item;
+  };
+
+  menu.appendChild(makeItem(ACC_ICON_TERMINAL_SVG, aT('CLI 隔离终端', 'Isolated CLI Terminal'), 'cli'));
+  menu.appendChild(makeItem(ACC_ICON_WINDOW_SVG, aT('桌面隔离实例', 'Isolated Desktop Window'), 'desktop'));
+
+  document.body.appendChild(menu);
+  const rect = anchorBtn.getBoundingClientRect();
+  const mRect = menu.getBoundingClientRect();
+  const vw = window.innerWidth || 1024;
+  const vh = window.innerHeight || 768;
+  const left = Math.max(8, Math.min(vw - mRect.width - 8, rect.right - mRect.width));
+  const top =
+    rect.bottom + mRect.height + 8 <= vh
+      ? rect.bottom + 4
+      : Math.max(8, rect.top - mRect.height - 4);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+
+  isolatedLaunchMenuCloser = (ev) => {
+    if (ev.type === 'keydown') {
+      if (ev.key === 'Escape') {
+        closeIsolatedLaunchMenu();
+      }
+      return;
+    }
+    if (!menu.contains(ev.target) && !anchorBtn.contains(ev.target)) {
+      closeIsolatedLaunchMenu();
+    }
+  };
+  document.addEventListener('mousedown', isolatedLaunchMenuCloser, true);
+  window.addEventListener('keydown', isolatedLaunchMenuCloser, true);
+}
+
 ctx.getBestQuotaSwitchRecommendation = function getBestQuotaSwitchRecommendation(
   groupId = 'gemini',
   { allowUnprobedFallback = false } = {}
 ) {
   if (ctx.hostMode === 'web' || !ctx.state || !ctx.state.bridgePort) return null;
+  if (typeof ctx.isPersonalApiKeyActive === 'function' && ctx.isPersonalApiKeyActive()) return null;
   if (!vaultState.loaded && !vaultState.loading && typeof ctx.fetchVaultAccounts === 'function') {
     const now = Date.now();
     if (!vaultState.lastAutoFetchAt || now - vaultState.lastAutoFetchAt > 5000) {
@@ -1173,28 +1822,29 @@ ctx.getBestQuotaSwitchRecommendation = function getBestQuotaSwitchRecommendation
   const candidates = [];
   const unprobedCandidates = [];
   for (const acc of list) {
-    if (!acc || acc.disabled || acc.activeInDesktop || acc.isActiveDesktop || isAccountTosRestricted(acc)) continue;
+    if (
+      !acc ||
+      acc.disabled ||
+      acc.activeInDesktop ||
+      acc.isActiveDesktop ||
+      isAccountTosRestricted(acc) ||
+      isAccountSecurityPolicyViolated(acc)
+    ) {
+      continue;
+    }
     const accEmail = String(acc.email || '').trim().toLowerCase();
     if (activeEmail && accEmail === activeEmail) continue;
     const q = acc.quota;
-    if (q && ['tos_disabled', 'validation_blocked', 'forbidden', 'expired'].includes(q.status)) continue;
-
-    let poolPct = null;
-    if (q) {
-      if (groupId === 'gemini') {
-        const w = typeof q.geminiWeekPct === 'number' ? q.geminiWeekPct : null;
-        const h = typeof q.gemini5hPct === 'number' ? q.gemini5hPct : null;
-        if (w !== null && h !== null) poolPct = Math.min(w, h);
-        else if (h !== null) poolPct = h;
-        else if (w !== null) poolPct = w;
-      } else {
-        const w = typeof q.claudeWeekPct === 'number' ? q.claudeWeekPct : null;
-        const h = typeof q.claude5hPct === 'number' ? q.claude5hPct : null;
-        if (w !== null && h !== null) poolPct = Math.min(w, h);
-        else if (h !== null) poolPct = h;
-        else if (w !== null) poolPct = w;
-      }
+    if (
+      q &&
+      ['tos_disabled', 'validation_blocked', 'forbidden', 'expired', 'security_policy_violated'].includes(
+        q.status
+      )
+    ) {
+      continue;
     }
+
+    const poolPct = computeAccountPoolEffectivePct(acc, groupId === 'gemini' ? 'gemini' : 'claude');
 
     if (poolPct === null || Number.isNaN(poolPct)) {
       unprobedCandidates.push({
@@ -1293,8 +1943,106 @@ ctx.syncLiveQuotaToVault = function syncLiveQuotaToVault(liveData) {
     .catch(() => {});
 };
 
+function isAccountPanelOrPopoverOpen() {
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return false;
+  return Boolean(
+    document.querySelector('[data-agyplus-role="accounts-tab-root"], [data-agyplus-ext="account-popover"]')
+  );
+}
+
+function findAccountsDueWeeklyCatchup(accounts = vaultState.accounts, nowMs = Date.now()) {
+  const list = Array.isArray(accounts) ? accounts : [];
+  const backendDueMap = new Map();
+  if (Array.isArray(vaultState.weeklyCatchupDue)) {
+    for (const entry of vaultState.weeklyCatchupDue) {
+      const id = String(entry?.accountId || entry?.id || '').trim();
+      if (id) backendDueMap.set(id, Number(entry.latestResetMs || entry.earliestResetMs || nowMs) || nowMs);
+    }
+  }
+  const due = [];
+  for (const acc of list) {
+    if (
+      !acc ||
+      !acc.id ||
+      acc.disabled ||
+      isAccountTosRestricted(acc) ||
+      isAccountSecurityPolicyViolated(acc)
+    ) {
+      continue;
+    }
+    const q = acc.quota;
+    if (!q || typeof q !== 'object') continue;
+    const updatedAt = Number(q.updatedAt) || 0;
+    const gReset = Number(q.geminiWeekResetMs) || 0;
+    const cReset = Number(q.claudeWeekResetMs) || 0;
+    const gDue = gReset > 0 && gReset <= nowMs && updatedAt < gReset;
+    const cDue = cReset > 0 && cReset <= nowMs && updatedAt < cReset;
+    const backendDueReset = backendDueMap.get(acc.id) || 0;
+    if (gDue || cDue || backendDueReset > 0 || acc.dueWeeklyCatchup === true) {
+      due.push({
+        account: acc,
+        resetMark: Math.max(gDue ? gReset : 0, cDue ? cReset : 0, backendDueReset, updatedAt)
+      });
+    }
+  }
+  return due;
+}
+
+function stopWeeklyCatchupWatcher() {
+  if (window.__AGYPLUS_WEEKLY_CATCHUP_TIMER__) {
+    clearInterval(window.__AGYPLUS_WEEKLY_CATCHUP_TIMER__);
+    delete window.__AGYPLUS_WEEKLY_CATCHUP_TIMER__;
+  }
+}
+
+function maybeTriggerWeeklyResetCatchup() {
+  if (ctx.hostMode === 'web' || !ctx.state || !ctx.state.bridgePort || ctx.state.nativePreviewMode) {
+    stopWeeklyCatchupWatcher();
+    return;
+  }
+  if (!isAccountPanelOrPopoverOpen()) {
+    stopWeeklyCatchupWatcher();
+    return;
+  }
+  if (vaultState.refreshingAll || vaultState.refreshingId) return;
+  const now = Date.now();
+  if (now - (Number(vaultState._weeklyCatchupTriggeredAt) || 0) < 60 * 1000) return;
+  const due = findAccountsDueWeeklyCatchup(vaultState.accounts, now);
+  if (due.length === 0) return;
+
+  const seenMap = vaultState._weeklyCatchupByAcc || (vaultState._weeklyCatchupByAcc = {});
+  const actionable = due.filter((item) => {
+    const key = `${item.account.id}:${item.resetMark}`;
+    return !seenMap[key];
+  });
+  if (actionable.length === 0) return;
+
+  vaultState._weeklyCatchupTriggeredAt = now;
+  for (const item of actionable) {
+    seenMap[`${item.account.id}:${item.resetMark}`] = now;
+  }
+  const targetId = actionable.length === 1 ? actionable[0].account.id : '';
+  ctx.refreshAllVaultQuotas(targetId).catch(() => {});
+}
+
+function ensureWeeklyCatchupWatcher() {
+  if (ctx.hostMode === 'web' || !ctx.state || !ctx.state.bridgePort || ctx.state.nativePreviewMode) {
+    return;
+  }
+  maybeTriggerWeeklyResetCatchup();
+  if (window.__AGYPLUS_WEEKLY_CATCHUP_TIMER__) return;
+  window.__AGYPLUS_WEEKLY_CATCHUP_TIMER__ = setInterval(() => {
+    if (!isAccountPanelOrPopoverOpen()) {
+      stopWeeklyCatchupWatcher();
+      return;
+    }
+    maybeTriggerWeeklyResetCatchup();
+  }, 30000);
+}
+
 function maybeTriggerOnOpenStaleQuotaRefresh() {
   if (ctx.hostMode === 'web' || !ctx.state.bridgePort) return;
+  maybeTriggerWeeklyResetCatchup();
   if (vaultState.refreshingAll) return;
   const now = Date.now();
   if (now - (Number(vaultState.lastStaleAutoRefreshAt) || 0) < 3 * 60 * 1000) return;
@@ -2292,16 +3040,16 @@ function renderSingleBarRowHtml(
   pct,
   resetMs,
   compact = false,
-  { dimmed = false, tipText = '' } = {}
+  { dimmed = false, tipText = '', disabled = false } = {}
 ) {
-  const hasVal = typeof pct === 'number' && !Number.isNaN(pct);
+  const hasVal = !disabled && typeof pct === 'number' && !Number.isNaN(pct);
   const clamped = hasVal ? Math.max(0, Math.min(100, pct)) : 0;
   const color = hasVal ? getPctColor(clamped) : 'var(--muted-foreground)';
-  const disp = hasVal ? `${Math.round(clamped)}%` : '--';
-  const resetStr = formatShortReset(resetMs);
+  const disp = disabled ? aT('已停用', 'Disabled') : hasVal ? `${Math.round(clamped)}%` : '--';
+  const resetStr = disabled ? aT('周额度生效', 'Weekly active') : formatShortReset(resetMs);
   const barH = compact ? 4 : 4.5;
   const rowAttr = tipText ? ` title="${esc(tipText)}"` : '';
-  const rowDim = dimmed ? 'opacity:0.52;' : '';
+  const rowDim = disabled ? 'opacity:0.46;' : dimmed ? 'opacity:0.52;' : '';
   return `<div${rowAttr} style="display:flex;flex-direction:column;gap:2.5px;${rowDim}">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:10px;line-height:13px;font-variant-numeric:tabular-nums;">
       <span style="color:var(--muted-foreground);white-space:nowrap;">${esc(windowLabel)}</span>
@@ -2326,15 +3074,24 @@ function renderPoolMetricCardHtml(
   pctWeek,
   resetWeekMs,
   _effPct,
-  compact = false
+  compact = false,
+  fiveHourDisabled = false
 ) {
   const pad = compact ? '6px 8px' : '8px 10px';
   const gap = compact ? '5px' : '6px';
   const l5h = compact ? '5h' : aT('5小时 (5h)', '5h Window');
   const lWk = compact ? aT('周额度', 'Weekly') : aT('周额度 (7d)', 'Weekly');
   const blocked5h =
-    typeof pctWeek === 'number' && pctWeek <= 0 && typeof pct5h === 'number' && pct5h > 0;
-  const blockedTip = blocked5h ? aT('受周额度 0% 限制', 'Blocked by 0% weekly limit') : '';
+    !fiveHourDisabled &&
+    typeof pctWeek === 'number' &&
+    pctWeek <= 0 &&
+    typeof pct5h === 'number' &&
+    pct5h > 0;
+  const tip5h = fiveHourDisabled
+    ? aT('5小时窗口当前已停用，按周度限额计算余量', '5h window disabled; weekly limit applies')
+    : blocked5h
+    ? aT('受周额度 0% 限制', 'Blocked by 0% weekly limit')
+    : '';
   return `<div style="padding:${pad};border-radius:8px;border:1px solid var(--border);background:rgba(148,163,184,0.04);display:flex;flex-direction:column;gap:${gap};min-width:0;">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
       <span style="font-size:11px;font-weight:600;color:var(--foreground);">${esc(title)}</span>
@@ -2342,7 +3099,8 @@ function renderPoolMetricCardHtml(
     ${renderSingleBarRowHtml(lWk, pctWeek, resetWeekMs, compact)}
     ${renderSingleBarRowHtml(l5h, pct5h, reset5hMs, compact, {
       dimmed: blocked5h,
-      tipText: blockedTip
+      disabled: Boolean(fiveHourDisabled),
+      tipText: tip5h
     })}
   </div>`;
 }
@@ -2357,6 +3115,8 @@ function renderFourBarOrRingQuotaHtml(quotaObj, { useRings = false, compact = fa
   }
   if (
     q.status === 'tos_disabled' ||
+    q.status === 'location_ineligible' ||
+    q.status === 'security_policy_violated' ||
     q.status === 'validation_blocked' ||
     q.status === 'expired' ||
     q.status === 'forbidden'
@@ -2375,7 +3135,8 @@ function renderFourBarOrRingQuotaHtml(quotaObj, { useRings = false, compact = fa
       q.geminiWeekPct,
       q.geminiWeekResetMs,
       q.geminiEffectivePct,
-      compact
+      compact,
+      Boolean(q.gemini5hDisabled || q.geminiFiveHourDisabled)
     )}
     ${renderPoolMetricCardHtml(
       claudeTitle,
@@ -2384,7 +3145,8 @@ function renderFourBarOrRingQuotaHtml(quotaObj, { useRings = false, compact = fa
       q.claudeWeekPct,
       q.claudeWeekResetMs,
       q.claudeEffectivePct,
-      compact
+      compact,
+      Boolean(q.claude5hDisabled || q.claudeFiveHourDisabled)
     )}
   </div>`;
 }
@@ -2537,56 +3299,68 @@ function renderPopoverVaultSlot(slotEl) {
   const accounts = vaultState.accounts || [];
   const { activeVaultAcc: curActiveAcc, isSignedIn: hostSignedIn } = resolveActiveAccountContext();
   const activeDesktopId = curActiveAcc?.id || '';
-  const bestOverall = accounts.find((a) => a.id === vaultState.recommendedAccountId) || null;
-  const switchCandidate = accounts.find((a) => a.id === vaultState.switchCandidateId) || null;
+  const dualRec = resolveDualPoolRecommendations(accounts);
 
-  if (accounts.length >= 2 && (switchCandidate || bestOverall)) {
-    const alreadyOptimal = Boolean(
-      hostSignedIn &&
-        bestOverall &&
-        (activeDesktopId ? bestOverall.id === activeDesktopId : bestOverall.activeInDesktop)
-    );
-    const displayAcc = alreadyOptimal ? bestOverall : bestOverall || switchCandidate;
-    if (displayAcc) {
-      const recBar = document.createElement('div');
-      recBar.setAttribute('data-agyplus-role', 'popover-smart-recommend');
-      recBar.style.cssText =
-        'padding:7px 12px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;background:color-mix(in srgb, #10b981 5%, transparent);';
+  if (accounts.length >= 2 && (dualRec.gemini || dualRec.claude)) {
+    const recBar = document.createElement('div');
+    recBar.setAttribute('data-agyplus-role', 'popover-smart-recommend');
+    recBar.style.cssText =
+      'padding:7px 12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:5px;background:color-mix(in srgb, #10b981 5%, transparent);';
 
-      const recLeft = document.createElement('div');
-      recLeft.style.cssText = 'display:flex;align-items:center;gap:5px;min-width:0;flex:1;';
-      recLeft.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="${ACC_TONE.successFg}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span style="font-size:11px;color:var(--muted-foreground);flex-shrink:0;">${esc(
-        aT('智能推荐', 'Recommended')
-      )}:</span><span style="font-size:11.5px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
-        getDistinctAccountDisplayName(displayAcc)
-      )}</span>${renderTierBadgeHtml(displayAcc.tier, displayAcc.tierName)}`;
+    const buildPopoverPoolRecRow = (poolLabel, recItem) => {
+      if (!recItem || !recItem.account) return null;
+      const acc = recItem.account;
+      const isCurBest = Boolean(
+        hostSignedIn && (activeDesktopId ? acc.id === activeDesktopId : acc.activeInDesktop)
+      );
+      const row = document.createElement('div');
+      row.setAttribute('data-agyplus-pool-rec', poolLabel.toLowerCase());
+      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;';
 
-      const recRight = document.createElement('div');
-      recRight.style.cssText = 'display:flex;align-items:center;flex-shrink:0;';
+      const left = document.createElement('div');
+      left.style.cssText = 'display:flex;align-items:center;gap:5px;min-width:0;flex:1;';
+      const pctBadge =
+        typeof recItem.poolPct === 'number'
+          ? `<span style="font-size:10px;font-weight:600;color:${getPctColor(
+              recItem.poolPct
+            )};font-variant-numeric:tabular-nums;flex-shrink:0;">${recItem.poolPct}%</span>`
+          : '';
+      left.innerHTML = `<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:var(--secondary);color:var(--muted-foreground);font-weight:600;flex-shrink:0;">${esc(
+        poolLabel
+      )}</span><span style="font-size:11.5px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+        getDistinctAccountDisplayName(acc)
+      )}</span>${renderTierBadgeHtml(acc.tier, acc.tierName)}${pctBadge}`;
 
-      if (alreadyOptimal) {
+      const right = document.createElement('div');
+      right.style.cssText = 'display:flex;align-items:center;flex-shrink:0;';
+      if (isCurBest) {
         const okBadge = document.createElement('span');
-        okBadge.style.cssText = `font-size:10.5px;padding:1px 7px;border-radius:5px;background:${ACC_TONE.successBg};color:${ACC_TONE.successFg};font-weight:600;`;
-        okBadge.textContent = aT('当前已最优', 'Optimal');
-        recRight.appendChild(okBadge);
+        okBadge.style.cssText = `font-size:10px;padding:1px 6px;border-radius:5px;background:${ACC_TONE.successBg};color:${ACC_TONE.successFg};font-weight:600;`;
+        okBadge.textContent = aT('当前最优', 'Optimal');
+        right.appendChild(okBadge);
       } else {
-        const isRecSwitching = vaultState.switchingId === displayAcc.id;
+        const isRecSwitching = vaultState.switchingId === acc.id;
         const recBtn = document.createElement('button');
         recBtn.type = 'button';
         recBtn.disabled = Boolean(vaultState.switchingId);
-        recBtn.style.cssText = `height:22px;padding:0 8px;border-radius:6px;border:1px solid ${ACC_TONE.successBorderColor};background:${ACC_TONE.successBg};color:${ACC_TONE.successFg};font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;`;
-        recBtn.textContent = isRecSwitching
-          ? aT('切换中…', 'Switching…')
-          : aT('切至该号', 'Switch');
+        recBtn.style.cssText = `height:20px;padding:0 7px;border-radius:5px;border:1px solid ${ACC_TONE.successBorderColor};background:${ACC_TONE.successBg};color:${ACC_TONE.successFg};font-size:10.5px;font-weight:600;cursor:pointer;flex-shrink:0;`;
+        recBtn.textContent = isRecSwitching ? aT('切换中…', '…') : aT('切换', 'Switch');
         recBtn.addEventListener('click', (e) => {
           e.stopPropagation();
-          ctx.triggerSeamlessAccountSwitch(displayAcc.id, 'both');
+          ctx.triggerSeamlessAccountSwitch(acc.id, 'both');
         });
-        recRight.appendChild(recBtn);
+        right.appendChild(recBtn);
       }
+      row.appendChild(left);
+      row.appendChild(right);
+      return row;
+    };
 
-      recBar.appendChild(recLeft);
-      recBar.appendChild(recRight);
+    const gRow = buildPopoverPoolRecRow('Gemini', dualRec.gemini);
+    const cRow = buildPopoverPoolRecRow('Claude', dualRec.claude);
+    if (gRow) recBar.appendChild(gRow);
+    if (cRow) recBar.appendChild(cRow);
+    if (recBar.childNodes.length > 0) {
       slotEl.appendChild(recBar);
     }
   }
@@ -2606,7 +3380,10 @@ function renderPopoverVaultSlot(slotEl) {
     for (const acc of switchableAccounts) {
       const isSwitching = vaultState.switchingId === acc.id;
       const isRecommendedBest =
-        accounts.length >= 2 && vaultState.recommendedAccountId === acc.id;
+        accounts.length >= 2 &&
+        (vaultState.recommendedAccountId === acc.id ||
+          dualRec.gemini?.account?.id === acc.id ||
+          dualRec.claude?.account?.id === acc.id);
 
       const rowCard = document.createElement('div');
       rowCard.style.cssText = `display:flex;flex-direction:column;gap:6px;padding:7px 9px;border-radius:9px;border:1px solid ${
@@ -2630,10 +3407,27 @@ function renderPopoverVaultSlot(slotEl) {
       const cliOnlyBadge = acc.activeInCli
         ? `<span style="font-size:10px;padding:0 4px;border-radius:4px;background:${ACC_TONE.infoBg};color:${ACC_TONE.infoFg};font-weight:600;flex-shrink:0;">CLI</span>`
         : '';
+      const sharedPoolBadgeHtml = renderSharedPoolBadgeHtml(acc, accounts);
 
+      const isLoc = isAccountLocationIneligible(acc);
+      const isSecPol = isAccountSecurityPolicyViolated(acc);
       const isTos = isAccountTosRestricted(acc);
       const appealUrl = resolveAccountAppealUrl(acc);
-      const tosBadgeHtml = isTos
+      const statusBadgeHtml = isLoc
+        ? `<span data-agyplus-role="account-location-badge" title="${esc(
+            aT('当前代理出口地区不支持，请切换代理节点重试（非账号封禁）', 'Proxy exit region unsupported; switch proxy location (not banned)')
+          )}" style="font-size:10px;padding:0 5px;border-radius:4px;background:${ACC_TONE.warnBg};color:${ACC_TONE.warnFg};border:1px solid ${ACC_TONE.warnBorderColor};font-weight:600;flex-shrink:0;">${aT(
+            '代理地区受限',
+            'Region'
+          )}</span>`
+        : isSecPol
+        ? `<span data-agyplus-role="account-secpol-badge" title="${esc(
+            aT('受组织安全策略限制，请联系管理员确认权限', 'Restricted by organization security policy')
+          )}" style="font-size:10px;padding:0 5px;border-radius:4px;background:${ACC_TONE.warnBg};color:${ACC_TONE.warnFg};border:1px solid ${ACC_TONE.warnBorderColor};font-weight:600;flex-shrink:0;">${aT(
+            '组织策略',
+            'Org Policy'
+          )}</span>`
+        : isTos
         ? `<span data-agyplus-role="account-tos-badge" title="${esc(
             acc.statusMessage || acc.quota?.statusMessage || aT('账号已被上游风控受限', 'Account restricted by upstream')
           )}" style="font-size:10px;padding:0 5px;border-radius:4px;background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};border:1px solid ${ACC_TONE.dangerBorderColor};font-weight:600;flex-shrink:0;">${aT(
@@ -2644,23 +3438,23 @@ function renderPopoverVaultSlot(slotEl) {
 
       const mid = document.createElement('div');
       mid.style.cssText = 'min-width:0;flex:1;display:flex;flex-direction:column;gap:1px;';
-      mid.innerHTML = `<div style="display:flex;align-items:center;gap:5px;min-width:0;"><span style="font-size:12px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+      mid.innerHTML = `<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0;"><span style="font-size:12px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
         getDistinctAccountDisplayName(acc)
       )}</span>${labelHtml}${renderTierBadgeHtml(
         acc.tier,
         acc.tierName
-      )}${tosBadgeHtml}${cliOnlyBadge}</div><span data-agyplus-part="account-email" style="font-size:10.5px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+      )}${sharedPoolBadgeHtml}${statusBadgeHtml}${cliOnlyBadge}</div><span data-agyplus-part="account-email" style="font-size:10.5px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
         acc.email
       )}</span>`;
 
       const rowActions = document.createElement('div');
-      rowActions.style.cssText = 'display:inline-flex;align-items:center;gap:5px;flex-shrink:0;';
+      rowActions.style.cssText = 'display:inline-flex;align-items:center;gap:4px;flex-shrink:0;';
 
       if (isTos && appealUrl) {
         const apBtn = document.createElement('button');
         apBtn.type = 'button';
         apBtn.setAttribute('data-agyplus-role', 'account-appeal-btn');
-        apBtn.style.cssText = `height:23px;padding:0 8px;border-radius:6px;border:1px solid ${ACC_TONE.dangerBorderColor};background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;`;
+        apBtn.style.cssText = `height:23px;padding:0 7px;border-radius:6px;border:1px solid ${ACC_TONE.dangerBorderColor};background:${ACC_TONE.dangerBg};color:${ACC_TONE.dangerFg};font-size:10.5px;font-weight:600;cursor:pointer;flex-shrink:0;`;
         apBtn.textContent = aT('申诉', 'Appeal');
         apBtn.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -2668,6 +3462,40 @@ function renderPopoverVaultSlot(slotEl) {
         });
         rowActions.appendChild(apBtn);
       }
+
+      if (isTos) {
+        const resetTip = aT('已解除封禁？手动复位风控状态', 'Unbanned? Manually reset restriction status');
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.disabled = vaultState.clearingTosId === acc.id;
+        resetBtn.setAttribute('data-agyplus-role', 'account-clear-tos-btn');
+        resetBtn.setAttribute('aria-label', resetTip);
+        bindAccTooltip(resetBtn, resetTip);
+        resetBtn.style.cssText =
+          'width:23px;height:23px;padding:0;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;';
+        resetBtn.innerHTML = ACC_ICON_RESET_SVG;
+        resetBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          ctx.clearAccountTosStatus(acc.id);
+        });
+        rowActions.appendChild(resetBtn);
+      }
+
+      const isoTip = aT('隔离多开启动 (CLI / 桌面)', 'Launch Isolated Instance (CLI / Desktop)');
+      const isoBtn = document.createElement('button');
+      isoBtn.type = 'button';
+      isoBtn.disabled = vaultState.launchingIsolatedId === acc.id;
+      isoBtn.setAttribute('data-agyplus-role', 'account-launch-isolated-btn');
+      isoBtn.setAttribute('aria-label', isoTip);
+      bindAccTooltip(isoBtn, isoTip);
+      isoBtn.style.cssText =
+        'width:23px;height:23px;padding:0;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;';
+      isoBtn.innerHTML = ACC_ICON_LAUNCH_SVG;
+      isoBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openIsolatedLaunchMenu(isoBtn, acc);
+      });
+      rowActions.appendChild(isoBtn);
 
       const swBtn = document.createElement('button');
       swBtn.type = 'button';
@@ -2687,8 +3515,15 @@ function renderPopoverVaultSlot(slotEl) {
       rowCard.appendChild(topLine);
 
       const quotaWrap = document.createElement('div');
+      const fallbackStatus = isLoc
+        ? { status: 'location_ineligible' }
+        : isSecPol
+        ? { status: 'security_policy_violated' }
+        : isTos
+        ? { status: 'tos_disabled' }
+        : null;
       quotaWrap.innerHTML = renderFourBarOrRingQuotaHtml(
-        isTos && !acc.quota ? { status: 'tos_disabled' } : acc.quota,
+        !acc.quota && fallbackStatus ? fallbackStatus : acc.quota,
         {
           useRings: true,
           compact: true
@@ -2865,9 +3700,26 @@ function renderPopoverProfileHeader(profileSec) {
         'Active'
       )}</span>`
     : '';
+  const activeIsLoc = isAccountLocationIneligible(activeVaultAcc);
+  const activeIsSecPol = isAccountSecurityPolicyViolated(activeVaultAcc);
   const activeIsTos = isAccountTosRestricted(activeVaultAcc);
   const activeAppealUrl = resolveAccountAppealUrl(activeVaultAcc);
-  const activeTosBadgeHtml = activeIsTos
+  const activeSharedBadgeHtml = activeVaultAcc ? renderSharedPoolBadgeHtml(activeVaultAcc) : '';
+  const activeTosBadgeHtml = activeIsLoc
+    ? `<span data-agyplus-role="account-location-badge" title="${esc(
+        aT('当前代理出口地区不支持，请更换代理节点（非账号封禁）', 'Proxy exit region unsupported; change proxy exit (not banned)')
+      )}" style="font-size:10px;padding:1px 5px;border-radius:4px;background:${ACC_TONE.warnBg};color:${ACC_TONE.warnFg};border:1px solid ${ACC_TONE.warnBorderColor};font-weight:600;flex-shrink:0;">${aT(
+        '代理地区受限',
+        'Region'
+      )}</span>`
+    : activeIsSecPol
+    ? `<span data-agyplus-role="account-secpol-badge" title="${esc(
+        aT('受组织安全策略限制', 'Restricted by organization security policy')
+      )}" style="font-size:10px;padding:1px 5px;border-radius:4px;background:${ACC_TONE.warnBg};color:${ACC_TONE.warnFg};border:1px solid ${ACC_TONE.warnBorderColor};font-weight:600;flex-shrink:0;">${aT(
+        '组织策略',
+        'Org Policy'
+      )}</span>`
+    : activeIsTos
     ? `<span data-agyplus-role="account-tos-badge" title="${esc(
         activeVaultAcc?.statusMessage ||
           activeVaultAcc?.quota?.statusMessage ||
@@ -2884,12 +3736,12 @@ function renderPopoverProfileHeader(profileSec) {
     : '';
   nameRow.innerHTML = `<span style="font-size:13px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
     displayName
-  )}</span>${tierHtml}${activeBadgeHtml}${activeTosBadgeHtml}${cliSyncHtml}`;
+  )}</span>${tierHtml}${activeBadgeHtml}${activeSharedBadgeHtml}${activeTosBadgeHtml}${cliSyncHtml}`;
   infoCol.appendChild(nameRow);
 
   if (activeEmail) {
     const emailRow = document.createElement('div');
-    emailRow.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;';
+    emailRow.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;';
     const emailSpan = document.createElement('span');
     emailSpan.setAttribute('data-agyplus-part', 'account-email');
     emailSpan.style.cssText =
@@ -2907,6 +3759,24 @@ function renderPopoverProfileHeader(profileSec) {
         openExternalUrlViaBridge(activeAppealUrl);
       });
       emailRow.appendChild(apBtn);
+    }
+    if (activeIsTos && activeVaultAcc?.id) {
+      const rstBtn = document.createElement('button');
+      rstBtn.type = 'button';
+      rstBtn.disabled = vaultState.clearingTosId === activeVaultAcc.id;
+      rstBtn.setAttribute('data-agyplus-role', 'account-clear-tos-btn');
+      rstBtn.style.cssText =
+        'height:18px;padding:0 6px;border-radius:4px;border:1px solid var(--border);background:var(--secondary);color:var(--foreground);font-size:10px;font-weight:500;cursor:pointer;flex-shrink:0;';
+      rstBtn.textContent = aT('手动复位', 'Reset');
+      bindAccTooltip(
+        rstBtn,
+        aT('已解除封禁？手动复位风控状态', 'Unbanned? Manually reset restriction status')
+      );
+      rstBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        ctx.clearAccountTosStatus(activeVaultAcc.id);
+      });
+      emailRow.appendChild(rstBtn);
     }
     infoCol.appendChild(emailRow);
   }
@@ -3023,6 +3893,7 @@ const prevCloseAccountPopover =
   typeof ctx.closeAccountPopover === 'function' ? ctx.closeAccountPopover : null;
 
 ctx.closeAccountPopover = function closeAccountPopover() {
+  closeIsolatedLaunchMenu();
   if (accountPopoverEscHandler && typeof window.removeEventListener === 'function') {
     window.removeEventListener('keydown', accountPopoverEscHandler, true);
     accountPopoverEscHandler = null;
@@ -3033,6 +3904,9 @@ ctx.closeAccountPopover = function closeAccountPopover() {
   document
     .querySelectorAll(`[data-agyplus-ext="${ACCOUNT_POPOVER_EXT}"]`)
     .forEach((el) => el.remove());
+  if (!isAccountPanelOrPopoverOpen()) {
+    stopWeeklyCatchupWatcher();
+  }
 };
 
 ctx.openAccountPopover = function openAccountPopover(anchorEl) {
@@ -3120,7 +3994,10 @@ ctx.openAccountPopover = function openAccountPopover(anchorEl) {
 
   document.body.appendChild(overlay);
 
-  ctx.fetchVaultAccounts(true).then(() => maybeTriggerOnOpenStaleQuotaRefresh());
+  ctx.fetchVaultAccounts(true).then(() => {
+    maybeTriggerOnOpenStaleQuotaRefresh();
+    ensureWeeklyCatchupWatcher();
+  });
 };
 
 ctx.renderAccountsTab = function renderAccountsTab(container) {
@@ -3552,10 +4429,9 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
   const accounts = vaultState.accounts || [];
   const { activeVaultAcc: curActiveAcc, isSignedIn: hostSignedIn } = resolveActiveAccountContext();
   const activeDesktopId = curActiveAcc?.id || '';
-  const bestOverall = accounts.find((a) => a.id === vaultState.recommendedAccountId) || null;
-  const switchCandidate = accounts.find((a) => a.id === vaultState.switchCandidateId) || null;
+  const dualRec = resolveDualPoolRecommendations(accounts);
 
-  // Primary section: Account Matrix List (+ compact smart recommendation strip when >= 2 accounts)
+  // Primary section: Account Matrix List (+ compact dual-pool smart recommendation strip when >= 2 accounts)
   const listSec = document.createElement('div');
   listSec.className = 'space-y-2.5';
   const listHeader = document.createElement('div');
@@ -3565,65 +4441,87 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
   )}</h3>`;
   listSec.appendChild(listHeader);
 
-  if (accounts.length >= 2 && (switchCandidate || bestOverall)) {
-    const alreadyOptimal = Boolean(
-      hostSignedIn &&
-        bestOverall &&
-        (activeDesktopId ? bestOverall.id === activeDesktopId : bestOverall.activeInDesktop)
-    );
-    const displayAcc = alreadyOptimal ? bestOverall : bestOverall || switchCandidate;
-
+  if (accounts.length >= 2 && (dualRec.gemini || dualRec.claude)) {
     const recStrip = document.createElement('div');
     recStrip.className = 'agy-card rounded-xl border border-border';
     recStrip.style.cssText =
-      'padding:9px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;background:rgba(148,163,184,0.04);';
+      'padding:10px 12px;display:flex;flex-direction:column;gap:8px;background:rgba(148,163,184,0.04);';
 
-    const recLeft = document.createElement('div');
-    recLeft.style.cssText = 'display:inline-flex;align-items:center;gap:5px;min-width:0;';
+    const recHead = document.createElement('div');
+    recHead.style.cssText = 'display:inline-flex;align-items:center;gap:5px;min-width:0;';
     const recTitle = document.createElement('span');
     recTitle.style.cssText = 'font-size:12px;font-weight:500;color:var(--muted-foreground);white-space:nowrap;';
-    recTitle.textContent = aT('智能推荐最佳账号', 'Recommended Account');
-    recLeft.appendChild(recTitle);
+    recTitle.textContent = aT('双池智能推荐', 'Dual-Pool Recommended');
+    recHead.appendChild(recTitle);
     const recInfo = createInfoIconNode(
       aT(
-        '综合订阅等级、双池有效余量与临期重置优先评分',
-        'Scored by tier, dual-pool quota & reset urgency'
+        '分别按 Gemini 与 Claude 额度池优选最佳账号，存在备选时自动错开避免单号撞车',
+        'Picks the best account separately for Gemini and Claude pools, staggering candidates to avoid contention'
       )
     );
-    if (recInfo) recLeft.appendChild(recInfo);
+    if (recInfo) recHead.appendChild(recInfo);
+    recStrip.appendChild(recHead);
 
-    const recRight = document.createElement('div');
-    recRight.setAttribute('data-agyplus-role', 'accounts-tab-smart-recommend');
-    recRight.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;';
+    const recGrid = document.createElement('div');
+    recGrid.setAttribute('data-agyplus-role', 'accounts-tab-smart-recommend');
+    recGrid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px;';
 
-    if (displayAcc) {
-      const accBadge = document.createElement('div');
-      accBadge.style.cssText = 'display:inline-flex;align-items:center;gap:6px;min-width:0;';
-      accBadge.innerHTML = `${renderAccAvatar(displayAcc, 20)}<span style="font-size:12px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
-        getDistinctAccountDisplayName(displayAcc)
-      )}</span>${renderTierBadgeHtml(displayAcc.tier, displayAcc.tierName)}`;
-      recRight.appendChild(accBadge);
-    }
-
-    if (alreadyOptimal) {
-      const okTag = document.createElement('span');
-      okTag.style.cssText = `font-size:11px;padding:2px 8px;border-radius:6px;background:${ACC_TONE.successBg};color:${ACC_TONE.successFg};font-weight:600;white-space:nowrap;flex-shrink:0;`;
-      okTag.textContent = aT('当前已最优', 'Optimal Active');
-      recRight.appendChild(okTag);
-    } else if (displayAcc && typeof ui.createActionButton === 'function') {
-      const fastBtn = ui.createActionButton(
-        vaultState.switchingId === displayAcc.id
-          ? aT('热切中…', 'Switching…')
-          : aT('切至该号', 'Switch to Best'),
-        () => ctx.triggerSeamlessAccountSwitch(displayAcc.id, vaultState.switchScope)
+    const buildPoolRecTile = (poolTitle, poolKey, recItem) => {
+      const tile = document.createElement('div');
+      tile.setAttribute('data-agyplus-pool-rec', poolKey);
+      tile.style.cssText =
+        'padding:7px 9px;border-radius:8px;border:1px solid var(--border);background:var(--background);display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;';
+      if (!recItem || !recItem.account) {
+        tile.innerHTML = `<span style="font-size:11px;color:var(--muted-foreground);">${esc(
+          poolTitle
+        )} · --</span>`;
+        return tile;
+      }
+      const acc = recItem.account;
+      const isCurBest = Boolean(
+        hostSignedIn && (activeDesktopId ? acc.id === activeDesktopId : acc.activeInDesktop)
       );
-      fastBtn.style.borderColor = ACC_TONE.successBorderColor;
-      fastBtn.style.color = ACC_TONE.successFg;
-      recRight.appendChild(fastBtn);
-    }
+      const left = document.createElement('div');
+      left.style.cssText = 'display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;';
+      const pctHtml =
+        typeof recItem.poolPct === 'number'
+          ? `<span style="font-size:10.5px;font-weight:600;color:${getPctColor(
+              recItem.poolPct
+            )};font-variant-numeric:tabular-nums;">${recItem.poolPct}%</span>`
+          : '';
+      left.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;"><span style="font-size:10.5px;font-weight:600;color:var(--muted-foreground);">${esc(
+        poolTitle
+      )}</span>${pctHtml}</div><div style="display:inline-flex;align-items:center;gap:5px;min-width:0;">${renderAccAvatar(
+        acc,
+        18
+      )}<span style="font-size:11.5px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(
+        getDistinctAccountDisplayName(acc)
+      )}</span>${renderTierBadgeHtml(acc.tier, acc.tierName)}</div>`;
+      tile.appendChild(left);
 
-    recStrip.appendChild(recLeft);
-    recStrip.appendChild(recRight);
+      if (isCurBest) {
+        const okTag = document.createElement('span');
+        okTag.style.cssText = `font-size:10px;padding:2px 6px;border-radius:5px;background:${ACC_TONE.successBg};color:${ACC_TONE.successFg};font-weight:600;white-space:nowrap;flex-shrink:0;`;
+        okTag.textContent = aT('当前最优', 'Optimal');
+        tile.appendChild(okTag);
+      } else {
+        const swPoolBtn = document.createElement('button');
+        swPoolBtn.type = 'button';
+        swPoolBtn.disabled = Boolean(vaultState.switchingId);
+        swPoolBtn.style.cssText = `height:22px;padding:0 8px;border-radius:6px;border:1px solid ${ACC_TONE.successBorderColor};background:${ACC_TONE.successBg};color:${ACC_TONE.successFg};font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap;flex-shrink:0;`;
+        swPoolBtn.textContent =
+          vaultState.switchingId === acc.id ? aT('热切中…', '…') : aT('切换', 'Switch');
+        swPoolBtn.addEventListener('click', () => {
+          ctx.triggerSeamlessAccountSwitch(acc.id, vaultState.switchScope);
+        });
+        tile.appendChild(swPoolBtn);
+      }
+      return tile;
+    };
+
+    recGrid.appendChild(buildPoolRecTile('Gemini', 'gemini', dualRec.gemini));
+    recGrid.appendChild(buildPoolRecTile('Claude / GPT', 'claude', dualRec.claude));
+    recStrip.appendChild(recGrid);
     listSec.appendChild(recStrip);
   }
 
@@ -3724,9 +4622,38 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
       b.textContent = aT('已停用推荐', 'Paused');
       titleLine.appendChild(b);
     }
+    const sharedHtml = renderSharedPoolBadgeHtml(acc, accounts);
+    if (sharedHtml) {
+      const sw = document.createElement('span');
+      sw.style.display = 'inline-flex';
+      sw.innerHTML = sharedHtml;
+      titleLine.appendChild(sw);
+    }
+    const rowIsLoc = isAccountLocationIneligible(acc);
+    const rowIsSecPol = isAccountSecurityPolicyViolated(acc);
     const rowIsTos = isAccountTosRestricted(acc);
     const rowAppealUrl = resolveAccountAppealUrl(acc);
-    if (rowIsTos) {
+    if (rowIsLoc) {
+      const lb = document.createElement('span');
+      lb.setAttribute('data-agyplus-role', 'account-location-badge');
+      lb.title = aT(
+        '当前代理出口地区不支持，请更换代理节点后重试（非账号封禁）',
+        'Current proxy exit region is unsupported; switch proxy location and retry (not banned)'
+      );
+      lb.style.cssText = `font-size:10px;padding:1px 6px;border-radius:4px;background:${ACC_TONE.warnBg};color:${ACC_TONE.warnFg};border:1px solid ${ACC_TONE.warnBorderColor};font-weight:600;`;
+      lb.textContent = aT('出口地区受限', 'Region Restricted');
+      titleLine.appendChild(lb);
+    } else if (rowIsSecPol) {
+      const sb = document.createElement('span');
+      sb.setAttribute('data-agyplus-role', 'account-secpol-badge');
+      sb.title = aT(
+        '受组织安全策略限制，请联系所属组织管理员确认访问权限',
+        'Restricted by organization security policy; check with your workspace administrator'
+      );
+      sb.style.cssText = `font-size:10px;padding:1px 6px;border-radius:4px;background:${ACC_TONE.warnBg};color:${ACC_TONE.warnFg};border:1px solid ${ACC_TONE.warnBorderColor};font-weight:600;`;
+      sb.textContent = aT('组织策略受限', 'Org Policy');
+      titleLine.appendChild(sb);
+    } else if (rowIsTos) {
       const tb = document.createElement('span');
       tb.setAttribute('data-agyplus-role', 'account-tos-badge');
       tb.title =
@@ -3807,14 +4734,31 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
     emailSpan.textContent = acc.email || '';
     emailLine.appendChild(emailSpan);
 
-    const appendWarnMsg = (msg) => {
+    const appendWarnMsg = (msg, tone = 'danger') => {
       const warnSpan = document.createElement('span');
-      warnSpan.style.cssText = `display:inline-flex;align-items:center;gap:4px;font-size:11px;color:${ACC_TONE.dangerFg};font-weight:500;`;
+      const color = tone === 'warn' ? ACC_TONE.warnFg : ACC_TONE.dangerFg;
+      warnSpan.style.cssText = `display:inline-flex;align-items:center;gap:4px;font-size:11px;color:${color};font-weight:500;`;
       warnSpan.innerHTML = `${ACC_ICON_WARN_SVG}<span>${esc(msg)}</span>`;
       emailLine.appendChild(warnSpan);
     };
 
-    if (rowIsTos) {
+    if (rowIsLoc) {
+      appendWarnMsg(
+        aT(
+          '出口地区暂不支持，请切换代理节点后刷新（非账号封禁）',
+          'Proxy region unsupported — switch proxy location and refresh (not banned)'
+        ),
+        'warn'
+      );
+    } else if (rowIsSecPol) {
+      appendWarnMsg(
+        aT(
+          '受组织安全策略限制，请联系管理员确认访问权限',
+          'Restricted by organization security policy'
+        ),
+        'warn'
+      );
+    } else if (rowIsTos) {
       const reasonMsg = acc.statusMessage || acc.quota?.statusMessage || '';
       appendWarnMsg(
         reasonMsg || aT('账号已被上游风控受限', 'Account restricted by upstream')
@@ -3828,6 +4772,19 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
         appealBtn.addEventListener('click', () => openExternalUrlViaBridge(rowAppealUrl));
         emailLine.appendChild(appealBtn);
       }
+      const clearTosBtn = document.createElement('button');
+      clearTosBtn.type = 'button';
+      clearTosBtn.disabled = vaultState.clearingTosId === acc.id;
+      clearTosBtn.setAttribute('data-agyplus-role', 'account-clear-tos-btn');
+      clearTosBtn.style.cssText =
+        'height:18px;padding:0 7px;border-radius:4px;border:1px solid var(--border);background:var(--secondary);color:var(--foreground);font-size:10px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:3px;';
+      clearTosBtn.innerHTML = `${ACC_ICON_RESET_SVG}<span>${esc(
+        vaultState.clearingTosId === acc.id
+          ? aT('复位中…', 'Resetting…')
+          : aT('已解除封禁？手动复位', 'Unbanned? Reset')
+      )}</span>`;
+      clearTosBtn.addEventListener('click', () => ctx.clearAccountTosStatus(acc.id));
+      emailLine.appendChild(clearTosBtn);
     } else if (acc.quota && (acc.quota.status === 'validation_blocked' || acc.quota.status === 'forbidden')) {
       const forbidMsg =
         acc.quota.status === 'validation_blocked'
@@ -3909,6 +4866,21 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
         isRefreshingThis ? ACC_TONE.accentFg : ''
       )
     );
+
+    const isLaunchingThis = vaultState.launchingIsolatedId === acc.id;
+    const isolatedBtn = mkIconBtn(
+      ACC_ICON_LAUNCH_SVG,
+      isLaunchingThis
+        ? aT('正在启动隔离实例…', 'Launching isolated instance…')
+        : aT('隔离多开启动 (CLI / 桌面)', 'Launch Isolated Instance (CLI / Desktop)'),
+      (e) => {
+        e.stopPropagation();
+        openIsolatedLaunchMenu(isolatedBtn, acc);
+      },
+      isLaunchingThis ? ACC_TONE.accentFg : ''
+    );
+    isolatedBtn.setAttribute('data-agyplus-role', 'account-launch-isolated-btn');
+    actionsRight.appendChild(isolatedBtn);
 
     actionsRight.appendChild(
       mkIconBtn(
@@ -3995,7 +4967,9 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
         q ? q.gemini5hResetMs : 0,
         q ? q.geminiWeekPct : null,
         q ? q.geminiWeekResetMs : 0,
-        q ? q.geminiEffectivePct : null
+        q ? q.geminiEffectivePct : null,
+        false,
+        Boolean(q && (q.gemini5hDisabled || q.geminiFiveHourDisabled))
       ) +
       renderPoolMetricCardHtml(
         'Claude / GPT',
@@ -4003,7 +4977,9 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
         q ? q.claude5hResetMs : 0,
         q ? q.claudeWeekPct : null,
         q ? q.claudeWeekResetMs : 0,
-        q ? q.claudeEffectivePct : null
+        q ? q.claudeEffectivePct : null,
+        false,
+        Boolean(q && (q.claude5hDisabled || q.claudeFiveHourDisabled))
       );
     accCard.appendChild(gridWrap);
     cardsStack.appendChild(accCard);
@@ -4109,9 +5085,13 @@ ctx.renderAccountsTab = function renderAccountsTab(container) {
   container.appendChild(root);
 
   if (!vaultState.loaded && !vaultState.loading) {
-    ctx.fetchVaultAccounts(true).then(() => maybeTriggerOnOpenStaleQuotaRefresh());
+    ctx.fetchVaultAccounts(true).then(() => {
+      maybeTriggerOnOpenStaleQuotaRefresh();
+      ensureWeeklyCatchupWatcher();
+    });
   } else {
     maybeTriggerOnOpenStaleQuotaRefresh();
+    ensureWeeklyCatchupWatcher();
   }
 };
 
@@ -4149,6 +5129,8 @@ if (ctx.hostMode !== 'web' && ctx.state && ctx.state.bridgePort) {
   window.__AGYPLUS_OPT_CLEANUPS__.push(() => {
     clearTimeout(warmTimer);
     stopPendingSwitchWatcher();
+    stopWeeklyCatchupWatcher();
+    closeIsolatedLaunchMenu();
     closeSwitchGuardModal();
     ctx.closeAccountPopover?.();
     clearAccountSwitchToast();

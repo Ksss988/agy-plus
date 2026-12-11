@@ -332,8 +332,15 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function resolveUserHomeDir() {
+  if (process.platform === 'win32') {
+    return String(process.env.USERPROFILE || '').trim() || os.homedir();
+  }
+  return String(process.env.HOME || '').trim() || os.homedir();
+}
+
 function resolveDesktopUserDataDir() {
-  const home = os.homedir();
+  const home = resolveUserHomeDir();
   if (process.platform === 'win32') {
     const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
     return path.join(appData, 'Antigravity');
@@ -346,9 +353,12 @@ function resolveDesktopUserDataDir() {
 }
 
 function resolveGeminiPaths() {
-  const geminiRoot = path.join(os.homedir(), '.gemini');
+  const geminiRoot = path.join(resolveUserHomeDir(), '.gemini');
+  const antigravityDir = path.join(geminiRoot, 'antigravity');
   return {
     geminiRoot,
+    antigravityDir,
+    desktopFallbackTokenFile: path.join(antigravityDir, 'antigravity-oauth-token'),
     standaloneTokenFile: path.join(geminiRoot, 'jetski-standalone-oauth-token'),
     cliTokenFile: path.join(geminiRoot, 'antigravity-cli', 'antigravity-oauth-token'),
     legacyOauthCredsFile: path.join(geminiRoot, 'oauth_creds.json'),
@@ -403,7 +413,20 @@ function buildHostTokenEnvelope(input = {}) {
   if (resolvedEmail) {
     envelope.id_token_email = resolvedEmail;
   }
-  envelope.writer_id = String(input.writerId || generateWriterId()).trim();
+  // Always stamp a fresh writer_id on credential writes unless preserveWriterId is explicitly requested,
+  // so stale writer_id values never suppress external change detection or block token refresh writes.
+  const explicitWriterId =
+    input.preserveWriterId === true ? String(input.writerId || '').trim() : '';
+  const staleWriterId = String(
+    input.previousWriterId ||
+      input.writer_id ||
+      (input.preserveWriterId === true ? '' : input.writerId || '')
+  ).trim();
+  let nextWriterId = explicitWriterId || generateWriterId();
+  if (!explicitWriterId && staleWriterId && nextWriterId === staleWriterId) {
+    nextWriterId = generateWriterId();
+  }
+  envelope.writer_id = nextWriterId;
   return envelope;
 }
 
@@ -460,6 +483,7 @@ function parseHostTokenEnvelope(rawInput) {
   const email =
     String(parsed.id_token_email || parsed.email || tok.email || '').trim() ||
     decodeJwtEmailUnsafe(idToken);
+  const writerId = String(parsed.writer_id || parsed.writerId || '').trim();
 
   return {
     accessToken,
@@ -469,6 +493,7 @@ function parseHostTokenEnvelope(rawInput) {
     projectId,
     authMethod,
     email,
+    writerId,
     fingerprint: hashTokenFingerprint(refreshToken)
   };
 }
@@ -492,6 +517,55 @@ function cacheDesktopSystemCredential(parsed) {
     value: parsed ? { ...parsed } : null
   };
   return parsed ? { ...parsed } : null;
+}
+
+function isDirectoryPresent(dirPath) {
+  try {
+    return Boolean(dirPath && fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory());
+  } catch {
+    return false;
+  }
+}
+
+function syncDesktopFallbackTokenFile(paths, contentStr) {
+  if (!paths || !paths.desktopFallbackTokenFile) return false;
+  const fallbackDir = path.dirname(paths.desktopFallbackTokenFile);
+  if (!isDirectoryPresent(fallbackDir)) return false;
+  writeAtomicPrivateFile(paths.desktopFallbackTokenFile, contentStr);
+  return true;
+}
+
+function readDesktopFallbackFiles(paths) {
+  const candidates = [];
+  if (
+    isDirectoryPresent(path.dirname(paths.desktopFallbackTokenFile)) &&
+    fs.existsSync(paths.desktopFallbackTokenFile)
+  ) {
+    candidates.push(paths.desktopFallbackTokenFile);
+  }
+  if (fs.existsSync(paths.standaloneTokenFile)) {
+    candidates.push(paths.standaloneTokenFile);
+  }
+  if (candidates.length > 1) {
+    candidates.sort((a, b) => {
+      let ma = 0;
+      let mb = 0;
+      try {
+        ma = fs.statSync(a).mtimeMs || 0;
+      } catch {}
+      try {
+        mb = fs.statSync(b).mtimeMs || 0;
+      } catch {}
+      return mb - ma;
+    });
+  }
+  for (const filePath of candidates) {
+    try {
+      const parsed = parseHostTokenEnvelope(fs.readFileSync(filePath, 'utf8'));
+      if (parsed) return parsed;
+    } catch {}
+  }
+  return null;
 }
 
 function readDesktopSystemCredential({ force = false } = {}) {
@@ -535,19 +609,31 @@ function readDesktopSystemCredential({ force = false } = {}) {
     } catch {}
   }
 
-  if (fs.existsSync(paths.standaloneTokenFile)) {
-    try {
-      const parsed = parseHostTokenEnvelope(fs.readFileSync(paths.standaloneTokenFile, 'utf8'));
-      if (parsed) return cacheDesktopSystemCredential(parsed);
-    } catch {}
+  const fallbackParsed = readDesktopFallbackFiles(paths);
+  if (fallbackParsed) {
+    return cacheDesktopSystemCredential(fallbackParsed);
   }
   return cacheDesktopSystemCredential(null);
 }
 
 function writeDesktopSystemCredential(tokenInput) {
   try {
-    const envelope = buildHostTokenEnvelope(tokenInput);
-    let jsonStr = JSON.stringify(envelope);
+    const prevWriterId = String(
+      tokenInput?.previousWriterId ||
+        tokenInput?.writerId ||
+        tokenInput?.writer_id ||
+        sysCredCache.value?.writerId ||
+        ''
+    ).trim();
+    const envelope = buildHostTokenEnvelope({
+      ...(tokenInput || {}),
+      writerId: '',
+      writer_id: '',
+      previousWriterId: prevWriterId,
+      preserveWriterId: false
+    });
+    const fullJsonStr = JSON.stringify(envelope);
+    let jsonStr = fullJsonStr;
     const paths = resolveGeminiPaths();
 
     if (process.platform === 'win32') {
@@ -575,8 +661,9 @@ function writeDesktopSystemCredential(tokenInput) {
       const b64 = Buffer.from(jsonStr, 'utf8').toString('base64');
       runWinCredHelper({ AGYPLUS_CRED_MODE: 'write', AGYPLUS_CRED_B64: b64 });
       if (fs.existsSync(paths.standaloneTokenFile)) {
-        writeAtomicPrivateFile(paths.standaloneTokenFile, jsonStr);
+        writeAtomicPrivateFile(paths.standaloneTokenFile, fullJsonStr);
       }
+      syncDesktopFallbackTokenFile(paths, fullJsonStr);
     } else if (process.platform === 'darwin') {
       const encoded = `${GO_KEYRING_PREFIX}${Buffer.from(jsonStr, 'utf8').toString('base64')}`;
       try {
@@ -592,11 +679,13 @@ function writeDesktopSystemCredential(tokenInput) {
         { stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 }
       );
       if (fs.existsSync(paths.standaloneTokenFile)) {
-        writeAtomicPrivateFile(paths.standaloneTokenFile, jsonStr);
+        writeAtomicPrivateFile(paths.standaloneTokenFile, fullJsonStr);
       }
+      syncDesktopFallbackTokenFile(paths, fullJsonStr);
     } else {
-      // Linux: write standalone file + Secret Service collections
-      writeAtomicPrivateFile(paths.standaloneTokenFile, jsonStr);
+      // Linux: write standalone file, Hub 2.x desktop fallback file (if dir exists), and Secret Service collections
+      writeAtomicPrivateFile(paths.standaloneTokenFile, fullJsonStr);
+      syncDesktopFallbackTokenFile(paths, fullJsonStr);
       try {
         execFileSync(
           'secret-tool',
@@ -619,7 +708,7 @@ function writeDesktopSystemCredential(tokenInput) {
       } catch {}
     }
 
-    const parsed = parseHostTokenEnvelope(jsonStr);
+    const parsed = parseHostTokenEnvelope(fullJsonStr);
     if (parsed) {
       cacheDesktopSystemCredential(parsed);
     } else {
@@ -654,10 +743,31 @@ function readCliCredential({ sysCredSnapshot } = {}) {
 
 function writeCliCredential(tokenInput, { forceCreateFile = false } = {}) {
   const paths = resolveGeminiPaths();
-  const envelope = buildHostTokenEnvelope(tokenInput);
+  let existingCliWriterId = '';
+  if (fs.existsSync(paths.cliTokenFile)) {
+    try {
+      existingCliWriterId = parseHostTokenEnvelope(fs.readFileSync(paths.cliTokenFile, 'utf8'))?.writerId || '';
+    } catch {}
+  }
+  const envelope = buildHostTokenEnvelope({
+    ...(tokenInput || {}),
+    writerId: '',
+    writer_id: '',
+    previousWriterId: String(
+      tokenInput?.previousWriterId || tokenInput?.writerId || tokenInput?.writer_id || existingCliWriterId
+    ).trim(),
+    preserveWriterId: false
+  });
   const jsonStr = JSON.stringify(envelope, null, 2);
 
-  if (forceCreateFile || fs.existsSync(paths.cliTokenFile)) {
+  // CLI credential writes are strictly scoped to CLI-only files and must NEVER touch
+  // desktop standaloneTokenFile (jetski-standalone-oauth-token) or desktopFallbackTokenFile.
+  const cliTarget = path.resolve(paths.cliTokenFile);
+  const desktopProtected = new Set([
+    path.resolve(paths.standaloneTokenFile),
+    path.resolve(paths.desktopFallbackTokenFile)
+  ]);
+  if (!desktopProtected.has(cliTarget) && (forceCreateFile || fs.existsSync(paths.cliTokenFile))) {
     writeAtomicPrivateFile(paths.cliTokenFile, jsonStr);
   }
   if (fs.existsSync(paths.legacyOauthCredsFile)) {
@@ -761,6 +871,8 @@ let cliProcCache = { ts: 0, list: [] };
 const cliPidDetailCache = new Map();
 const CLI_PROC_CACHE_TTL_MS = 5000;
 const TRANSIENT_CLI_ARGS_RE = /\s(--version|-v|--help|-h|version|status|doctor|completion)(\s|$)/i;
+const HUB_CLI_ARGS_RE = /(?:^|\s)--hub(?:=|\s|$)/i;
+const AGY_CLI_BIN_NAMES = new Set(['agy', 'agy-cli', 'antigravity-cli']);
 const GENERIC_SHELL_NAMES = new Set([
   'powershell',
   'pwsh',
@@ -802,16 +914,91 @@ function parsePsElapsedMs(rawEtime) {
   return ((days * 24 + hours) * 3600 + mins * 60 + secs) * 1000;
 }
 
+function splitCommandTokensBasic(rawCmd) {
+  const text = String(rawCmd || '').trim();
+  if (!text) return [];
+  const tokens = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    tokens.push(m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3]);
+  }
+  return tokens;
+}
+
+function normalizeExeBase(rawToken) {
+  const clean = String(rawToken || '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/\\/g, '/');
+  if (!clean) return '';
+  return path.posix.basename(clean).replace(/\.exe$/i, '').toLowerCase();
+}
+
+function isAgyCliProcessCandidate(comm = '', cmdLine = '') {
+  const rawComm = String(comm || '').trim();
+  const rawCmd = String(cmdLine || '').trim() || rawComm;
+  if (!rawCmd) return { matched: false, isHub: false, transient: false };
+
+  const tokens = splitCommandTokensBasic(rawCmd);
+  const firstTok = tokens[0] || rawComm;
+  const commBase = normalizeExeBase(rawComm);
+  const exeBase = normalizeExeBase(firstTok);
+
+  if (/\bagy-plus\b/i.test(rawCmd) || /\blanguage_server\b/i.test(exeBase) || /\blanguage_server\b/i.test(commBase)) {
+    return { matched: false, isHub: false, transient: false };
+  }
+
+  let matched = AGY_CLI_BIN_NAMES.has(exeBase) || AGY_CLI_BIN_NAMES.has(commBase);
+
+  // Also support node-wrapped CLI invocations like `node /path/to/bin/agy --hub`
+  if (!matched && (exeBase === 'node' || commBase === 'node')) {
+    const scriptTok = tokens.slice(1).find((tok) => tok && !tok.startsWith('-')) || '';
+    const scriptBase = normalizeExeBase(scriptTok).replace(/\.(?:m|c)?js$/i, '');
+    if (AGY_CLI_BIN_NAMES.has(scriptBase) && !/\bagy-plus\b/i.test(scriptTok)) {
+      matched = true;
+    }
+  }
+
+  if (!matched) {
+    return { matched: false, isHub: false, transient: false };
+  }
+
+  const isHub = HUB_CLI_ARGS_RE.test(rawCmd);
+  const transient = !isHub && TRANSIENT_CLI_ARGS_RE.test(rawCmd);
+  return { matched: true, isHub, transient };
+}
+
 function summarizeAgyCliCommand(rawCmd) {
   const text = String(rawCmd || '').trim();
   if (!text) return 'agy';
+  let firstToken = '';
   let rest = text;
   if (rest.startsWith('"')) {
     const endQuote = rest.indexOf('"', 1);
+    firstToken = endQuote > 0 ? rest.slice(1, endQuote) : rest;
     rest = endQuote > 0 ? rest.slice(endQuote + 1).trim() : '';
   } else {
     const firstSpace = rest.search(/\s/);
+    firstToken = firstSpace > 0 ? rest.slice(0, firstSpace) : rest;
     rest = firstSpace > 0 ? rest.slice(firstSpace + 1).trim() : '';
+  }
+  if (normalizeExeBase(firstToken) === 'node' && rest) {
+    let scriptTok = '';
+    let afterScript = rest;
+    if (rest.startsWith('"')) {
+      const eq = rest.indexOf('"', 1);
+      scriptTok = eq > 0 ? rest.slice(1, eq) : rest;
+      afterScript = eq > 0 ? rest.slice(eq + 1).trim() : '';
+    } else {
+      const sp = rest.search(/\s/);
+      scriptTok = sp > 0 ? rest.slice(0, sp) : rest;
+      afterScript = sp > 0 ? rest.slice(sp + 1).trim() : '';
+    }
+    const scriptBase = normalizeExeBase(scriptTok).replace(/\.(?:m|c)?js$/i, '');
+    if (AGY_CLI_BIN_NAMES.has(scriptBase)) {
+      rest = afterScript;
+    }
   }
   const safeArgs = rest.replace(/(--?(?:token|key|secret)\S*=)\S+/gi, '$1***').slice(0, 96);
   return safeArgs ? `agy ${safeArgs}` : 'agy';
@@ -846,14 +1033,14 @@ function listRunningAgyCliProcesses({ force = false } = {}) {
     if (process.platform === 'win32') {
       const fastCsv = execFileSync(
         'tasklist.exe',
-        ['/FI', 'IMAGENAME eq agy.exe', '/FO', 'CSV', '/NH'],
-        { encoding: 'utf8', windowsHide: true, timeout: 2500, stdio: ['ignore', 'pipe', 'ignore'] }
+        ['/FO', 'CSV', '/NH'],
+        { encoding: 'utf8', windowsHide: true, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }
       );
       const livePids = [];
       for (const line of fastCsv.split(/\r?\n/)) {
-        const m = line.match(/^"agy\.exe","(\d+)"/i);
+        const m = line.match(/^"(agy(?:-cli)?|antigravity-cli)\.exe","(\d+)"/i);
         if (m) {
-          const pid = Number(m[1]);
+          const pid = Number(m[2]);
           if (Number.isInteger(pid) && pid > 0 && pid !== process.pid && pid !== process.ppid) {
             livePids.push(pid);
           }
@@ -895,7 +1082,7 @@ function listRunningAgyCliProcesses({ force = false } = {}) {
           'foreach ($p in $agys) {',
           '  $ms = 0; if ($p.CreationDate) { $dt = [Management.ManagementDateTimeConverter]::ToDateTime([string]$p.CreationDate); $ms = [int64]($dt.ToUniversalTime().Subtract($Epoch).TotalMilliseconds) }',
           '  $p1 = $map[[int]$p.ParentProcessId]; $p2 = if ($p1 -and $p1.ParentProcessId) { $map[[int]$p1.ParentProcessId] } else { $null }',
-          '  $items += [PSCustomObject]@{ pid = [int]$p.ProcessId; startMs = $ms; cmd = [string]$p.CommandLine; p1Name = if ($p1) { [string]$p1.Name } else { "" }; p1Cmd = if ($p1) { [string]$p1.CommandLine } else { "" }; p2Name = if ($p2) { [string]$p2.Name } else { "" } }',
+          '  $items += [PSCustomObject]@{ pid = [int]$p.ProcessId; name = [string]$p.Name; startMs = $ms; cmd = [string]$p.CommandLine; p1Name = if ($p1) { [string]$p1.Name } else { "" }; p1Cmd = if ($p1) { [string]$p1.CommandLine } else { "" }; p2Name = if ($p2) { [string]$p2.Name } else { "" } }',
           '}',
           '$items | ConvertTo-Json -Compress'
         ].join('\n');
@@ -912,10 +1099,16 @@ function listRunningAgyCliProcesses({ force = false } = {}) {
             const pid = Number(r?.pid);
             if (!Number.isInteger(pid) || pid <= 0) continue;
             const cmdStr = String(r.cmd || '');
+            const procCheck = isAgyCliProcessCandidate(r.name || 'agy.exe', cmdStr);
             cliPidDetailCache.set(pid, {
-              transient: TRANSIENT_CLI_ARGS_RE.test(cmdStr),
+              matched: procCheck.matched,
+              transient: procCheck.transient,
+              isHub: procCheck.isHub,
               command: summarizeAgyCliCommand(cmdStr),
-              hostName: normalizeHostAppLabel(r.p1Name) || normalizeHostAppLabel(r.p2Name),
+              hostName:
+                normalizeHostAppLabel(r.p1Name) ||
+                normalizeHostAppLabel(r.p2Name) ||
+                (procCheck.isHub ? 'Hub' : ''),
               cwd: extractEncodedPwshCwd(r.p1Cmd),
               startMs: Number(r.startMs) || 0
             });
@@ -927,16 +1120,18 @@ function listRunningAgyCliProcesses({ force = false } = {}) {
       for (const pid of livePids) {
         const meta = cliPidDetailCache.get(pid);
         if (!meta) {
-          result.push({ pid, command: 'agy', hostName: '', cwd: '', uptimeMs: 0 });
+          result.push({ pid, command: 'agy', hostName: '', cwd: '', uptimeMs: 0, isHub: false, mode: 'cli' });
           continue;
         }
-        if (meta.transient) continue;
+        if (meta.matched === false || meta.transient) continue;
         result.push({
           pid,
           command: meta.command,
           hostName: meta.hostName,
           cwd: meta.cwd,
-          uptimeMs: meta.startMs > 0 ? Math.max(0, tsNow - meta.startMs) : 0
+          uptimeMs: meta.startMs > 0 ? Math.max(0, tsNow - meta.startMs) : 0,
+          isHub: Boolean(meta.isHub),
+          mode: meta.isHub ? 'hub' : 'cli'
         });
       }
     } else {
@@ -957,24 +1152,27 @@ function listRunningAgyCliProcesses({ force = false } = {}) {
         const comm = m[4];
         const args = m[5] || comm;
         procByPid.set(pid, { ppid, comm });
-        const firstTok = args.trim().split(/\s+/)[0].replace(/^["']|["']$/g, '');
-        const exeBase = path.basename(firstTok || comm);
-        if (exeBase === 'agy' && path.basename(comm) !== 'node' && !/agy-plus/i.test(firstTok)) {
-          candidates.push({ pid, ppid, etime, args });
+        const procCheck = isAgyCliProcessCandidate(comm, args);
+        if (procCheck.matched && !procCheck.transient) {
+          candidates.push({ pid, ppid, etime, args, isHub: procCheck.isHub });
         }
       }
       for (const c of candidates) {
         if (c.pid === process.pid || c.pid === process.ppid) continue;
-        if (TRANSIENT_CLI_ARGS_RE.test(c.args)) continue;
         const p1 = procByPid.get(c.ppid);
         const p2 = p1 ? procByPid.get(p1.ppid) : null;
-        const hostName = normalizeHostAppLabel(p1?.comm) || normalizeHostAppLabel(p2?.comm);
+        const hostName =
+          normalizeHostAppLabel(p1?.comm) ||
+          normalizeHostAppLabel(p2?.comm) ||
+          (c.isHub ? 'Hub' : '');
         result.push({
           pid: c.pid,
           command: summarizeAgyCliCommand(c.args),
           hostName,
           cwd: '',
-          uptimeMs: parsePsElapsedMs(c.etime)
+          uptimeMs: parsePsElapsedMs(c.etime),
+          isHub: Boolean(c.isHub),
+          mode: c.isHub ? 'hub' : 'cli'
         });
       }
     }
@@ -1439,6 +1637,8 @@ async function performHotAccountSwitch(
   };
 }
 
+const detectRunningAgyCliProcesses = listRunningAgyCliProcesses;
+
 module.exports = {
   KEYRING_TARGET,
   GO_KEYRING_PREFIX,
@@ -1446,6 +1646,7 @@ module.exports = {
   resolveGeminiPaths,
   formatMicrosecondIso,
   hashTokenFingerprint,
+  generateWriterId,
   buildHostTokenEnvelope,
   parseHostTokenEnvelope,
   ensureWinCredHelperExe,
@@ -1456,8 +1657,10 @@ module.exports = {
   snapshotDesktopConsent,
   applyDesktopConsentForAccount,
   parsePsElapsedMs,
+  isAgyCliProcessCandidate,
   summarizeAgyCliCommand,
   listRunningAgyCliProcesses,
+  detectRunningAgyCliProcesses,
   terminateAgyCliProcesses,
   probeAndHydrateRendererPages,
   performHotAccountSwitch

@@ -34,6 +34,11 @@ const {
   stopInhibitorProcess
 } = require('../core/keep-awake');
 const {
+  VAULT_FILE,
+  OAUTH_RECOVERY_FILE,
+  readRawVault,
+  decryptTokenBundle,
+  clearAccountTosDisabled,
   syncActiveSystemAccountIntoVault,
   listVaultAccounts,
   startOAuthLoginSession,
@@ -52,9 +57,15 @@ const {
   executeCdpBatch,
   openPersistentCdpSession,
   discoverInspectablePages,
+  inspectCdpPortTarget,
+  findAvailableCdpPort,
   getDevToolsActivePortFiles
 } = require('../core/cdp-client');
-const { listRunningAgyCliProcesses } = require('../core/credential-store');
+const {
+  listRunningAgyCliProcesses,
+  readDesktopSystemCredential,
+  resolveGeminiPaths
+} = require('../core/credential-store');
 const processLauncher = require('../core/process-launcher');
 const {
   findAntigravityShortcuts,
@@ -62,7 +73,36 @@ const {
   revertAntigravityShortcuts
 } = require('../core/shortcut-patcher');
 const { detectInstallMode, checkForUpdates, applyUpdate } = require('../core/updater');
-const { syncUsageLedger, inspectAttachments } = require('../core/usage-ledger');
+const {
+  syncUsageLedger,
+  inspectAttachments,
+  getLedgerSankeyBreakdown,
+  readLedgerFromDisk
+} = require('../core/usage-ledger');
+const {
+  isNodeSqliteSupported,
+  readConversationDbTelemetry,
+  getCompactionObservations,
+  scanToolMcpAnalytics
+} = require('../core/sqlite-telemetry');
+const { inspectActiveContext, readContextItemById } = require('../core/context-inspector');
+const { getHostHooksStatus, syncHostHooks } = require('../core/host-hooks');
+const {
+  sendWebhookNotification,
+  sendTestWebhook,
+  sanitizeGatewayDeepLink
+} = require('../core/webhook-notifier');
+const {
+  getContextThresholdProxyStatus,
+  startContextThresholdProxy,
+  stopContextThresholdProxy,
+  clampContextThresholdTokens
+} = require('../core/context-threshold-proxy');
+const {
+  getNativeSidecarStatus,
+  installNativeSidecar,
+  uninstallNativeSidecar
+} = require('../core/native-sidecar');
 const {
   MODULES_DIR,
   readModuleBundle,
@@ -73,6 +113,7 @@ const {
   startGatewayServer,
   stopGatewayServer,
   revokeGatewaySessions,
+  isGatewayRunning,
   getBoundGatewayPorts,
   getGatewayInfo,
   buildUserscript,
@@ -80,7 +121,7 @@ const {
 } = require('../../scripts/serve-userscript');
 const { renderInstallGuideHtml } = require('./install-guide-page');
 
-const BRIDGE_PROTOCOL_VERSION = 34;
+const BRIDGE_PROTOCOL_VERSION = 35;
 const BRIDGE_LOG_PATH = path.join(CONFIG_DIR, 'bridge.log');
 const BRIDGE_LOG_BACKUP_PATH = path.join(CONFIG_DIR, 'bridge.log.1');
 const BRIDGE_LOG_MAX_BYTES = 256 * 1024;
@@ -110,10 +151,32 @@ const POST_UPDATE_WATCH_INTERVAL_MS = 3000;
 const POST_UPDATE_SETTLE_DELAY_MS = 2500;
 const POST_UPDATE_DEAD_CDP_GRACE_MS = 10 * 1000;
 const POST_UPDATE_RELAUNCH_COOLDOWN_MS = 10 * 60 * 1000;
+const SLEEP_WAKE_CLOCK_JUMP_MS = 20 * 1000;
+const SLEEP_WAKE_GRACE_MS = 30 * 1000;
+const WATCHDOG_CONFIRM_FAILURES = 3;
+const WATCHDOG_BACKOFF_BASE_MS = 12 * 1000;
+const WATCHDOG_BACKOFF_MAX_MS = 60 * 1000;
+const WATCHDOG_MAX_HEAL_ATTEMPTS = 3;
+const POST_UPDATE_CONSECUTIVE_CDP_FAILURES = 3;
+const LEDGER_CACHE_TTL_MS = 15 * 1000;
+const LEDGER_LIVE_SIG_MAX_ENTRIES = 64;
 
 let hadConnectedCdp = false;
 let isCdpCurrentlyConnected = false;
 let autoRelaunchInFlight = false;
+let lastContextProxyCircuitBreak = null;
+const cachedLedgerSummary = {
+  at: 0,
+  summary: null
+};
+const recentLiveLedgerSigs = new Map();
+const sleepWakeState = {
+  lastSyncTickAt: 0,
+  lastWatchTickAt: 0,
+  graceUntil: 0,
+  lastWakeDetectedAt: 0,
+  lastJumpMs: 0
+};
 const postUpdateState = {
   baselineBinaryStamp: '',
   detectedBinaryStamp: '',
@@ -129,6 +192,9 @@ const postUpdateState = {
   watchTimer: null,
   unresponsiveCdpHostSince: 0,
   unresponsiveCdpHostPids: [],
+  consecutiveCdpFailures: 0,
+  relaunchBackoffAttempts: 0,
+  relaunchNextAllowedAt: 0,
   lastAutoRelaunchAt: 0,
   lastAutoRelaunchStamp: '',
   lastAutoRelaunchResult: '',
@@ -153,6 +219,7 @@ async function runSharedApplyUpdate(server) {
         try {
           stopInhibitorProcess();
           stopGatewayServer();
+          stopContextThresholdProxy('bridge-update-respawn').catch(() => {});
           server?.closeAllConnections?.();
           server?.close?.();
         } catch {}
@@ -212,6 +279,7 @@ function redactBridgeLogText(input, extraSecrets = []) {
       if (rawCfg && typeof rawCfg === 'object') {
         if (rawCfg.lanGatewayToken) activeSecrets.push(rawCfg.lanGatewayToken);
         if (rawCfg.promptOptimizerApiKey) activeSecrets.push(rawCfg.promptOptimizerApiKey);
+        if (rawCfg.webhookSecret) activeSecrets.push(rawCfg.webhookSecret);
       }
     }
   } catch {}
@@ -230,7 +298,7 @@ function redactBridgeLogText(input, extraSecrets = []) {
     .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-[REDACTED]')
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[REDACTED]')
     .replace(
-      /((?:x-agyplus-token|authorization|apikey|api_key|promptoptimizerapikey|langatewaytoken|bridgetoken|refresh_token|access_token|client_secret)\s*[:=]\s*["']?)([^\s"',;}{]+)(["']?)/gi,
+      /((?:x-agyplus-token|authorization|apikey|api_key|promptoptimizerapikey|langatewaytoken|webhooksecret|webhook_secret|bridgetoken|refresh_token|access_token|client_secret)\s*[:=]\s*["']?)([^\s"',;}{]+)(["']?)/gi,
       '$1[REDACTED]$3'
     )
     .replace(/([?&]token=)[^&\s"']+/gi, '$1[REDACTED]')
@@ -338,7 +406,7 @@ function isAllowedLoopbackOrigin(origin) {
 
 const DEFAULT_HOST_COMPAT_META = {
   minHostVersion: '2.30.0',
-  testedHostVersion: '2.38.0'
+  testedHostVersion: '2.39.0'
 };
 
 function readCurrentPkgVersion() {
@@ -501,10 +569,20 @@ function computePayloadRevision() {
   }
 }
 
+function isMaskedSecretPlaceholder(val) {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  return trimmed.includes('••••') || /^\*{4,}$/.test(trimmed) || trimmed === '[REDACTED]';
+}
+
 function composeRuntimeScript(config, revision, activePort) {
   const hostCompat = readHostCompatMeta();
+  const maskedCfg = maskSensitiveConfig(config);
   return buildRuntimePayload({
     ...config,
+    webhookSecret: maskedCfg.webhookSecret || '',
+    hasWebhookSecret: Boolean(String(config?.webhookSecret || '').trim()),
     appVersion: readCurrentPkgVersion(),
     minHostVersion: hostCompat.minHostVersion,
     testedHostVersion: hostCompat.testedHostVersion,
@@ -748,6 +826,96 @@ function evaluateWatchdogPageState(snap) {
   return { isErrorOrBlank: false, reason: '' };
 }
 
+function computeExponentialBackoffMs(
+  attemptIndex = 0,
+  baseMs = WATCHDOG_BACKOFF_BASE_MS,
+  maxMs = WATCHDOG_BACKOFF_MAX_MS
+) {
+  const safeIdx = Math.max(0, Math.floor(Number(attemptIndex) || 0));
+  const safeBase = Math.max(1000, Number(baseMs) || WATCHDOG_BACKOFF_BASE_MS);
+  const safeMax = Math.max(safeBase, Number(maxMs) || WATCHDOG_BACKOFF_MAX_MS);
+  return Math.min(safeMax, Math.round(safeBase * Math.pow(2, safeIdx)));
+}
+
+function detectSleepWakeJump(tracker, nowMs = Date.now(), options = {}) {
+  const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const jumpThresholdMs = Math.max(
+    1000,
+    Number(options.jumpThresholdMs) || SLEEP_WAKE_CLOCK_JUMP_MS
+  );
+  const graceMs = Math.max(0, Number(options.graceMs ?? SLEEP_WAKE_GRACE_MS));
+  const field = String(options.tickField || 'lastTickAt');
+  const prevTickAt = Number(tracker && tracker[field]) || 0;
+  const deltaMs = prevTickAt > 0 ? now - prevTickAt : 0;
+  if (tracker && typeof tracker === 'object') {
+    tracker[field] = now;
+  }
+  const jumped = deltaMs > jumpThresholdMs;
+  if (jumped && tracker && typeof tracker === 'object') {
+    tracker.graceUntil = Math.max(Number(tracker.graceUntil) || 0, now + graceMs);
+    tracker.lastWakeDetectedAt = now;
+    tracker.lastJumpMs = deltaMs;
+  }
+  const graceUntil = Number(tracker && tracker.graceUntil) || 0;
+  const graceRemainingMs = Math.max(0, graceUntil - now);
+  return {
+    jumped,
+    deltaMs,
+    inGrace: graceRemainingMs > 0,
+    graceUntil,
+    graceRemainingMs
+  };
+}
+
+function getSleepWakeState(nowMs = Date.now()) {
+  const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const graceRemainingMs = Math.max(0, (Number(sleepWakeState.graceUntil) || 0) - now);
+  return {
+    inGrace: graceRemainingMs > 0,
+    graceUntil: Number(sleepWakeState.graceUntil) || 0,
+    graceRemainingMs,
+    lastWakeDetectedAt: Number(sleepWakeState.lastWakeDetectedAt) || 0,
+    lastJumpMs: Number(sleepWakeState.lastJumpMs) || 0,
+    clockJumpThresholdMs: SLEEP_WAKE_CLOCK_JUMP_MS,
+    graceWindowMs: SLEEP_WAKE_GRACE_MS
+  };
+}
+
+function resetSleepWakeState() {
+  sleepWakeState.lastSyncTickAt = 0;
+  sleepWakeState.lastWatchTickAt = 0;
+  sleepWakeState.graceUntil = 0;
+  sleepWakeState.lastWakeDetectedAt = 0;
+  sleepWakeState.lastJumpMs = 0;
+}
+
+function resetFailureCountersOnSleepWake(deltaMs, graceMs = SLEEP_WAKE_GRACE_MS) {
+  consecutiveDiscoveryMisses = 0;
+  deadProbeCounts.clear();
+  healBackoff.clear();
+  postUpdateState.unresponsiveCdpHostSince = 0;
+  postUpdateState.unresponsiveCdpHostPids = [];
+  postUpdateState.consecutiveCdpFailures = 0;
+  postUpdateState.relaunchBackoffAttempts = 0;
+  postUpdateState.relaunchNextAllowedAt = 0;
+  appendBridgeLog(
+    'INFO',
+    `Detected system sleep/wake clock jump (${Math.round(deltaMs / 1000)}s); cleared failure counters and entering ${Math.round(graceMs / 1000)}s wake grace period`
+  );
+}
+
+function checkSleepWakeState(channel = 'sync', nowMs = Date.now(), options = {}) {
+  const tickField = channel === 'watch' ? 'lastWatchTickAt' : 'lastSyncTickAt';
+  const res = detectSleepWakeJump(sleepWakeState, nowMs, { ...options, tickField });
+  if (res.jumped) {
+    resetFailureCountersOnSleepWake(
+      res.deltaMs,
+      Number(options.graceMs ?? SLEEP_WAKE_GRACE_MS)
+    );
+  }
+  return res;
+}
+
 let syncInFlightStartedAt = 0;
 
 async function syncRendererTargets(forceUpdate = false) {
@@ -768,6 +936,7 @@ async function syncRendererTargets(forceUpdate = false) {
 let consecutiveDiscoveryMisses = 0;
 
 async function syncRendererTargetsImpl(forceUpdate = false) {
+  const wakeStatus = checkSleepWakeState('sync', Date.now());
   const config = readConfig();
   const revision = computePayloadRevision();
   const currentAppVersion = readCurrentPkgVersion();
@@ -777,8 +946,23 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
   const excludePorts = [Number(config.bridgePort) || 47835, ...getBoundGatewayPorts()];
   const discovery = await discoverInspectablePages(config.cdpPort, { excludePorts });
   if (!discovery.connected) {
+    if (wakeStatus.inGrace) {
+      consecutiveDiscoveryMisses = 0;
+      return {
+        connected: false,
+        activePort: null,
+        injectedCount: 0,
+        revision,
+        inSleepWakeGrace: true,
+        graceRemainingMs: wakeStatus.graceRemainingMs
+      };
+    }
     consecutiveDiscoveryMisses += 1;
-    if (consecutiveDiscoveryMisses >= 2 && hadConnectedCdp && isCdpCurrentlyConnected) {
+    if (
+      consecutiveDiscoveryMisses >= POST_UPDATE_CONSECUTIVE_CDP_FAILURES &&
+      hadConnectedCdp &&
+      isCdpCurrentlyConnected
+    ) {
       isCdpCurrentlyConnected = false;
       startPostUpdateWatch('cdp-disconnected');
     }
@@ -965,27 +1149,43 @@ async function syncRendererTargetsImpl(forceUpdate = false) {
       const probeVal = pageProbe[1]?.result?.result?.value;
       const wdState = evaluateWatchdogPageState(probeVal);
       if (wdState.isErrorOrBlank) {
-        const nextDead = (deadProbeCounts.get(targetKey) || 0) + 1;
-        deadProbeCounts.set(targetKey, nextDead);
-        const backoff = healBackoff.get(targetKey) || { attempts: 0, nextAllowedAt: 0 };
         const now = Date.now();
-        if (nextDead >= 2 && backoff.attempts < 3 && now >= backoff.nextAllowedAt) {
-          const delays = [12000, 30000, 60000];
-          const delayMs = delays[Math.min(backoff.attempts, delays.length - 1)];
-          healBackoff.set(targetKey, { attempts: backoff.attempts + 1, nextAllowedAt: now + delayMs });
-          lastHealAttempt.set(targetKey, now);
-          console.log(
-            `[agy-plus Watchdog] Detected blank/error window on ${targetKey} (${wdState.reason}, ${probeVal.url}), triggering self-healing reload (attempt ${backoff.attempts + 1}/3)...`
-          );
-          await executeCdpBatch(
-            page.webSocketDebuggerUrl,
-            [{ method: 'Page.reload', params: { ignoreCache: false } }],
-            1500
-          ).catch(() => {});
-          continue;
-        }
-        if (wdState.reason === 'chrome-error') {
-          continue;
+        if (now < (Number(sleepWakeState.graceUntil) || 0)) {
+          deadProbeCounts.delete(targetKey);
+          if (wdState.reason === 'chrome-error') {
+            continue;
+          }
+        } else {
+          const nextDead = (deadProbeCounts.get(targetKey) || 0) + 1;
+          deadProbeCounts.set(targetKey, nextDead);
+          const backoff = healBackoff.get(targetKey) || { attempts: 0, nextAllowedAt: 0 };
+          if (
+            nextDead >= WATCHDOG_CONFIRM_FAILURES &&
+            backoff.attempts < WATCHDOG_MAX_HEAL_ATTEMPTS &&
+            now >= backoff.nextAllowedAt
+          ) {
+            console.log(
+              `[agy-plus Watchdog] Detected blank/error window on ${targetKey} (${wdState.reason}, ${probeVal.url}, failures=${nextDead}/${WATCHDOG_CONFIRM_FAILURES}), triggering self-healing reload (attempt ${backoff.attempts + 1}/${WATCHDOG_MAX_HEAL_ATTEMPTS})...`
+            );
+            await executeCdpBatch(
+              page.webSocketDebuggerUrl,
+              [{ method: 'Page.reload', params: { ignoreCache: false } }],
+              1500
+            ).catch(() => {});
+            const completedAt = Date.now();
+            const delayMs = computeExponentialBackoffMs(backoff.attempts);
+            healBackoff.set(targetKey, {
+              attempts: backoff.attempts + 1,
+              nextAllowedAt: completedAt + delayMs,
+              lastCompletedAt: completedAt
+            });
+            lastHealAttempt.set(targetKey, completedAt);
+            deadProbeCounts.set(targetKey, 0);
+            continue;
+          }
+          if (wdState.reason === 'chrome-error') {
+            continue;
+          }
         }
       } else if (probeVal) {
         deadProbeCounts.delete(targetKey);
@@ -1134,6 +1334,20 @@ function evaluatePostUpdateAutoRelaunch(input = {}) {
       : POST_UPDATE_DEAD_CDP_GRACE_MS
   );
   const unresponsiveCdpElapsedMs = Math.max(0, Number(input.unresponsiveCdpElapsedMs) || 0);
+  const inSleepWakeGrace = Boolean(input.inSleepWakeGrace);
+  const sleepWakeGraceRemainingMs = Math.max(0, Number(input.sleepWakeGraceRemainingMs) || 0);
+  const relaunchNextAllowedAt = Number(input.relaunchNextAllowedAt) || 0;
+  const hasConsecutiveFailureCount =
+    input.consecutiveCdpFailures !== undefined &&
+    input.consecutiveCdpFailures !== null &&
+    Number.isFinite(Number(input.consecutiveCdpFailures));
+  const consecutiveCdpFailures = hasConsecutiveFailureCount
+    ? Math.max(0, Math.floor(Number(input.consecutiveCdpFailures)))
+    : 0;
+  const minConsecutiveCdpFailures = Math.max(
+    1,
+    Math.floor(Number(input.minConsecutiveCdpFailures) || POST_UPDATE_CONSECUTIVE_CDP_FAILURES)
+  );
 
   if (!autoRelaunchAfterUpdate) {
     return { shouldRelaunch: false, reason: 'disabled' };
@@ -1166,6 +1380,20 @@ function evaluatePostUpdateAutoRelaunch(input = {}) {
       cooldownRemainingMs: Math.max(0, cooldownMs - (now - lastAutoRelaunchAt))
     };
   }
+  if (inSleepWakeGrace) {
+    return {
+      shouldRelaunch: false,
+      reason: 'sleep-wake-grace',
+      graceRemainingMs: sleepWakeGraceRemainingMs
+    };
+  }
+  if (relaunchNextAllowedAt > 0 && now < relaunchNextAllowedAt) {
+    return {
+      shouldRelaunch: false,
+      reason: 'relaunch-backoff-active',
+      retryRemainingMs: Math.max(0, relaunchNextAllowedAt - now)
+    };
+  }
   if (!runningAnyHost) {
     return { shouldRelaunch: false, reason: 'no-running-host' };
   }
@@ -1177,11 +1405,28 @@ function evaluatePostUpdateAutoRelaunch(input = {}) {
         remainingGraceMs: Math.max(0, deadCdpGraceMs - unresponsiveCdpElapsedMs)
       };
     }
+    if (hasConsecutiveFailureCount && consecutiveCdpFailures < minConsecutiveCdpFailures) {
+      return {
+        shouldRelaunch: false,
+        reason: 'awaiting-cdp-failure-confirm',
+        consecutiveCdpFailures,
+        requiredFailures: minConsecutiveCdpFailures
+      };
+    }
     return {
       shouldRelaunch: true,
       reason: 'post-update-dead-cdp-host',
       includeAllHosts: true,
       targetStamp: currentBinaryStamp
+    };
+  }
+
+  if (hasConsecutiveFailureCount && consecutiveCdpFailures < minConsecutiveCdpFailures) {
+    return {
+      shouldRelaunch: false,
+      reason: 'awaiting-cdp-failure-confirm',
+      consecutiveCdpFailures,
+      requiredFailures: minConsecutiveCdpFailures
     };
   }
 
@@ -1204,6 +1449,7 @@ function getPostUpdateAutoRelaunchSummary(config) {
     postUpdateState.watchActive && postUpdateState.unresponsiveCdpHostSince > 0
       ? Math.max(0, now - postUpdateState.unresponsiveCdpHostSince)
       : 0;
+  const sleepWake = getSleepWakeState(now);
   return {
     enabled: cfg.autoRelaunchAfterUpdate !== false,
     autoRelaunchAfterUpdate: cfg.autoRelaunchAfterUpdate !== false,
@@ -1214,6 +1460,9 @@ function getPostUpdateAutoRelaunchSummary(config) {
       : 0,
     watchStatusReason: postUpdateState.watchStatusReason || '',
     unresponsiveCdpElapsedMs,
+    consecutiveCdpFailures: Number(postUpdateState.consecutiveCdpFailures) || 0,
+    sleepWakeGraceActive: sleepWake.inGrace,
+    sleepWakeGraceRemainingMs: sleepWake.graceRemainingMs,
     binaryChanged: Boolean(postUpdateState.binaryChanged),
     pendingUpdateDetected: Boolean(postUpdateState.pendingUpdateDetected),
     inFlight: Boolean(autoRelaunchInFlight),
@@ -1298,6 +1547,9 @@ function stopPostUpdateWatch(reason = 'stopped') {
   postUpdateState.watchStatusReason = '';
   postUpdateState.unresponsiveCdpHostSince = 0;
   postUpdateState.unresponsiveCdpHostPids = [];
+  postUpdateState.consecutiveCdpFailures = 0;
+  postUpdateState.relaunchBackoffAttempts = 0;
+  postUpdateState.relaunchNextAllowedAt = 0;
   if (reason === 'window-expired' || reason === 'cdp-connected') {
     postUpdateState.binaryChanged = false;
     postUpdateState.detectedBinaryStamp = '';
@@ -1318,6 +1570,9 @@ function handleCdpConnectedTransition(config) {
   postUpdateState.pendingUpdateDetected = false;
   postUpdateState.unresponsiveCdpHostSince = 0;
   postUpdateState.unresponsiveCdpHostPids = [];
+  postUpdateState.consecutiveCdpFailures = 0;
+  postUpdateState.relaunchBackoffAttempts = 0;
+  postUpdateState.relaunchNextAllowedAt = 0;
   try {
     observeHostBinaryStamp(config, { initial: true });
     observeHostPendingUpdate({ markIfPresent: false });
@@ -1369,6 +1624,7 @@ function startPostUpdateWatch(reason = 'cdp-disconnected') {
   postUpdateState.watchStatusReason = '';
   postUpdateState.unresponsiveCdpHostSince = 0;
   postUpdateState.unresponsiveCdpHostPids = [];
+  postUpdateState.consecutiveCdpFailures = 0;
   appendBridgeLog(
     'INFO',
     `Post-update fast watch started (reason=${reason}, window=${Math.round(POST_UPDATE_WATCH_WINDOW_MS / 1000)}s, pending=${postUpdateState.pendingUpdateDetected}, binaryChanged=${postUpdateState.binaryChanged})`
@@ -1499,6 +1755,18 @@ async function executePostUpdateAutoRelaunch(options = {}) {
     ? Boolean(state.autoRelaunchInFlight)
     : Boolean(autoRelaunchInFlight || hostRelaunchInFlight);
 
+  const preCheckNow = nowFn();
+  const effectiveWakeGraceUntil = useCustomState
+    ? Number(state.sleepWakeGraceUntil) || 0
+    : Number(sleepWakeState.graceUntil) || 0;
+  const effectiveInSleepWakeGrace =
+    options.inSleepWakeGrace !== undefined
+      ? Boolean(options.inSleepWakeGrace)
+      : effectiveWakeGraceUntil > 0 && preCheckNow < effectiveWakeGraceUntil;
+  const effectiveWakeGraceRemainingMs = effectiveInSleepWakeGrace
+    ? Math.max(0, effectiveWakeGraceUntil - preCheckNow)
+    : 0;
+
   const preCheck = evaluatePostUpdateAutoRelaunch({
     autoRelaunchAfterUpdate: latestCfg.autoRelaunchAfterUpdate !== false,
     hadConnectedCdp: effectiveHadConnected,
@@ -1512,17 +1780,28 @@ async function executePostUpdateAutoRelaunch(options = {}) {
     autoRelaunchInFlight: currentInFlight,
     lastAutoRelaunchStamp: state.lastAutoRelaunchStamp || '',
     lastAutoRelaunchAt: state.lastAutoRelaunchAt || 0,
-    now: nowFn(),
+    inSleepWakeGrace: effectiveInSleepWakeGrace,
+    sleepWakeGraceRemainingMs: effectiveWakeGraceRemainingMs,
+    relaunchNextAllowedAt: Number(state.relaunchNextAllowedAt) || 0,
+    now: preCheckNow,
     cooldownMs,
     deadCdpGraceMs
   });
   if (!preCheck.shouldRelaunch) {
-    if (effectiveCdpConnected) {
+    if (effectiveCdpConnected || preCheck.reason === 'sleep-wake-grace') {
       state.unresponsiveCdpHostSince = 0;
       state.unresponsiveCdpHostPids = [];
+      state.consecutiveCdpFailures = 0;
     }
     recordWatchStatus(preCheck.reason);
-    return { ok: true, acted: false, relaunched: false, reason: preCheck.reason };
+    return {
+      ok: true,
+      acted: false,
+      relaunched: false,
+      reason: preCheck.reason,
+      ...(preCheck.graceRemainingMs ? { graceRemainingMs: preCheck.graceRemainingMs } : {}),
+      ...(preCheck.retryRemainingMs ? { retryRemainingMs: preCheck.retryRemainingMs } : {})
+    };
   }
 
   const binary = resolveBinaryFn(latestCfg.executablePath);
@@ -1542,11 +1821,15 @@ async function executePostUpdateAutoRelaunch(options = {}) {
   if (updaterRunning || !inspected.runningWithCdp || effectiveCdpConnected) {
     state.unresponsiveCdpHostSince = 0;
     state.unresponsiveCdpHostPids = [];
+    if (updaterRunning || effectiveCdpConnected || !inspected.runningWithoutCdp) {
+      state.consecutiveCdpFailures = 0;
+    }
   } else {
     if (!state.unresponsiveCdpHostSince) {
       state.unresponsiveCdpHostSince = now;
     }
     state.unresponsiveCdpHostPids = Array.isArray(inspected.cdpPids) ? [...inspected.cdpPids] : [];
+    state.consecutiveCdpFailures = (Number(state.consecutiveCdpFailures) || 0) + 1;
   }
   const unresponsiveCdpElapsedMs =
     state.unresponsiveCdpHostSince > 0 ? Math.max(0, now - state.unresponsiveCdpHostSince) : 0;
@@ -1564,6 +1847,13 @@ async function executePostUpdateAutoRelaunch(options = {}) {
     runningHostCount: inspected.runningPids.length,
     unresponsiveCdpElapsedMs,
     deadCdpGraceMs,
+    consecutiveCdpFailures: inspected.runningWithCdp
+      ? Number(state.consecutiveCdpFailures) || 0
+      : options.consecutiveCdpFailures,
+    minConsecutiveCdpFailures: options.minConsecutiveCdpFailures,
+    inSleepWakeGrace: effectiveInSleepWakeGrace,
+    sleepWakeGraceRemainingMs: effectiveWakeGraceRemainingMs,
+    relaunchNextAllowedAt: Number(state.relaunchNextAllowedAt) || 0,
     autoRelaunchInFlight: currentInFlight,
     lastAutoRelaunchStamp: state.lastAutoRelaunchStamp || '',
     lastAutoRelaunchAt: state.lastAutoRelaunchAt || 0,
@@ -1573,10 +1863,20 @@ async function executePostUpdateAutoRelaunch(options = {}) {
   if (!decision.shouldRelaunch) {
     const detail =
       decision.reason === 'awaiting-cdp-startup'
-        ? `pids=${inspected.cdpPids.join(',') || 'unknown'}, grace=${deadCdpGraceMs}ms`
-        : '';
+        ? `pids=${inspected.cdpPids.join(',') || 'unknown'}, grace=${deadCdpGraceMs}ms, failures=${state.consecutiveCdpFailures || 0}/${POST_UPDATE_CONSECUTIVE_CDP_FAILURES}`
+        : decision.reason === 'awaiting-cdp-failure-confirm'
+          ? `failures=${decision.consecutiveCdpFailures}/${decision.requiredFailures}`
+          : '';
     recordWatchStatus(decision.reason, detail);
-    return { ok: true, acted: false, relaunched: false, reason: decision.reason };
+    return {
+      ok: true,
+      acted: false,
+      relaunched: false,
+      reason: decision.reason,
+      ...(decision.consecutiveCdpFailures !== undefined
+        ? { consecutiveCdpFailures: decision.consecutiveCdpFailures }
+        : {})
+    };
   }
 
   if (useCustomState) {
@@ -1667,6 +1967,7 @@ async function executePostUpdateAutoRelaunch(options = {}) {
     state.pendingUpdateDetected = false;
     state.unresponsiveCdpHostSince = 0;
     state.unresponsiveCdpHostPids = [];
+    state.consecutiveCdpFailures = 0;
     if (!useCustomState) {
       stopPostUpdateWatch('relaunch-triggered');
     }
@@ -1676,6 +1977,8 @@ async function executePostUpdateAutoRelaunch(options = {}) {
       requireRunningTarget: true
     });
     if (outcome && outcome.ok) {
+      state.relaunchBackoffAttempts = 0;
+      state.relaunchNextAllowedAt = 0;
       state.lastAutoRelaunchResult = 'ok';
       state.lastAutoRelaunchReason = isDeadCdpTakeover ? 'relaunched-dead-cdp' : 'relaunched';
       logFn(
@@ -1694,11 +1997,21 @@ async function executePostUpdateAutoRelaunch(options = {}) {
     }
 
     const errMsg = (outcome && (outcome.error || outcome.reason)) || 'unknown error';
+    const failedAt = nowFn();
+    const failAttempts = (Number(state.relaunchBackoffAttempts) || 0) + 1;
+    state.relaunchBackoffAttempts = failAttempts;
+    state.relaunchNextAllowedAt =
+      failedAt + computeExponentialBackoffMs(failAttempts - 1, 15000, 120000);
     state.lastAutoRelaunchResult = 'failed';
     state.lastAutoRelaunchReason = errMsg;
     logFn('ERROR', `Post-update seamless relaunch failed: ${errMsg}`);
     return { ok: false, acted: true, relaunched: false, reason: errMsg, outcome };
   } catch (err) {
+    const failedAt = nowFn();
+    const failAttempts = (Number(state.relaunchBackoffAttempts) || 0) + 1;
+    state.relaunchBackoffAttempts = failAttempts;
+    state.relaunchNextAllowedAt =
+      failedAt + computeExponentialBackoffMs(failAttempts - 1, 15000, 120000);
     state.lastAutoRelaunchResult = 'failed';
     state.lastAutoRelaunchReason = redactBridgeLogText(err);
     logFn('ERROR', 'Post-update seamless relaunch threw error', err);
@@ -1725,6 +2038,23 @@ async function runPostUpdateWatchTick(options = {}) {
     return { acted: false, reason: 'cdp-already-connected' };
   }
   const now = Date.now();
+  const wakeStatus = checkSleepWakeState('watch', now);
+  if (wakeStatus.inGrace) {
+    const maxWatchUntil =
+      (postUpdateState.watchStartedAt || now) + POST_UPDATE_WATCH_MAX_WINDOW_MS;
+    if (postUpdateState.watchUntil > 0) {
+      postUpdateState.watchUntil = Math.min(
+        maxWatchUntil,
+        Math.max(postUpdateState.watchUntil, wakeStatus.graceUntil + 30000)
+      );
+    }
+    postUpdateState.watchStatusReason = 'sleep-wake-grace';
+    return {
+      acted: false,
+      reason: 'sleep-wake-grace',
+      graceRemainingMs: wakeStatus.graceRemainingMs
+    };
+  }
   if (
     postUpdateState.watchUntil > 0 &&
     now >= postUpdateState.watchUntil &&
@@ -2439,6 +2769,641 @@ async function requestCustomPromptOptimization({
   return cleaned;
 }
 
+function invalidateLedgerSummaryCache() {
+  cachedLedgerSummary.at = 0;
+  cachedLedgerSummary.summary = null;
+  recentLiveLedgerSigs.clear();
+}
+
+function getCachedUsageLedgerSummary({ liveConversation = null, force = false } = {}) {
+  const now = Date.now();
+  const hasLive = Boolean(
+    liveConversation && typeof liveConversation === 'object' && !Array.isArray(liveConversation)
+  );
+  const cacheFresh = Boolean(
+    !force && cachedLedgerSummary.summary && now - cachedLedgerSummary.at < LEDGER_CACHE_TTL_MS
+  );
+
+  if (!hasLive) {
+    if (cacheFresh) {
+      return cachedLedgerSummary.summary;
+    }
+    const summary = syncUsageLedger();
+    cachedLedgerSummary.at = Date.now();
+    cachedLedgerSummary.summary = summary;
+    return summary;
+  }
+
+  const convoKey =
+    String(liveConversation.conversationId || liveConversation.convoId || '')
+      .trim()
+      .toLowerCase() || '__default__';
+  let liveSig = '';
+  try {
+    liveSig = crypto
+      .createHash('sha1')
+      .update(JSON.stringify(liveConversation))
+      .digest('hex');
+  } catch {
+    liveSig = String(now);
+  }
+
+  const prevLive = recentLiveLedgerSigs.get(convoKey);
+  if (
+    cacheFresh &&
+    prevLive &&
+    prevLive.sig === liveSig &&
+    now - prevLive.at < LEDGER_CACHE_TTL_MS
+  ) {
+    return cachedLedgerSummary.summary;
+  }
+
+  const summary = syncUsageLedger({ liveConversation });
+  const completedAt = Date.now();
+  cachedLedgerSummary.at = completedAt;
+  cachedLedgerSummary.summary = summary;
+  if (recentLiveLedgerSigs.size >= LEDGER_LIVE_SIG_MAX_ENTRIES && !recentLiveLedgerSigs.has(convoKey)) {
+    const oldestKey = recentLiveLedgerSigs.keys().next().value;
+    if (oldestKey !== undefined) recentLiveLedgerSigs.delete(oldestKey);
+  }
+  recentLiveLedgerSigs.set(convoKey, { sig: liveSig, at: completedAt });
+  return summary;
+}
+
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-store',
+    ...extraHeaders
+  });
+  res.end(JSON.stringify(payload));
+}
+
+function readJsonBody(req, res, maxBytes = 262144) {
+  return new Promise((resolve) => {
+    let body = '';
+    let aborted = false;
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      body += chunk;
+      if (body.length > maxBytes) {
+        aborted = true;
+        sendJson(res, 413, { ok: false, error: 'Payload too large' });
+        try {
+          req.destroy();
+        } catch {}
+        resolve({ aborted: true, input: null });
+      }
+    });
+    req.on('end', () => {
+      if (aborted) return;
+      if (!body || !body.trim()) {
+        resolve({ aborted: false, input: {} });
+        return;
+      }
+      try {
+        const parsed = JSON.parse(body);
+        resolve({ aborted: false, input: parsed && typeof parsed === 'object' ? parsed : {} });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message || String(err)}` });
+        resolve({ aborted: true, input: null });
+      }
+    });
+    req.on('error', (err) => {
+      if (aborted) return;
+      aborted = true;
+      sendJson(res, 400, { ok: false, error: err?.message || 'Request stream error' });
+      resolve({ aborted: true, input: null });
+    });
+  });
+}
+
+function handleContextProxyCircuitBreak(snapshot) {
+  try {
+    lastContextProxyCircuitBreak = {
+      reason: redactBridgeLogText(snapshot?.reason || 'upstream failure'),
+      consecutiveFailures: Number(snapshot?.consecutiveFailures) || 0,
+      upstreamUrl: String(snapshot?.upstreamUrl || ''),
+      restoredUpstreamUrl: String(snapshot?.restoredUpstreamUrl || ''),
+      trippedAt: Number(snapshot?.trippedAt) || Date.now()
+    };
+    appendBridgeLog(
+      'WARN',
+      `Context threshold proxy circuit breaker tripped (failures=${lastContextProxyCircuitBreak.consecutiveFailures}, reason=${lastContextProxyCircuitBreak.reason}); reverted to direct upstream`
+    );
+    try {
+      updateConfig({ contextThresholdProxyEnabled: false });
+    } catch {}
+  } catch {}
+}
+
+function resolveGatewayBaseUrlForWebhook(cfg) {
+  if (!cfg || !cfg.webhookIncludeGatewayLink) return '';
+  if (typeof isGatewayRunning === 'function' && !isGatewayRunning()) return '';
+  try {
+    const gwInfo = getGatewayInfo(undefined, { includeToken: false });
+    if (!gwInfo || !gwInfo.running || !gwInfo.primaryUrl) return '';
+    return sanitizeGatewayDeepLink(gwInfo.primaryUrl, '') || '';
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeHooksStatusForOutput(rawStatus) {
+  if (!rawStatus || typeof rawStatus !== 'object') return null;
+  return {
+    ...rawStatus,
+    hooksFilePath: rawStatus.hooksFilePath ? redactBridgeLogText(rawStatus.hooksFilePath) : '',
+    rehydrateCommand: rawStatus.rehydrateCommand ? redactBridgeLogText(rawStatus.rehydrateCommand) : '',
+    safetyCommand: rawStatus.safetyCommand ? redactBridgeLogText(rawStatus.safetyCommand) : ''
+  };
+}
+
+function sanitizeSidecarStatusForOutput(rawStatus) {
+  if (!rawStatus || typeof rawStatus !== 'object') return null;
+  return {
+    ...rawStatus,
+    pluginDir: rawStatus.pluginDir ? redactBridgeLogText(rawStatus.pluginDir) : '',
+    manifestPath: rawStatus.manifestPath ? redactBridgeLogText(rawStatus.manifestPath) : '',
+    sidecarManifestPath: rawStatus.sidecarManifestPath
+      ? redactBridgeLogText(rawStatus.sidecarManifestPath)
+      : '',
+    entryPath: rawStatus.entryPath ? redactBridgeLogText(rawStatus.entryPath) : ''
+  };
+}
+
+function inspectNoProxyLoopbackSafety(env = process.env) {
+  const rawNoProxy = String(env.NO_PROXY || env.no_proxy || '').trim();
+  const entries = rawNoProxy
+    .split(/[,;\s]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const hasWildcard = entries.includes('*');
+  const hasLocalhost = hasWildcard || entries.some((e) => e === 'localhost' || e === '.localhost');
+  const has127 =
+    hasWildcard ||
+    entries.some((e) => e === '127.0.0.1' || e === '127.0.0.0/8' || e.startsWith('127.'));
+  const envProxyUrl = String(
+    env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || ''
+  ).trim();
+  return {
+    rawNoProxy,
+    envProxyActive: Boolean(envProxyUrl),
+    hasLocalhost,
+    has127,
+    loopbackSafe: !envProxyUrl || (hasLocalhost && has127)
+  };
+}
+
+async function runConfigDoctorChecks(config, preloaded = {}) {
+  const cfg = config || readConfig();
+  const configuredPort = Number(cfg.cdpPort) || 9229;
+  const excludePorts = [Number(cfg.bridgePort) || 47835, ...getBoundGatewayPorts()];
+
+  const [discovery, proxyHealth, targetInspection] = await Promise.all([
+    preloaded.discovery !== undefined
+      ? Promise.resolve(preloaded.discovery)
+      : discoverInspectablePages(configuredPort, { excludePorts }).catch(() => ({
+          connected: false,
+          activePort: null,
+          pages: [],
+          foreignBrowserWarning: '',
+          foreignBrowsers: []
+        })),
+    preloaded.proxyHealth !== undefined
+      ? Promise.resolve(preloaded.proxyHealth)
+      : typeof processLauncher.inspectProxyRuntimeHealth === 'function'
+        ? processLauncher
+            .inspectProxyRuntimeHealth(cfg, { probeCommon: false, bypassCache: true })
+            .catch(() => null)
+        : Promise.resolve(null),
+    preloaded.targetInspection !== undefined
+      ? Promise.resolve(preloaded.targetInspection)
+      : inspectCdpPortTarget(configuredPort).catch(() => ({
+          port: configuredPort,
+          reachable: false,
+          browser: '',
+          userAgent: '',
+          isAntigravity: false,
+          isElectron: false,
+          isForeignBrowser: false,
+          warning: ''
+        }))
+  ]);
+
+  const hooksStatus =
+    preloaded.hooksStatus !== undefined
+      ? preloaded.hooksStatus
+      : (() => {
+          try {
+            return getHostHooksStatus();
+          } catch (err) {
+            return { exists: false, corrupt: true, error: err?.message || String(err) };
+          }
+        })();
+
+  const sidecarStatus =
+    preloaded.sidecarStatus !== undefined
+      ? preloaded.sidecarStatus
+      : (() => {
+          try {
+            return getNativeSidecarStatus();
+          } catch (err) {
+            return { installed: false, error: err?.message || String(err) };
+          }
+        })();
+
+  const sqliteSupported =
+    typeof preloaded.sqliteSupported === 'boolean'
+      ? preloaded.sqliteSupported
+      : isNodeSqliteSupported();
+
+  const checks = [];
+
+  // 1. Proxy & NO_PROXY loopback safety
+  const noProxyInfo = inspectNoProxyLoopbackSafety(process.env);
+  const activeProxyUrl = String(proxyHealth?.activeProxyUrl || '').trim();
+  const proxyReachable = proxyHealth ? proxyHealth.reachable : null;
+  const pacDetected = Boolean(proxyHealth && !activeProxyUrl && proxyHealth.pacUrl);
+  if (activeProxyUrl && proxyReachable === false) {
+    checks.push({
+      id: 'proxy-loopback-safety',
+      category: 'network',
+      name: '代理与 NO_PROXY 回环安全',
+      status: 'error',
+      summary: `当前代理不可达 (${activeProxyUrl})`,
+      suggestion: '请检查本地代理客户端是否已启动，或在设置中更正 proxyUrl / 改为自动跟随系统代理。',
+      details: {
+        activeProxyUrl,
+        activeProxySource: proxyHealth?.activeProxySource || 'none',
+        reachable: false,
+        loopbackSafe: noProxyInfo.loopbackSafe
+      }
+    });
+  } else if (!noProxyInfo.loopbackSafe) {
+    checks.push({
+      id: 'proxy-loopback-safety',
+      category: 'network',
+      name: '代理与 NO_PROXY 回环安全',
+      status: 'warn',
+      summary: '检测到环境变量代理，但 NO_PROXY 未放行 127.0.0.1 / localhost',
+      suggestion:
+        '建议设置 NO_PROXY=127.0.0.1,localhost,::1，防止本地桥接、CDP 及宿主 Go 后端回环流量被代理劫持。',
+      details: {
+        activeProxyUrl,
+        envProxyActive: true,
+        hasLocalhost: noProxyInfo.hasLocalhost,
+        has127: noProxyInfo.has127,
+        loopbackSafe: false
+      }
+    });
+  } else if (pacDetected) {
+    checks.push({
+      id: 'proxy-loopback-safety',
+      category: 'network',
+      name: '代理与 NO_PROXY 回环安全',
+      status: 'warn',
+      summary: '检测到系统仅配置了 PAC 代理脚本，Go 后端在非 TUN 模式下可能无法自动识别',
+      suggestion: '建议在设置中配置固定本机 HTTP 代理地址（如 http://127.0.0.1:7890）或开启 TUN 模式。',
+      details: {
+        pacDetected: true,
+        loopbackSafe: true
+      }
+    });
+  } else {
+    checks.push({
+      id: 'proxy-loopback-safety',
+      category: 'network',
+      name: '代理与 NO_PROXY 回环安全',
+      status: 'ok',
+      summary: activeProxyUrl
+        ? `代理连通正常 (${activeProxyUrl}, ${proxyHealth?.latencyMs || 0}ms)，回环旁路安全`
+        : '直连网络模式，回环通信安全',
+      suggestion: '',
+      details: {
+        activeProxyUrl,
+        activeProxySource: proxyHealth?.activeProxySource || 'none',
+        reachable: proxyReachable,
+        loopbackSafe: true
+      }
+    });
+  }
+
+  // 2. CDP port & foreign browser occupation detection
+  const foreignList = [];
+  if (targetInspection && targetInspection.isForeignBrowser) {
+    foreignList.push({
+      port: targetInspection.port,
+      browser: targetInspection.browser || 'External Browser',
+      warning: targetInspection.warning || ''
+    });
+  }
+  if (Array.isArray(discovery?.foreignBrowsers)) {
+    for (const fb of discovery.foreignBrowsers) {
+      if (fb && !foreignList.some((x) => x.port === fb.port)) {
+        foreignList.push({
+          port: fb.port,
+          browser: fb.browser || 'External Browser',
+          warning: fb.warning || ''
+        });
+      }
+    }
+  }
+  const hasForeignBrowser = foreignList.length > 0;
+  if (hasForeignBrowser && discovery?.connected) {
+    checks.push({
+      id: 'cdp-port-target',
+      category: 'cdp',
+      name: 'CDP 端口与异源浏览器占用检测',
+      status: 'warn',
+      summary: `${foreignList[0].warning || `端口 ${foreignList[0].port} 被 ${foreignList[0].browser} 占用`}；已自动漂移至端口 ${discovery.activePort}`,
+      suggestion: `建议关闭占用端口 ${foreignList[0].port} 的外部浏览器远程调试参数，或将 cdpPort 改为 ${discovery.activePort}。`,
+      details: {
+        configuredPort,
+        connected: true,
+        activePort: discovery.activePort,
+        drifted: Boolean(discovery.drifted || discovery.activePort !== configuredPort),
+        foreignBrowsers: foreignList
+      }
+    });
+  } else if (hasForeignBrowser) {
+    checks.push({
+      id: 'cdp-port-target',
+      category: 'cdp',
+      name: 'CDP 端口与异源浏览器占用检测',
+      status: 'error',
+      summary:
+        foreignList[0].warning ||
+        `目标 CDP 端口 ${configuredPort} 正被异源浏览器（${foreignList[0].browser}）占用，导致 AGY+ 无法附着`,
+      suggestion:
+        '请关闭该外部浏览器（如 Chrome/Edge）的远程调试端口，或运行 agy-plus start 让 AGY+ 自动漂移至空闲端口。',
+      details: {
+        configuredPort,
+        connected: false,
+        activePort: null,
+        foreignBrowsers: foreignList,
+        targetBrowser: targetInspection?.browser || ''
+      }
+    });
+  } else if (discovery?.connected) {
+    checks.push({
+      id: 'cdp-port-target',
+      category: 'cdp',
+      name: 'CDP 端口与异源浏览器占用检测',
+      status: 'ok',
+      summary: `已连接 Antigravity CDP (127.0.0.1:${discovery.activePort}, ${Array.isArray(discovery.pages) ? discovery.pages.length : 0} 个可注入窗口)`,
+      suggestion: '',
+      details: {
+        configuredPort,
+        connected: true,
+        activePort: discovery.activePort,
+        windowCount: Array.isArray(discovery.pages) ? discovery.pages.length : 0,
+        targetBrowser: targetInspection?.browser || ''
+      }
+    });
+  } else {
+    checks.push({
+      id: 'cdp-port-target',
+      category: 'cdp',
+      name: 'CDP 端口与异源浏览器占用检测',
+      status: 'warn',
+      summary: `未检测到活跃 Antigravity CDP 端口 (默认 ${configuredPort})`,
+      suggestion:
+        '请通过 agy-plus start 启动客户端；若客户端已无参运行，请执行 agy-plus start --relaunch 或 agy-plus patch-shortcut。',
+      details: {
+        configuredPort,
+        connected: false,
+        activePort: null,
+        foreignBrowsers: []
+      }
+    });
+  }
+
+  // 3. Official Host Hooks status
+  const wantRehydrate = Boolean(cfg.postCompactRehydrateEnabled);
+  const wantSafety = Boolean(cfg.preToolSafetyHookEnabled);
+  const hooksOutOfSync =
+    (wantRehydrate !== Boolean(hooksStatus?.postCompactRehydrateEnabled)) ||
+    (wantSafety !== Boolean(hooksStatus?.preToolSafetyHookEnabled)) ||
+    (wantSafety &&
+      String(hooksStatus?.preToolSafetyHookMode || 'smart') !==
+        String(cfg.preToolSafetyHookMode || 'smart'));
+  if (hooksStatus?.corrupt) {
+    checks.push({
+      id: 'host-hooks',
+      category: 'hooks',
+      name: '官方 Hooks 状态',
+      status: 'error',
+      summary: `hooks.json 解析异常：${redactBridgeLogText(hooksStatus.error || 'JSON 格式损坏')}`,
+      suggestion: '请检查 ~/.gemini/config/hooks.json 或在控制中心执行重新同步修复。',
+      details: sanitizeHooksStatusForOutput(hooksStatus)
+    });
+  } else if (hooksStatus?.rehydrateScriptExists === false || hooksStatus?.safetyScriptExists === false) {
+    checks.push({
+      id: 'host-hooks',
+      category: 'hooks',
+      name: '官方 Hooks 状态',
+      status: 'error',
+      summary: '内置 Hook 执行脚本缺失（rehydrate-hook.js / safety-guard-hook.js）',
+      suggestion: '请重新安装或更新 AGY+ 以恢复 src/hooks/ 脚本文件。',
+      details: sanitizeHooksStatusForOutput(hooksStatus)
+    });
+  } else if (hooksOutOfSync) {
+    checks.push({
+      id: 'host-hooks',
+      category: 'hooks',
+      name: '官方 Hooks 状态',
+      status: 'warn',
+      summary: '本地配置与 ~/.gemini/config/hooks.json 状态不一致',
+      suggestion: '请在控制中心点击「同步官方 Hooks」或调用 POST /api/hooks/sync 恢复一致。',
+      details: sanitizeHooksStatusForOutput(hooksStatus)
+    });
+  } else {
+    const activeHookLabels = [];
+    if (hooksStatus?.postCompactRehydrateEnabled) activeHookLabels.push('压缩后上下文恢复');
+    if (hooksStatus?.preToolSafetyHookEnabled) {
+      activeHookLabels.push(`工具安全护栏(${hooksStatus.preToolSafetyHookMode || 'smart'})`);
+    }
+    checks.push({
+      id: 'host-hooks',
+      category: 'hooks',
+      name: '官方 Hooks 状态',
+      status: 'ok',
+      summary:
+        activeHookLabels.length > 0
+          ? `已同步启用：${activeHookLabels.join('、')}（保留 ${Number(hooksStatus?.userHookCount) || 0} 个用户自定义 Hook）`
+          : `已就绪（当前按默认保守策略关闭，保留 ${Number(hooksStatus?.userHookCount) || 0} 个用户自定义 Hook）`,
+      suggestion: '',
+      details: sanitizeHooksStatusForOutput(hooksStatus)
+    });
+  }
+
+  // 4. Native Sidecar plugin status
+  if (sidecarStatus?.installed && sidecarStatus?.matchesCurrentVersion) {
+    checks.push({
+      id: 'native-sidecar',
+      category: 'sidecar',
+      name: '原生 Sidecar 伴侣插件',
+      status: 'ok',
+      summary: `已安装 v${sidecarStatus.installedVersion}（${(sidecarStatus.entrypoints || []).length} 个入口，桥接端口 ${sidecarStatus.bridgePort}）`,
+      suggestion: '',
+      details: sanitizeSidecarStatusForOutput(sidecarStatus)
+    });
+  } else if (sidecarStatus?.installed) {
+    checks.push({
+      id: 'native-sidecar',
+      category: 'sidecar',
+      name: '原生 Sidecar 伴侣插件',
+      status: 'warn',
+      summary: `已安装旧版 Sidecar (v${sidecarStatus.installedVersion || 'unknown'} -> v${sidecarStatus.version})`,
+      suggestion: '建议运行 agy-plus sidecar install 或在控制中心一键升级原生 Sidecar。',
+      details: sanitizeSidecarStatusForOutput(sidecarStatus)
+    });
+  } else {
+    checks.push({
+      id: 'native-sidecar',
+      category: 'sidecar',
+      name: '原生 Sidecar 伴侣插件',
+      status: 'info',
+      summary: '未安装原生 Sidecar 伴侣插件（可选增强）',
+      suggestion: '如需在宿主侧边栏/辅助栏独立查看实时连接与配额，可运行 agy-plus sidecar install。',
+      details: sanitizeSidecarStatusForOutput(sidecarStatus)
+    });
+  }
+
+  // 5. node:sqlite availability
+  const nodeMajor = Number(String((process.versions && process.versions.node) || '0').split('.')[0]) || 0;
+  checks.push({
+    id: 'node-sqlite',
+    category: 'runtime',
+    name: 'node:sqlite 零 RPC 遥测引擎',
+    status: sqliteSupported ? 'ok' : 'warn',
+    summary: sqliteSupported
+      ? `已启用内置 node:sqlite (${process.version})，支持零 RPC 只读读取会话 .db`
+      : `当前 Node.js (${process.version}) 不支持内置 node:sqlite，已降级为 transcript.jsonl 尾读模式`,
+    suggestion: sqliteSupported
+      ? ''
+      : '建议升级至 Node.js 22.5+ (LTS) 以解锁原生只读 SQLite 遥测与完整上下文窗口统计。',
+    details: {
+      supported: sqliteSupported,
+      nodeVersion: process.version,
+      nodeMajor
+    }
+  });
+
+  // 6. Credentials & Account Vault health (zero plaintext secrets!)
+  try {
+    const sysCred = readDesktopSystemCredential();
+    const vault = readRawVault();
+    const accounts = Array.isArray(vault?.accounts) ? vault.accounts : [];
+    const tosDisabledCount = accounts.filter(
+      (a) => a && (a.healthStatus === 'tos_disabled' || a.quota?.status === 'tos_disabled')
+    ).length;
+    const healthyCount = accounts.filter(
+      (a) =>
+        a &&
+        !a.disabled &&
+        a.healthStatus !== 'tos_disabled' &&
+        a.quota?.status !== 'tos_disabled'
+    ).length;
+    const hasDesktopCred = Boolean(sysCred && (sysCred.refreshToken || sysCred.accessToken));
+    const hasRecoveryLog = Boolean(OAUTH_RECOVERY_FILE && fs.existsSync(OAUTH_RECOVERY_FILE));
+    const geminiPaths = typeof resolveGeminiPaths === 'function' ? resolveGeminiPaths() : null;
+    const hasDesktopFallbackFile = Boolean(
+      geminiPaths?.desktopFallbackTokenFile && fs.existsSync(geminiPaths.desktopFallbackTokenFile)
+    );
+
+    if (!hasDesktopCred && accounts.length === 0) {
+      checks.push({
+        id: 'credentials-vault',
+        category: 'auth',
+        name: '系统凭据与多账号保险库',
+        status: 'warn',
+        summary: '未检测到系统登录凭据且保险库暂无已纳管账号',
+        suggestion: '请先在 Antigravity 客户端登录账号，或在 AGY+ 账号管理中通过 OAuth 添加账号。',
+        details: {
+          hasDesktopCredential: false,
+          vaultAccountCount: 0,
+          healthyAccountCount: 0,
+          tosDisabledCount: 0,
+          hasRecoveryLog,
+          hasDesktopFallbackFile,
+          vaultFileExists: Boolean(VAULT_FILE && fs.existsSync(VAULT_FILE))
+        }
+      });
+    } else if (accounts.length > 0 && healthyCount === 0) {
+      checks.push({
+        id: 'credentials-vault',
+        category: 'auth',
+        name: '系统凭据与多账号保险库',
+        status: 'warn',
+        summary: `保险库共 ${accounts.length} 个账号，但可用健康账号为 0（风控隔离 ${tosDisabledCount} 个）`,
+        suggestion: '请检查账号风控申诉状态、复位误报账号或导入新的可用账号。',
+        details: {
+          hasDesktopCredential: hasDesktopCred,
+          vaultAccountCount: accounts.length,
+          healthyAccountCount: 0,
+          tosDisabledCount,
+          hasRecoveryLog,
+          hasDesktopFallbackFile,
+          vaultFileExists: Boolean(VAULT_FILE && fs.existsSync(VAULT_FILE))
+        }
+      });
+    } else {
+      checks.push({
+        id: 'credentials-vault',
+        category: 'auth',
+        name: '系统凭据与多账号保险库',
+        status: 'ok',
+        summary: `系统凭据${hasDesktopCred ? '已就绪' : '未登录'}；保险库 ${accounts.length} 个账号（健康 ${healthyCount}${tosDisabledCount > 0 ? `，隔离 ${tosDisabledCount}` : ''}）`,
+        suggestion: '',
+        details: {
+          hasDesktopCredential: hasDesktopCred,
+          vaultAccountCount: accounts.length,
+          healthyAccountCount: healthyCount,
+          tosDisabledCount,
+          hasRecoveryLog,
+          hasDesktopFallbackFile,
+          vaultFileExists: Boolean(VAULT_FILE && fs.existsSync(VAULT_FILE))
+        }
+      });
+    }
+  } catch (err) {
+    checks.push({
+      id: 'credentials-vault',
+      category: 'auth',
+      name: '系统凭据与多账号保险库',
+      status: 'error',
+      summary: `凭据或保险库读取异常：${redactBridgeLogText(err)}`,
+      suggestion: '请检查保险库加密密钥与文件权限，确认 config/accounts.json 未被外部损坏。',
+      details: {
+        vaultFileExists: Boolean(VAULT_FILE && fs.existsSync(VAULT_FILE))
+      }
+    });
+  }
+
+  const doctorSummary = {
+    total: checks.length,
+    ok: checks.filter((c) => c.status === 'ok').length,
+    warn: checks.filter((c) => c.status === 'warn').length,
+    error: checks.filter((c) => c.status === 'error').length,
+    info: checks.filter((c) => c.status === 'info').length,
+    healthy: !checks.some((c) => c.status === 'error')
+  };
+
+  return {
+    checks,
+    doctorSummary,
+    discovery,
+    proxyHealth,
+    targetInspection,
+    hooksStatus: sanitizeHooksStatusForOutput(hooksStatus),
+    sidecarStatus: sanitizeSidecarStatusForOutput(sidecarStatus),
+    sqliteSupported
+  };
+}
+
 function resolveOrCreatePersistentBridgeToken() {
   const existing = String(readBridgeToken() || '').trim();
   if (/^[0-9a-f]{32,96}$/i.test(existing)) {
@@ -2447,11 +3412,16 @@ function resolveOrCreatePersistentBridgeToken() {
   return crypto.randomBytes(24).toString('hex');
 }
 
-function startBridgeServer() {
+function startBridgeServer(options = {}) {
   registerBridgeCrashGuards();
   const config = readConfig();
-  const port = config.bridgePort || 47835;
-  const candidateToken = resolveOrCreatePersistentBridgeToken();
+  const port = Number(options && options.port) || config.bridgePort || 47835;
+  const ephemeralToken =
+    options && typeof options.ephemeralToken === 'string' && options.ephemeralToken.trim()
+      ? options.ephemeralToken.trim()
+      : '';
+  const skipBackgroundLoops = Boolean(options && options.skipBackgroundLoops);
+  const candidateToken = ephemeralToken || resolveOrCreatePersistentBridgeToken();
 
   const server = http.createServer((req, res) => {
     const rawUrl = req.url || '/';
@@ -2688,9 +3658,10 @@ function startBridgeServer() {
     if (pathname === '/api/shutdown' && req.method === 'POST') {
       stopInhibitorProcess();
       stopGatewayServer();
+      stopContextThresholdProxy('bridge-shutdown').catch(() => {});
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
-      setTimeout(() => process.exit(0), 50);
+      setTimeout(() => process.exit(0), 80);
       return;
     }
 
@@ -2739,10 +3710,33 @@ function startBridgeServer() {
               'autoCheckUpdate',
               'autoInstallUpdate',
               'autoHealShortcuts',
-              'autoRelaunchAfterUpdate'
+              'autoRelaunchAfterUpdate',
+              'webhookEnabled',
+              'webhookType',
+              'webhookUrl',
+              'webhookSecret',
+              'webhookEvents',
+              'webhookIncludeGatewayLink',
+              'postCompactRehydrateEnabled',
+              'preToolSafetyHookEnabled',
+              'preToolSafetyHookMode',
+              'contextThresholdProxyEnabled',
+              'contextThresholdMaxTokens'
             ];
             for (const key of hostPrivilegedKeys) {
               delete patch[key];
+            }
+          }
+          // Preserve existing secrets when omitted, null, or sent back as a masked placeholder
+          for (const secretKey of ['webhookSecret', 'promptOptimizerApiKey', 'lanGatewayToken']) {
+            if (secretKey in patch) {
+              if (
+                patch[secretKey] === undefined ||
+                patch[secretKey] === null ||
+                isMaskedSecretPlaceholder(patch[secretKey])
+              ) {
+                delete patch[secretKey];
+              }
             }
           }
           const updated = updateConfig(patch);
@@ -2758,6 +3752,33 @@ function startBridgeServer() {
               stopGatewayServer();
             }
           }
+          let hooksSync = null;
+          if (
+            isStrictDesktop &&
+            ('postCompactRehydrateEnabled' in patch ||
+              'preToolSafetyHookEnabled' in patch ||
+              'preToolSafetyHookMode' in patch)
+          ) {
+            try {
+              hooksSync = syncHostHooks({
+                postCompactRehydrateEnabled: Boolean(updated.postCompactRehydrateEnabled),
+                preToolSafetyHookEnabled: Boolean(updated.preToolSafetyHookEnabled),
+                preToolSafetyHookMode: updated.preToolSafetyHookMode || 'smart',
+                nodeExecPath: process.execPath
+              });
+              if (hooksSync && !hooksSync.ok) {
+                appendBridgeLog('WARN', `Host hooks auto-sync warning: ${hooksSync.error || 'failed'}`);
+              }
+            } catch (hookErr) {
+              appendBridgeLog('WARN', 'Host hooks auto-sync error', hookErr);
+              hooksSync = {
+                ok: false,
+                changed: false,
+                error: redactBridgeLogText(hookErr),
+                status: getHostHooksStatus()
+              };
+            }
+          }
           latestRevision = computePayloadRevision();
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(
@@ -2765,7 +3786,19 @@ function startBridgeServer() {
               ok: true,
               revision: latestRevision,
               settings: maskSensitiveConfig(updated),
-              gateway: getGatewayInfo(undefined, { includeToken: isStrictDesktop })
+              gateway: getGatewayInfo(undefined, { includeToken: isStrictDesktop }),
+              ...(hooksSync
+                ? {
+                    hooksSync: {
+                      ok: Boolean(hooksSync.ok),
+                      changed: Boolean(hooksSync.changed),
+                      ...(hooksSync.error ? { error: redactBridgeLogText(hooksSync.error) } : {})
+                    },
+                    hooksStatus: hooksSync.status
+                      ? sanitizeHooksStatusForOutput(hooksSync.status)
+                      : sanitizeHooksStatusForOutput(getHostHooksStatus())
+                  }
+                : {})
             })
           );
         } catch (err) {
@@ -2997,6 +4030,96 @@ function startBridgeServer() {
             res.end(JSON.stringify({ ok: true, ...data }));
             return;
           }
+          if (pathname === '/api/accounts/clear-tos') {
+            if (!isStrictDesktopHostRequest(req)) {
+              sendJson(res, 403, {
+                ok: false,
+                error: 'Endpoint restricted to authenticated local desktop host'
+              });
+              return;
+            }
+            const targetId = String(input.id || input.accountId || '').trim();
+            const data = await clearAccountTosDisabled(targetId, {
+              activeDesktopEmail: input.activeEmail || '',
+              refreshAfter: Boolean(input.refreshAfter)
+            });
+            sendJson(res, 200, { ok: true, ...data });
+            return;
+          }
+          if (pathname === '/api/accounts/launch-isolated') {
+            if (!isStrictDesktopHostRequest(req)) {
+              sendJson(res, 403, {
+                ok: false,
+                error: 'Endpoint restricted to authenticated local desktop host'
+              });
+              return;
+            }
+            const targetId = String(input.id || input.accountId || '').trim();
+            if (!targetId) {
+              sendJson(res, 400, { ok: false, error: 'Account ID is required' });
+              return;
+            }
+            const vault = readRawVault();
+            const rawAcc = Array.isArray(vault?.accounts)
+              ? vault.accounts.find(
+                  (a) =>
+                    a &&
+                    (a.id === targetId ||
+                      (a.email && a.email.toLowerCase() === targetId.toLowerCase()))
+                )
+              : null;
+            if (!rawAcc) {
+              sendJson(res, 404, { ok: false, error: 'Account not found in vault' });
+              return;
+            }
+            const decryptedBundle = decryptTokenBundle(rawAcc.encryptedTokens);
+            if (!decryptedBundle || (!decryptedBundle.refreshToken && !decryptedBundle.accessToken)) {
+              sendJson(res, 400, {
+                ok: false,
+                error: 'Stored account does not contain usable OAuth credentials'
+              });
+              return;
+            }
+            const curCfg = readConfig();
+            const requestedMode =
+              String(input.mode || 'cli').trim().toLowerCase() === 'desktop' ? 'desktop' : 'cli';
+            const outcome = processLauncher.launchIsolatedAccountSession({
+              account: {
+                id: rawAcc.id,
+                email: rawAcc.email || '',
+                projectId: rawAcc.projectId || '',
+                authMethod: decryptedBundle.authMethod || 'consumer',
+                accessToken: decryptedBundle.accessToken || '',
+                refreshToken: decryptedBundle.refreshToken || '',
+                idToken: decryptedBundle.idToken || '',
+                expiryMs: decryptedBundle.expiryMs || 0,
+                expiresIn: decryptedBundle.expiresIn || 0
+              },
+              workspacePath: String(input.workspacePath || '').trim(),
+              workspaceUri: String(input.workspaceUri || '').trim(),
+              mode: requestedMode,
+              proxyUrl: curCfg.proxyUrl || '',
+              executablePath: curCfg.executablePath || '',
+              cdpPort: Number(input.cdpPort) || 0,
+              strictWorkspace: Boolean(input.strictWorkspace),
+              dryRun: Boolean(input.dryRun)
+            });
+            const safeOutcome = {
+              ok: Boolean(outcome && outcome.ok),
+              mode: outcome?.mode || requestedMode,
+              accountId: rawAcc.id,
+              email: rawAcc.email || '',
+              profileHash: outcome?.profileHash || '',
+              cwd: outcome?.cwd || '',
+              workspaceSource: outcome?.workspaceSource || '',
+              ...(outcome?.dryRun ? { dryRun: true } : {}),
+              ...(outcome?.terminal ? { terminal: outcome.terminal } : {}),
+              ...(outcome?.code ? { code: outcome.code } : {}),
+              ...(outcome?.error ? { error: redactBridgeLogText(outcome.error) } : {})
+            };
+            sendJson(res, safeOutcome.ok ? 200 : 400, safeOutcome);
+            return;
+          }
           if (pathname === '/api/accounts/export') {
             const backup = exportVaultBackup({ includeTokens: Boolean(input.includeTokens) });
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -3055,6 +4178,7 @@ function startBridgeServer() {
             includeLogs: input.includeLogs !== false,
             includeAppCache: input.includeAppCache !== false
           });
+          invalidateLedgerSummaryCache();
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
           res.end(JSON.stringify(result));
         } catch (err) {
@@ -3099,7 +4223,13 @@ function startBridgeServer() {
     if (
       pathname.startsWith('/api/update/') ||
       pathname.startsWith('/api/host/') ||
-      pathname.startsWith('/api/telemetry/')
+      pathname.startsWith('/api/telemetry/') ||
+      pathname.startsWith('/api/ledger/') ||
+      pathname.startsWith('/api/context/') ||
+      pathname.startsWith('/api/hooks/') ||
+      pathname.startsWith('/api/webhook/') ||
+      pathname.startsWith('/api/context-proxy/') ||
+      pathname.startsWith('/api/sidecar/')
     ) {
       if (!isStrictDesktopHostRequest(req)) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
@@ -3484,18 +4614,106 @@ function startBridgeServer() {
         return;
       }
 
+      if (pathname === '/api/host/model-response' && req.method === 'POST') {
+        readJsonBody(req, res, 256 * 1024).then(async ({ aborted, input }) => {
+          if (aborted) return;
+          try {
+            const prompt = String(input.prompt || '').trim();
+            if (!prompt) {
+              sendJson(res, 400, { ok: false, fallbackRequired: true, error: 'prompt is required' });
+              return;
+            }
+            const purpose = String(input.purpose || '').trim().slice(0, 64);
+            const rawMaxTokens = Number(input.maxTokens);
+            const maxTokens =
+              Number.isFinite(rawMaxTokens) && rawMaxTokens > 0
+                ? Math.min(8192, Math.max(16, Math.round(rawMaxTokens)))
+                : undefined;
+            const rawTimeout = Number(input.timeoutMs);
+            const timeoutMs =
+              Number.isFinite(rawTimeout) && rawTimeout >= 1000
+                ? Math.min(45000, Math.round(rawTimeout))
+                : 20000;
+            const rpcRes = await processLauncher.callLocalModelResponseRpc({
+              prompt,
+              systemPrompt: typeof input.systemPrompt === 'string' ? input.systemPrompt : '',
+              model: typeof input.model === 'string' ? input.model.trim() : '',
+              ...(maxTokens !== undefined ? { maxTokens } : {}),
+              timeoutMs
+            });
+            if (rpcRes && rpcRes.ok) {
+              sendJson(res, 200, { ...rpcRes, purpose });
+              return;
+            }
+            const isRateLimited = Boolean(rpcRes?.rateLimited || rpcRes?.statusCode === 429);
+            sendJson(res, isRateLimited ? 429 : 200, {
+              ok: false,
+              fallbackRequired: rpcRes?.fallbackRequired !== false,
+              statusCode: Number(rpcRes?.statusCode) || (isRateLimited ? 429 : 0),
+              ...(isRateLimited ? { status: 429 } : {}),
+              rateLimited: isRateLimited,
+              purpose,
+              error: redactBridgeLogText(rpcRes?.error || 'Local model RPC unavailable')
+            });
+          } catch (err) {
+            sendJson(res, 500, {
+              ok: false,
+              fallbackRequired: true,
+              error: redactBridgeLogText(err)
+            });
+          }
+        });
+        return;
+      }
+
+      if (pathname === '/api/host/project-files' && req.method === 'GET') {
+        try {
+          const u = new URL(rawUrl, 'http://127.0.0.1');
+          const root = String(u.searchParams.get('root') || u.searchParams.get('workspace') || '').trim();
+          const query = String(u.searchParams.get('q') || u.searchParams.get('query') || '').trim();
+          const rawLimit = Number(u.searchParams.get('limit'));
+          const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.round(rawLimit)) : 40;
+          if (!root) {
+            sendJson(res, 400, {
+              ok: false,
+              root: '',
+              query,
+              totalIndexed: 0,
+              matchedCount: 0,
+              files: [],
+              summary: '',
+              error: 'root query parameter is required'
+            });
+            return;
+          }
+          processLauncher
+            .listWorkspaceProjectFiles(root, query, limit)
+            .then((result) => {
+              sendJson(res, result && result.ok ? 200 : 400, result);
+            })
+            .catch((err) => {
+              sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
+            });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: redactBridgeLogText(err) });
+        }
+        return;
+      }
+
       if (pathname === '/api/host/diagnostics' && req.method === 'GET') {
         const latestCfg = readConfig();
-        const excludePorts = [Number(latestCfg.bridgePort) || 47835, ...getBoundGatewayPorts()];
-        Promise.all([
-          discoverInspectablePages(latestCfg.cdpPort, { excludePorts }),
-          typeof processLauncher.inspectProxyRuntimeHealth === 'function'
-            ? processLauncher
-                .inspectProxyRuntimeHealth(latestCfg, { probeCommon: false, bypassCache: true })
-                .catch(() => null)
-            : Promise.resolve(null)
-        ])
-          .then(([discovery, proxyHealth]) => {
+        runConfigDoctorChecks(latestCfg)
+          .then((doctor) => {
+            const {
+              checks,
+              doctorSummary,
+              discovery,
+              proxyHealth,
+              targetInspection,
+              hooksStatus,
+              sidecarStatus,
+              sqliteSupported
+            } = doctor;
             const binary = processLauncher.resolveAntigravityBinary(latestCfg.executablePath);
             const isPortable = path.resolve(CONFIG_DIR).startsWith(path.resolve(PROJECT_ROOT));
             const rawAutoStart = getAutoStartStatus();
@@ -3520,6 +4738,7 @@ function startBridgeServer() {
               arch: process.arch,
               osRelease: os.release(),
               nodeVersion: process.version,
+              sqliteSupported,
               storage: {
                 mode: isPortable ? 'portable' : 'user-os-dir',
                 configDir: redactBridgeLogText(CONFIG_DIR),
@@ -3542,10 +4761,19 @@ function startBridgeServer() {
                 configuredPort: latestCfg.cdpPort,
                 connected: Boolean(discovery && discovery.connected),
                 activePort: discovery ? discovery.activePort : null,
-                windowCount: discovery && Array.isArray(discovery.pages) ? discovery.pages.length : 0
+                drifted: Boolean(discovery && discovery.drifted),
+                windowCount: discovery && Array.isArray(discovery.pages) ? discovery.pages.length : 0,
+                foreignBrowserWarning: String(
+                  discovery?.foreignBrowserWarning || targetInspection?.warning || ''
+                ),
+                foreignBrowsers: Array.isArray(discovery?.foreignBrowsers)
+                  ? discovery.foreignBrowsers
+                  : [],
+                targetInspection
               },
               shortcuts: shortcutsSummary,
               autoRelaunch: getPostUpdateAutoRelaunchSummary(latestCfg),
+              sleepWake: getSleepWakeState(),
               proxy: proxyHealth
                 ? {
                     activeProxyUrl: proxyHealth.activeProxyUrl || '',
@@ -3554,9 +4782,14 @@ function startBridgeServer() {
                     pacDetected: Boolean(proxyHealth.pacUrl)
                   }
                 : null,
+              hooks: hooksStatus,
+              sidecar: sidecarStatus,
+              contextProxy: getContextThresholdProxyStatus(),
               autoStart: safeAutoStart,
               gateway: getGatewayInfo(undefined, { includeToken: false }),
               settings: maskSensitiveConfig(latestCfg),
+              checks,
+              doctorSummary,
               bridgeLog: {
                 path: redactBridgeLogText(rawLogTail.path),
                 exists: rawLogTail.exists,
@@ -3564,15 +4797,10 @@ function startBridgeServer() {
                 lines: rawLogTail.lines
               }
             };
-            res.writeHead(200, {
-              'Content-Type': 'application/json',
-              'Cache-Control': 'no-store'
-            });
-            res.end(JSON.stringify(payload));
+            sendJson(res, 200, payload);
           })
           .catch((err) => {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: redactBridgeLogText(err) }));
+            sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
           });
         return;
       }
@@ -3691,6 +4919,7 @@ function startBridgeServer() {
             if (body) JSON.parse(body);
             const resetCfg = resetConfigToDefaults();
             stopGatewayServer();
+            stopContextThresholdProxy('config-reset').catch(() => {});
             latestRevision = computePayloadRevision();
             appendBridgeLog('INFO', 'Reset settings to defaults (gatewayToken preserved)');
             res.writeHead(200, {
@@ -3714,7 +4943,12 @@ function startBridgeServer() {
 
       if (pathname === '/api/telemetry/ledger' && req.method === 'GET') {
         try {
-          const summary = syncUsageLedger();
+          const u = new URL(rawUrl, 'http://127.0.0.1');
+          const force =
+            u.searchParams.get('force') === '1' ||
+            u.searchParams.get('force') === 'true' ||
+            u.searchParams.get('refresh') === '1';
+          const summary = getCachedUsageLedgerSummary({ force });
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store'
@@ -3736,8 +4970,9 @@ function startBridgeServer() {
         req.on('end', () => {
           try {
             const input = body ? JSON.parse(body) : {};
-            const summary = syncUsageLedger({
-              liveConversation: input.liveConversation || null
+            const summary = getCachedUsageLedgerSummary({
+              liveConversation: input.liveConversation || null,
+              force: Boolean(input.force)
             });
             res.writeHead(200, {
               'Content-Type': 'application/json',
@@ -3770,6 +5005,396 @@ function startBridgeServer() {
           } catch (err) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+          }
+        });
+        return;
+      }
+
+      if (pathname === '/api/telemetry/sqlite' && req.method === 'GET') {
+        try {
+          const u = new URL(rawUrl, 'http://127.0.0.1');
+          const conversationId = String(
+            u.searchParams.get('conversationId') || u.searchParams.get('id') || ''
+          ).trim();
+          if (!conversationId) {
+            sendJson(res, 400, {
+              ok: false,
+              supported: isNodeSqliteSupported(),
+              error: 'conversationId is required'
+            });
+            return;
+          }
+          const rawLimit = Number(u.searchParams.get('limit'));
+          const limit =
+            Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(256, Math.round(rawLimit)) : 64;
+          const bypassCache =
+            u.searchParams.get('bypassCache') === '1' ||
+            u.searchParams.get('bypassCache') === 'true' ||
+            u.searchParams.get('force') === '1';
+          const result = readConversationDbTelemetry(conversationId, { limit, bypassCache });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
+        }
+        return;
+      }
+
+      if (pathname === '/api/telemetry/tools' && req.method === 'GET') {
+        try {
+          const u = new URL(rawUrl, 'http://127.0.0.1');
+          const rawDays = Number(u.searchParams.get('days'));
+          const days =
+            Number.isFinite(rawDays) && rawDays > 0 ? Math.min(365, Math.round(rawDays)) : 14;
+          const filterDate = String(u.searchParams.get('date') || '').trim();
+          const forceRefresh =
+            u.searchParams.get('force') === '1' || u.searchParams.get('force') === 'true';
+          const tools = scanToolMcpAnalytics({
+            days,
+            ...(filterDate ? { date: filterDate } : {}),
+            forceRefresh
+          });
+          const compaction = getCompactionObservations({ forceRefresh });
+          sendJson(res, 200, { ok: true, tools, compaction });
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
+        }
+        return;
+      }
+
+      if (pathname === '/api/ledger/sankey' && req.method === 'GET') {
+        try {
+          const u = new URL(rawUrl, 'http://127.0.0.1');
+          const dateParam = String(u.searchParams.get('date') || '').trim();
+          const fromParam = String(u.searchParams.get('from') || '').trim();
+          const toParam = String(u.searchParams.get('to') || '').trim();
+          const daysParam = Number(u.searchParams.get('days'));
+          const forceSync =
+            u.searchParams.get('sync') === '1' || u.searchParams.get('sync') === 'true';
+          let ledgerObj = readLedgerFromDisk();
+          if (
+            forceSync ||
+            !ledgerObj ||
+            !ledgerObj.conversations ||
+            Object.keys(ledgerObj.conversations).length === 0
+          ) {
+            try {
+              getCachedUsageLedgerSummary({ force: forceSync });
+              ledgerObj = readLedgerFromDisk();
+            } catch {}
+          }
+          let filterSpec = dateParam;
+          if (!filterSpec && (fromParam || toParam)) {
+            filterSpec = { ...(fromParam ? { from: fromParam } : {}), ...(toParam ? { to: toParam } : {}) };
+          } else if (!filterSpec && Number.isFinite(daysParam) && daysParam > 0) {
+            filterSpec = { days: Math.min(365, Math.round(daysParam)) };
+          }
+          const sankey = getLedgerSankeyBreakdown(ledgerObj, filterSpec);
+          sendJson(res, 200, sankey);
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
+        }
+        return;
+      }
+
+      if (pathname === '/api/context/inspect' && req.method === 'GET') {
+        try {
+          const u = new URL(rawUrl, 'http://127.0.0.1');
+          const workspace = String(
+            u.searchParams.get('workspace') || u.searchParams.get('root') || ''
+          ).trim();
+          const result = inspectActiveContext(workspace);
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
+        }
+        return;
+      }
+
+      if (pathname === '/api/context/read' && req.method === 'GET') {
+        try {
+          const u = new URL(rawUrl, 'http://127.0.0.1');
+          const itemId = String(
+            u.searchParams.get('itemId') || u.searchParams.get('id') || ''
+          ).trim();
+          if (!itemId) {
+            sendJson(res, 400, { ok: false, code: 'INVALID_ID', error: 'itemId is required' });
+            return;
+          }
+          const result = readContextItemById(itemId);
+          const statusCode = result.ok
+            ? 200
+            : result.code === 'NOT_FOUND'
+              ? 404
+              : result.code === 'ACCESS_DENIED'
+                ? 403
+                : 400;
+          sendJson(res, statusCode, result);
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
+        }
+        return;
+      }
+
+      if (pathname === '/api/hooks/status' && req.method === 'GET') {
+        try {
+          const status = getHostHooksStatus();
+          const cfg = readConfig();
+          sendJson(res, 200, {
+            ok: true,
+            ...status,
+            configured: {
+              postCompactRehydrateEnabled: Boolean(cfg.postCompactRehydrateEnabled),
+              preToolSafetyHookEnabled: Boolean(cfg.preToolSafetyHookEnabled),
+              preToolSafetyHookMode: cfg.preToolSafetyHookMode || 'smart'
+            },
+            status
+          });
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
+        }
+        return;
+      }
+
+      if (pathname === '/api/hooks/sync' && req.method === 'POST') {
+        readJsonBody(req, res, 32 * 1024).then(({ aborted, input }) => {
+          if (aborted) return;
+          try {
+            const latestCfg = readConfig();
+            const postCompactRehydrateEnabled =
+              typeof input.postCompactRehydrateEnabled === 'boolean'
+                ? input.postCompactRehydrateEnabled
+                : Boolean(latestCfg.postCompactRehydrateEnabled);
+            const preToolSafetyHookEnabled =
+              typeof input.preToolSafetyHookEnabled === 'boolean'
+                ? input.preToolSafetyHookEnabled
+                : Boolean(latestCfg.preToolSafetyHookEnabled);
+            const preToolSafetyHookMode =
+              typeof input.preToolSafetyHookMode === 'string' && input.preToolSafetyHookMode.trim()
+                ? input.preToolSafetyHookMode.trim()
+                : latestCfg.preToolSafetyHookMode || 'smart';
+
+            if (
+              'postCompactRehydrateEnabled' in input ||
+              'preToolSafetyHookEnabled' in input ||
+              'preToolSafetyHookMode' in input
+            ) {
+              updateConfig({
+                postCompactRehydrateEnabled,
+                preToolSafetyHookEnabled,
+                preToolSafetyHookMode
+              });
+            }
+
+            const syncRes = syncHostHooks({
+              postCompactRehydrateEnabled,
+              preToolSafetyHookEnabled,
+              preToolSafetyHookMode,
+              nodeExecPath: process.execPath,
+              forceRecover: Boolean(input.forceRecover)
+            });
+            sendJson(res, syncRes && syncRes.ok ? 200 : 400, syncRes);
+          } catch (err) {
+            sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
+          }
+        });
+        return;
+      }
+
+      if (pathname === '/api/webhook/test' && req.method === 'POST') {
+        readJsonBody(req, res, 64 * 1024).then(async ({ aborted, input }) => {
+          if (aborted) return;
+          try {
+            const savedCfg = readConfig();
+            const rawSecret = typeof input.webhookSecret === 'string' ? input.webhookSecret.trim() : '';
+            const effectiveSecret =
+              !rawSecret || isMaskedSecretPlaceholder(rawSecret)
+                ? savedCfg.webhookSecret
+                : rawSecret;
+            const previewCfg = {
+              ...savedCfg,
+              ...(input.webhookType !== undefined ? { webhookType: input.webhookType } : {}),
+              ...(input.webhookUrl !== undefined ? { webhookUrl: String(input.webhookUrl || '').trim() } : {}),
+              ...(input.webhookIncludeGatewayLink !== undefined
+                ? { webhookIncludeGatewayLink: Boolean(input.webhookIncludeGatewayLink) }
+                : {}),
+              webhookSecret: effectiveSecret
+            };
+            const gatewayUrl = resolveGatewayBaseUrlForWebhook(previewCfg);
+            const result = await sendTestWebhook(previewCfg, {
+              gatewayUrl,
+              conversationId: String(input.conversationId || '').trim(),
+              projectName: String(input.projectName || '').trim(),
+              ...(input.barkMethod || input.method ? { method: input.barkMethod || input.method } : {})
+            });
+            const safeResult = {
+              ...result,
+              ...(result?.error ? { error: redactBridgeLogText(result.error, [effectiveSecret]) } : {})
+            };
+            const statusCode = safeResult.ok ? 200 : safeResult.statusCode ? 502 : 400;
+            sendJson(res, statusCode, safeResult);
+          } catch (err) {
+            sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
+          }
+        });
+        return;
+      }
+
+      if (pathname === '/api/webhook/notify' && req.method === 'POST') {
+        readJsonBody(req, res, 128 * 1024).then(async ({ aborted, input }) => {
+          if (aborted) return;
+          try {
+            const savedCfg = readConfig();
+            const eventObj =
+              input.event && typeof input.event === 'object' && !Array.isArray(input.event)
+                ? { ...input.event }
+                : { ...input };
+            const gatewayUrl = resolveGatewayBaseUrlForWebhook(savedCfg);
+            if (gatewayUrl && !eventObj.gatewayUrl) {
+              eventObj.gatewayUrl = gatewayUrl;
+            }
+            const result = await sendWebhookNotification(savedCfg, eventObj, { gatewayUrl });
+            const safeResult = {
+              ...result,
+              ...(result?.error ? { error: redactBridgeLogText(result.error, [savedCfg.webhookSecret]) } : {})
+            };
+            const statusCode = safeResult.ok ? 200 : safeResult.statusCode ? 502 : 400;
+            sendJson(res, statusCode, safeResult);
+          } catch (err) {
+            sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
+          }
+        });
+        return;
+      }
+
+      if (pathname === '/api/context-proxy/status' && req.method === 'GET') {
+        try {
+          const status = getContextThresholdProxyStatus();
+          const cfg = readConfig();
+          sendJson(res, 200, {
+            ok: true,
+            ...status,
+            configuredEnabled: Boolean(cfg.contextThresholdProxyEnabled),
+            configuredMaxTokens: Number(cfg.contextThresholdMaxTokens) || status.maxTokens,
+            lastCircuitBreak: lastContextProxyCircuitBreak,
+            status
+          });
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
+        }
+        return;
+      }
+
+      if (pathname === '/api/context-proxy/toggle' && req.method === 'POST') {
+        readJsonBody(req, res, 32 * 1024).then(async ({ aborted, input }) => {
+          if (aborted) return;
+          try {
+            const curCfg = readConfig();
+            const curStatus = getContextThresholdProxyStatus();
+            const nextMaxTokens =
+              input.maxTokens !== undefined
+                ? clampContextThresholdTokens(input.maxTokens, curCfg.contextThresholdMaxTokens)
+                : curCfg.contextThresholdMaxTokens;
+
+            let wantEnabled;
+            if (typeof input.enabled === 'boolean') {
+              wantEnabled = input.enabled;
+            } else if (String(input.action || '').toLowerCase() === 'start') {
+              wantEnabled = true;
+            } else if (String(input.action || '').toLowerCase() === 'stop') {
+              wantEnabled = false;
+            } else {
+              wantEnabled = !curStatus.running;
+            }
+
+            if (wantEnabled) {
+              const startRes = await startContextThresholdProxy({
+                maxTokens: nextMaxTokens,
+                ...(input.checkpointThresholdTokens !== undefined
+                  ? { checkpointThresholdTokens: input.checkpointThresholdTokens }
+                  : {}),
+                ...(input.upstreamUrl ? { upstreamUrl: String(input.upstreamUrl).trim() } : {}),
+                ...(input.port !== undefined ? { port: Number(input.port) || 0 } : {}),
+                proxyUrl: curCfg.proxyUrl || '',
+                onCircuitBreak: handleContextProxyCircuitBreak
+              });
+              if (startRes && startRes.ok) {
+                lastContextProxyCircuitBreak = null;
+                updateConfig({
+                  contextThresholdProxyEnabled: true,
+                  contextThresholdMaxTokens: startRes.status?.maxTokens || nextMaxTokens
+                });
+                sendJson(res, 200, {
+                  ...startRes,
+                  lastCircuitBreak: lastContextProxyCircuitBreak
+                });
+                return;
+              }
+              updateConfig({
+                contextThresholdProxyEnabled: false,
+                ...(input.maxTokens !== undefined ? { contextThresholdMaxTokens: nextMaxTokens } : {})
+              });
+              sendJson(res, 502, {
+                ok: false,
+                error: redactBridgeLogText(startRes?.error || 'Failed to start context threshold proxy'),
+                status: startRes?.status || getContextThresholdProxyStatus(),
+                lastCircuitBreak: lastContextProxyCircuitBreak
+              });
+              return;
+            }
+
+            const stopRes = await stopContextThresholdProxy('user-toggle');
+            updateConfig({
+              contextThresholdProxyEnabled: false,
+              ...(input.maxTokens !== undefined ? { contextThresholdMaxTokens: nextMaxTokens } : {})
+            });
+            sendJson(res, 200, {
+              ...stopRes,
+              lastCircuitBreak: lastContextProxyCircuitBreak
+            });
+          } catch (err) {
+            sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
+          }
+        });
+        return;
+      }
+
+      if (pathname === '/api/sidecar/status' && req.method === 'GET') {
+        try {
+          const status = getNativeSidecarStatus();
+          sendJson(res, 200, { ok: true, ...status, status });
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
+        }
+        return;
+      }
+
+      if (pathname === '/api/sidecar/install' && req.method === 'POST') {
+        readJsonBody(req, res, 32 * 1024).then(({ aborted, input }) => {
+          if (aborted) return;
+          try {
+            const curCfg = readConfig();
+            const bridgePort = Number(input.bridgePort) || Number(curCfg.bridgePort) || 47835;
+            const nodeExecPath =
+              typeof input.nodeExecPath === 'string' && input.nodeExecPath.trim()
+                ? input.nodeExecPath.trim()
+                : process.execPath;
+            const result = installNativeSidecar({ bridgePort, nodeExecPath });
+            sendJson(res, result && result.ok ? 200 : 400, result);
+          } catch (err) {
+            sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
+          }
+        });
+        return;
+      }
+
+      if (pathname === '/api/sidecar/uninstall' && req.method === 'POST') {
+        readJsonBody(req, res, 16 * 1024).then(({ aborted }) => {
+          if (aborted) return;
+          try {
+            const result = uninstallNativeSidecar();
+            sendJson(res, result && result.ok ? 200 : 400, result);
+          } catch (err) {
+            sendJson(res, 500, { ok: false, error: redactBridgeLogText(err) });
           }
         });
         return;
@@ -3814,37 +5439,57 @@ function startBridgeServer() {
     console.error('[agy-plus] Bridge server error:', err);
   });
 
+  const warmupTimers = [];
+  const scheduleWarmup = (delayMs, fn) => {
+    const t = setTimeout(() => {
+      try {
+        fn();
+      } catch {}
+    }, delayMs);
+    if (typeof t.unref === 'function') t.unref();
+    warmupTimers.push(t);
+    return t;
+  };
+
   server.on('close', () => {
     activeServerPort = 0;
+    for (const t of warmupTimers) {
+      try {
+        clearTimeout(t);
+      } catch {}
+    }
+    warmupTimers.length = 0;
     closeAllTargetRpcBindings();
     stopPostUpdateWatch('server-closed');
+    stopContextThresholdProxy('server-closed').catch(() => {});
   });
 
   server.listen(port, '127.0.0.1', () => {
     activeServerPort = port;
-    daemonBridgeToken = writeBridgeToken(candidateToken);
+    daemonBridgeToken = ephemeralToken || writeBridgeToken(candidateToken);
     appendBridgeLog('INFO', `Local bridge v${BRIDGE_PROTOCOL_VERSION} listening on 127.0.0.1:${port}`);
+    if (skipBackgroundLoops) {
+      return;
+    }
     console.log(`[agy-plus] Local bridge v${BRIDGE_PROTOCOL_VERSION} listening on http://127.0.0.1:${port}`);
     console.log(`[agy-plus] Auto-discovering Antigravity CDP via DevToolsActivePort / fallback ${config.cdpPort}`);
-    syncActiveSystemAccountIntoVault({ enrichRemote: false }).catch(() => {});
-    setTimeout(() => {
-      try {
-        scanAntigravityCache({ keepRecentCount: 5 });
-      } catch {}
-      try {
-        syncUsageLedger();
-      } catch {}
-      try {
-        listRunningAgyCliProcesses({ force: true });
-      } catch {}
-      try {
-        observeHostBinaryStamp(readConfig(), { initial: true });
-        observeHostPendingUpdate({ markIfPresent: false });
-      } catch {}
-      try {
+    // Keep the initial 0-4s golden startup window completely free of synchronous disk/PowerShell stalls
+    // so /api/health, reload, and doctor respond in milliseconds without triggering sleep/wake false positives.
+    scheduleWarmup(1500, () => {
+      observeHostBinaryStamp(readConfig(), { initial: true });
+      observeHostPendingUpdate({ markIfPresent: false });
+    });
+    scheduleWarmup(4500, () => {
+      syncActiveSystemAccountIntoVault({ enrichRemote: false }).catch(() => {});
+    });
+    scheduleWarmup(7500, () => {
+      if (readConfig().autoHealShortcuts) {
         checkAndAutoHealShortcuts('startup', { force: true });
-      } catch {}
-    }, 300);
+      }
+    });
+    scheduleWarmup(12000, () => {
+      getCachedUsageLedgerSummary({ force: false });
+    });
     attachHotReloadWatcher();
     attachHostPortWatcher();
     if (config.lanGatewayEnabled) {
@@ -3898,7 +5543,24 @@ function startBridgeServer() {
 }
 
 if (require.main === module) {
-  startBridgeServer();
+  const daemonServer = startBridgeServer();
+  const handleProcessExitSignal = (sig) => {
+    try {
+      stopInhibitorProcess();
+      stopGatewayServer();
+    } catch {}
+    stopContextThresholdProxy(`signal:${sig}`)
+      .catch(() => {})
+      .finally(() => {
+        try {
+          daemonServer?.closeAllConnections?.();
+          daemonServer?.close?.();
+        } catch {}
+        setTimeout(() => process.exit(0), 60);
+      });
+  };
+  process.once('SIGINT', () => handleProcessExitSignal('SIGINT'));
+  process.once('SIGTERM', () => handleProcessExitSignal('SIGTERM'));
 }
 
 module.exports = {
@@ -3914,6 +5576,7 @@ module.exports = {
   composeRuntimeScript,
   isAllowedLoopbackOrigin,
   isStrictDesktopHostRequest,
+  isMaskedSecretPlaceholder,
   forwardCdpRpcToLoopback,
   openLocalBrowserUrl,
   resolveOrCreatePersistentBridgeToken,
@@ -3922,6 +5585,20 @@ module.exports = {
   extractCustomOptimizerResponseText,
   requestCustomPromptOptimization,
   evaluateWatchdogPageState,
+  SLEEP_WAKE_CLOCK_JUMP_MS,
+  SLEEP_WAKE_GRACE_MS,
+  WATCHDOG_CONFIRM_FAILURES,
+  WATCHDOG_BACKOFF_BASE_MS,
+  WATCHDOG_BACKOFF_MAX_MS,
+  WATCHDOG_MAX_HEAL_ATTEMPTS,
+  POST_UPDATE_CONSECUTIVE_CDP_FAILURES,
+  LEDGER_CACHE_TTL_MS,
+  invalidateLedgerSummaryCache,
+  getCachedUsageLedgerSummary,
+  computeExponentialBackoffMs,
+  detectSleepWakeJump,
+  getSleepWakeState,
+  resetSleepWakeState,
   POST_UPDATE_WATCH_WINDOW_MS,
   POST_UPDATE_WATCH_MAX_WINDOW_MS,
   POST_UPDATE_WATCH_INTERVAL_MS,
@@ -3934,5 +5611,6 @@ module.exports = {
   runPostUpdateWatchTick,
   summarizeHostShortcuts,
   checkAndAutoHealShortcuts,
-  collectStartupHealthSnapshot
+  collectStartupHealthSnapshot,
+  runConfigDoctorChecks
 };

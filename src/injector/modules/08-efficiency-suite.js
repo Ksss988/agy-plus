@@ -4,7 +4,9 @@ const CONVO_TOOLS_ATTR = 'convo-quick-tools';
 const CONVO_TOAST_ATTR = 'convo-tools-toast';
 const CONVO_OUTLINE_POPOVER_ATTR = 'convo-outline-popover';
 const CONVO_MORE_MENU_ATTR = 'convo-tools-more-menu';
+const TURN_BOOKMARK_BTN_ATTR = 'turn-bookmark-btn';
 const EFF_COMPOSER_RIGHT_SLOT_ATTR = 'composer-right-slot';
+const MAX_MESSAGE_BOOKMARKS = 200;
 const IS_MAC_PLATFORM = /mac|iphone|ipad|ipod/i.test(
   (typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || ''
 );
@@ -36,6 +38,8 @@ const EFF_ICONS = {
   more: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/><circle cx="5" cy="12" r="1.2"/></svg>`,
   trash: `<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>`,
   outline: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>`,
+  bookmark: `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`,
+  bookmarkFilled: `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`,
   top: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/><path d="M6 6h12"/></svg>`
 };
 
@@ -737,11 +741,394 @@ ctx.closeConvoOutlinePopover = function closeConvoOutlinePopover() {
     .forEach((el) => el.remove());
 };
 
-ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
+let pendingBookmarkJumpTimer = null;
+
+function clearPendingBookmarkJump() {
+  if (pendingBookmarkJumpTimer) {
+    clearInterval(pendingBookmarkJumpTimer);
+    pendingBookmarkJumpTimer = null;
+  }
+}
+
+function normalizeMessageBookmarkItem(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const conversationId = String(raw.conversationId || '').trim();
+  const turnIndex = Math.max(1, Math.round(Number(raw.turnIndex) || 1));
+  if (!conversationId) return null;
+  const id = String(raw.id || `bm_${conversationId}_${turnIndex}`).trim();
+  const title = String(raw.title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const excerpt = String(raw.excerpt || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+  const projectName = String(raw.projectName || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const createdAt = Number(raw.createdAt) > 0 ? Number(raw.createdAt) : Date.now();
+  return { id, conversationId, turnIndex, title, excerpt, projectName, createdAt };
+}
+
+function getMessageBookmarks() {
+  const raw = Array.isArray(ctx.state?.messageBookmarks) ? ctx.state.messageBookmarks : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const norm = normalizeMessageBookmarkItem(item);
+    if (!norm) continue;
+    const key = `${norm.conversationId}::${norm.turnIndex}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(norm);
+    if (out.length >= MAX_MESSAGE_BOOKMARKS) break;
+  }
+  return out;
+}
+
+function saveMessageBookmarks(nextList) {
+  const normalized = [];
+  const seen = new Set();
+  for (const item of Array.isArray(nextList) ? nextList : []) {
+    const norm = normalizeMessageBookmarkItem(item);
+    if (!norm) continue;
+    const key = `${norm.conversationId}::${norm.turnIndex}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(norm);
+    if (normalized.length >= MAX_MESSAGE_BOOKMARKS) break;
+  }
+  if (typeof ctx.persistState === 'function') {
+    ctx.persistState({ messageBookmarks: normalized }, true);
+  } else if (ctx.state) {
+    ctx.state.messageBookmarks = normalized;
+  }
+  return normalized;
+}
+
+function resolveCurrentBookmarkConvoMeta(fallbackExcerpt = '') {
+  const urlCid = getCurrentConvoKey();
+  const cliCtx = resolveActiveConvoCliContext();
+  const conversationId =
+    (urlCid && urlCid !== '__home__' ? urlCid : '') || String(cliCtx.cascadeId || '').trim();
+  let title = '';
+  let projectName = '';
+  let projectId = '';
+
+  try {
+    const { store } = typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : {};
+    const st = store && typeof store.getState === 'function' ? store.getState() : null;
+    if (st && conversationId) {
+      const sum = st.trajectorySummaries?.summaries?.[conversationId] || null;
+      if (sum) {
+        title = String(sum.summary || sum.title || '').trim();
+        projectId = String(sum.trajectoryMetadata?.projectId || '').trim();
+      }
+      const projects = Array.isArray(st.sidebarProjects?.projects) ? st.sidebarProjects.projects : [];
+      if (!projectId) {
+        const byProject = st.trajectorySummaries?.indexes?.byProject || {};
+        for (const [pid, bucket] of Object.entries(byProject)) {
+          if (bucket && typeof bucket === 'object' && conversationId in bucket) {
+            projectId = String(pid);
+            break;
+          }
+        }
+      }
+      if (projectId && projectId !== 'outside-of-project') {
+        const proj = projects.find((p) => p && String(p.id) === projectId);
+        if (proj && proj.name) projectName = String(proj.name).trim();
+      }
+    }
+  } catch {}
+
+  if (!projectName && projectId && typeof ctx.getKnownSidebarProjects === 'function') {
+    try {
+      const known = ctx.getKnownSidebarProjects();
+      const matched = Array.isArray(known) ? known.find((p) => p && String(p.id) === projectId) : null;
+      if (matched && matched.label) projectName = String(matched.label).trim();
+    } catch {}
+  }
+
+  if (!projectName && cliCtx.workspaceUri) {
+    try {
+      const decoded = decodeURIComponent(String(cliCtx.workspaceUri)).replace(/\\/g, '/').replace(/\/+$/, '');
+      const base = decoded.split('/').filter(Boolean).pop() || '';
+      if (base) projectName = base;
+    } catch {}
+  }
+
+  if (!title) {
+    const docTitle = String(document.title || '')
+      .replace(/\s*-\s*Antigravity.*$/i, '')
+      .trim();
+    if (docTitle && !/^antigravity$/i.test(docTitle)) {
+      title = docTitle;
+    }
+  }
+  if (!title) {
+    title = String(fallbackExcerpt || '').replace(/\s+/g, ' ').trim().slice(0, 48) || effT('未命名会话', 'Untitled Conversation');
+  }
+
+  return { conversationId, title, projectName, projectId };
+}
+
+function isTurnBookmarked(conversationId, turnIndex) {
+  if (!conversationId) return false;
+  const targetTurn = Math.max(1, Math.round(Number(turnIndex) || 1));
+  return getMessageBookmarks().some(
+    (b) => b.conversationId === conversationId && Number(b.turnIndex) === targetTurn
+  );
+}
+
+function toggleTurnBookmark({ conversationId, turnIndex, title, excerpt, projectName }) {
+  const meta = resolveCurrentBookmarkConvoMeta(excerpt);
+  const cid = String(conversationId || meta.conversationId || '').trim();
+  if (!cid) return { added: false, bookmark: null };
+  const tIdx = Math.max(1, Math.round(Number(turnIndex) || 1));
+  const current = getMessageBookmarks();
+  const existingIdx = current.findIndex(
+    (b) => b.conversationId === cid && Number(b.turnIndex) === tIdx
+  );
+  if (existingIdx >= 0) {
+    const removed = current[existingIdx];
+    const next = current.filter((_, i) => i !== existingIdx);
+    saveMessageBookmarks(next);
+    ctx.syncTurnBookmarkButtons?.();
+    return { added: false, bookmark: removed };
+  }
+  const entry = normalizeMessageBookmarkItem({
+    id: `bm_${cid}_${tIdx}`,
+    conversationId: cid,
+    turnIndex: tIdx,
+    title: title || meta.title,
+    excerpt: excerpt || '',
+    projectName: projectName ?? meta.projectName,
+    createdAt: Date.now()
+  });
+  if (!entry) return { added: false, bookmark: null };
+  saveMessageBookmarks([entry, ...current]);
+  ctx.syncTurnBookmarkButtons?.();
+  return { added: true, bookmark: entry };
+}
+
+function removeMessageBookmark(bookmarkId) {
+  if (!bookmarkId) return false;
+  const current = getMessageBookmarks();
+  const next = current.filter((b) => b.id !== bookmarkId);
+  if (next.length === current.length) return false;
+  saveMessageBookmarks(next);
+  ctx.syncTurnBookmarkButtons?.();
+  return true;
+}
+
+function highlightBookmarkedTurnEl(el) {
+  if (!el || !el.isConnected) return;
+  try {
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  } catch {
+    try {
+      el.scrollIntoView(true);
+    } catch {}
+  }
+  const prevTransition = el.style.transition;
+  const prevOutline = el.style.outline;
+  const prevOutlineOffset = el.style.outlineOffset;
+  const prevBorderRadius = el.style.borderRadius;
+  const accent = isEffColorful() ? EFF_TONE.accent : 'var(--primary, #2563eb)';
+  el.style.transition = 'outline-color 220ms ease, box-shadow 220ms ease';
+  el.style.outline = `2px solid ${accent}`;
+  el.style.outlineOffset = '3px';
+  if (!el.style.borderRadius) el.style.borderRadius = '10px';
+  setTimeout(() => {
+    if (!el.isConnected) return;
+    el.style.outline = prevOutline;
+    el.style.outlineOffset = prevOutlineOffset;
+    el.style.borderRadius = prevBorderRadius;
+    el.style.transition = prevTransition;
+  }, 2200);
+}
+
+function tryLocateAndHighlightTurnInView(view, turnIndex, excerpt = '') {
+  if (!view) return false;
+  const targetTurn = Math.max(1, Math.round(Number(turnIndex) || 1));
+  const items = extractConversationOutlineItems(view);
+  const domTurns = [...view.querySelectorAll('[data-testid="user-input-step"]')];
+  const matchedItem = items.find((it) => Number(it.turnNum) === targetTurn) || null;
+  let targetEl = domTurns[targetTurn - 1] || null;
+  if (!targetEl && excerpt) {
+    const needle = String(excerpt).replace(/\s+/g, ' ').trim().slice(0, 40).toLowerCase();
+    if (needle) {
+      targetEl =
+        domTurns.find((el) =>
+          String(el.textContent || '')
+            .replace(/\s+/g, ' ')
+            .toLowerCase()
+            .includes(needle)
+        ) || null;
+    }
+  }
+  if (matchedItem && typeof matchedItem.navigate === 'function') {
+    matchedItem.navigate();
+    setTimeout(() => {
+      const freshTurns = [...view.querySelectorAll('[data-testid="user-input-step"]')];
+      const highlightEl = freshTurns[targetTurn - 1] || targetEl;
+      if (highlightEl) highlightBookmarkedTurnEl(highlightEl);
+    }, 180);
+    return true;
+  }
+  if (targetEl) {
+    highlightBookmarkedTurnEl(targetEl);
+    return true;
+  }
+  return false;
+}
+
+function resolveProjectIdForConversation(cid) {
+  if (!cid) return '';
+  try {
+    const { store } = typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : {};
+    const st = store && typeof store.getState === 'function' ? store.getState() : null;
+    if (!st) return '';
+    const sum = st.trajectorySummaries?.summaries?.[cid];
+    if (sum?.trajectoryMetadata?.projectId) return String(sum.trajectoryMetadata.projectId);
+    const byProject = st.trajectorySummaries?.indexes?.byProject || {};
+    for (const [pid, bucket] of Object.entries(byProject)) {
+      if (bucket && typeof bucket === 'object' && cid in bucket) return String(pid);
+    }
+  } catch {}
+  return '';
+}
+
+function jumpToMessageBookmark(bm) {
+  if (!bm || !bm.conversationId) return false;
+  clearPendingBookmarkJump();
+  ctx.closeConvoOutlinePopover();
+  const curMeta = resolveCurrentBookmarkConvoMeta();
+  const view = document.querySelector('[data-testid="conversation-view"]');
+
+  if (curMeta.conversationId === bm.conversationId && view) {
+    return tryLocateAndHighlightTurnInView(view, bm.turnIndex, bm.excerpt);
+  }
+
+  const projectId = resolveProjectIdForConversation(bm.conversationId);
+  navigateToMonitorConversation(bm.conversationId, projectId);
+
+  const deadline = Date.now() + 9000;
+  pendingBookmarkJumpTimer = setInterval(() => {
+    if (Date.now() > deadline) {
+      clearPendingBookmarkJump();
+      return;
+    }
+    const liveMeta = resolveCurrentBookmarkConvoMeta();
+    const liveView = document.querySelector('[data-testid="conversation-view"]');
+    if (liveMeta.conversationId === bm.conversationId && liveView) {
+      const located = tryLocateAndHighlightTurnInView(liveView, bm.turnIndex, bm.excerpt);
+      if (located) {
+        clearPendingBookmarkJump();
+      }
+    }
+  }, 220);
+  return true;
+}
+
+function styleBookmarkIconButton(btn, bookmarked) {
+  if (!btn) return;
+  const activeColor = isEffColorful() ? EFF_TONE.accent : 'var(--primary, #2563eb)';
+  btn.setAttribute('data-agyplus-bookmarked', bookmarked ? '1' : '0');
+  btn.innerHTML = bookmarked ? EFF_ICONS.bookmarkFilled : EFF_ICONS.bookmark;
+  btn.style.color = bookmarked ? activeColor : 'var(--muted-foreground, #a1a1aa)';
+  btn.style.opacity = bookmarked ? '1' : '0.62';
+  applyEffTooltip(
+    btn,
+    bookmarked ? effT('取消收藏该轮次', 'Remove bookmark') : effT('收藏该轮次到书签', 'Bookmark this turn')
+  );
+}
+
+ctx.syncTurnBookmarkButtons = function syncTurnBookmarkButtons() {
+  const view = document.querySelector('[data-testid="conversation-view"]');
+  const meta = resolveCurrentBookmarkConvoMeta();
+  if (
+    ctx.state.nativePreviewMode ||
+    ctx.state.convoQuickToolsEnabled === false ||
+    !view ||
+    !meta.conversationId
+  ) {
+    document
+      .querySelectorAll(`[data-testid="conversation-view"] [data-agyplus-ext="${TURN_BOOKMARK_BTN_ATTR}"]`)
+      .forEach((el) => el.remove());
+    return;
+  }
+
+  const turnNodes = [...view.querySelectorAll('[data-testid="user-input-step"]')];
+  const bookmarkedTurns = new Set(
+    getMessageBookmarks()
+      .filter((b) => b.conversationId === meta.conversationId)
+      .map((b) => Number(b.turnIndex))
+  );
+
+  for (let i = 0; i < turnNodes.length; i++) {
+    const stepEl = turnNodes[i];
+    const turnIndex = i + 1;
+    const isSaved = bookmarkedTurns.has(turnIndex);
+    let btn = stepEl.querySelector(`:scope > [data-agyplus-ext="${TURN_BOOKMARK_BTN_ATTR}"]`);
+    if (!btn) {
+      if (getComputedStyle(stepEl).position === 'static') {
+        stepEl.style.position = 'relative';
+      }
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-agyplus-ext', TURN_BOOKMARK_BTN_ATTR);
+      btn.setAttribute('data-agyplus-role', 'turn-bookmark-inline-btn');
+      btn.setAttribute('translate', 'no');
+      btn.style.cssText =
+        'position:absolute;top:4px;right:6px;z-index:6;width:22px;height:22px;border-radius:6px;border:none;background:color-mix(in srgb, var(--background, #18181b) 78%, transparent);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;outline:none;transition:opacity 140ms ease, color 140ms ease, background 140ms ease;';
+      btn.addEventListener('mouseenter', () => {
+        btn.style.opacity = '1';
+        btn.style.background = 'var(--secondary, rgba(148,163,184,0.18))';
+      });
+      btn.addEventListener('mouseleave', () => {
+        const saved = btn.getAttribute('data-agyplus-bookmarked') === '1';
+        btn.style.opacity = saved ? '1' : '0.62';
+        btn.style.background = 'color-mix(in srgb, var(--background, #18181b) 78%, transparent)';
+      });
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const curIdx = Number(btn.getAttribute('data-agyplus-turn-index')) || turnIndex;
+        const curText = String(stepEl.textContent || '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const res = toggleTurnBookmark({
+          turnIndex: curIdx,
+          excerpt: curText
+        });
+        showConvoToolToast(
+          view,
+          res.added
+            ? effT(`已收藏第 #${curIdx} 轮到书签`, `Bookmarked turn #${curIdx}`)
+            : effT(`已取消第 #${curIdx} 轮书签`, `Removed bookmark for turn #${curIdx}`)
+        );
+      });
+      stepEl.appendChild(btn);
+    }
+    btn.setAttribute('data-agyplus-turn-index', String(turnIndex));
+    const sig = `${meta.conversationId}:${turnIndex}:${isSaved ? 1 : 0}:${effColorMode()}:${ctx.state.language || 'zh-CN'}`;
+    if (btn.getAttribute('data-agyplus-sig') !== sig) {
+      btn.setAttribute('data-agyplus-sig', sig);
+      styleBookmarkIconButton(btn, isSaved);
+    }
+  }
+};
+
+ctx.getMessageBookmarks = getMessageBookmarks;
+ctx.toggleTurnBookmark = toggleTurnBookmark;
+ctx.removeMessageBookmark = removeMessageBookmark;
+ctx.jumpToMessageBookmark = jumpToMessageBookmark;
+
+ctx.openConvoOutlinePopover = function openConvoOutlinePopover(
+  anchorEl,
+  view,
+  initialTab = 'outline'
+) {
   ctx.closeConvoToolsMenu();
   ctx.closeConvoOutlinePopover();
   const items = extractConversationOutlineItems(view);
+  const convoMeta = resolveCurrentBookmarkConvoMeta();
   const isColorful = isEffColorful();
+  let activeTab = initialTab === 'bookmarks' ? 'bookmarks' : 'outline';
 
   const overlay = document.createElement('div');
   overlay.setAttribute('data-agyplus-ext', CONVO_OUTLINE_POPOVER_ATTR);
@@ -752,119 +1139,122 @@ ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
   card.setAttribute('data-browser-occluder', 'true');
   card.tabIndex = -1;
   card.className = 'bg-background text-foreground rounded-xl border border-border shadow-2xl select-none';
-  card.style.cssText = `position:fixed;width:min(316px, calc(100vw - 16px));max-height:min(380px, calc(100vh - 24px));padding:8px;display:flex;flex-direction:column;gap:6px;font-size:12px;z-index:5121;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.24));border-radius:12px;box-shadow:${EFF_TONE.shadowPop};overflow:hidden;outline:none;`;
+  card.style.cssText = `position:fixed;width:min(344px, calc(100vw - 16px));max-height:min(420px, calc(100vh - 24px));padding:8px;display:flex;flex-direction:column;gap:6px;font-size:12px;z-index:5121;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.24));border-radius:12px;box-shadow:${EFF_TONE.shadowPop};overflow:hidden;outline:none;`;
 
-  const header = document.createElement('div');
-  header.style.cssText =
-    'padding:2px 6px 5px;font-size:11.5px;font-weight:600;color:var(--muted-foreground, #a1a1aa);border-bottom:1px solid var(--border, rgba(148,163,184,0.2));display:flex;align-items:center;justify-content:space-between;flex-shrink:0;';
-  header.textContent = `${effT('会话轮次目录', 'Conversation Outline')} (${items.length})`;
-  card.appendChild(header);
+  // Dual-tab header: 本会话目录 | 全部书签
+  const tabBar = document.createElement('div');
+  tabBar.setAttribute('role', 'tablist');
+  tabBar.style.cssText =
+    'display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;border-radius:8px;background:color-mix(in srgb, var(--secondary, rgba(148,163,184,0.14)) 70%, transparent);border:1px solid var(--border, rgba(148,163,184,0.18));flex-shrink:0;';
 
-  if (items.length === 0) {
-    const empty = document.createElement('div');
-    empty.style.cssText = 'padding:16px 6px;color:var(--muted-foreground, #a1a1aa);text-align:center;';
-    empty.textContent = effT('当前暂无可跳转的轮次', 'No turns available');
-    card.appendChild(empty);
-  } else {
-    let filterText = '';
-    let filteredItems = items.slice();
-    let selectedIdx = 0;
-    let rowEls = [];
+  const makeTabBtn = (tabKey, iconSvg) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('data-agyplus-role', `convo-outline-tab-${tabKey}`);
+    btn.style.cssText =
+      'height:26px;padding:0 8px;border-radius:6px;border:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;font-size:11.5px;font-weight:600;outline:none;transition:background 140ms ease, color 140ms ease;white-space:nowrap;';
+    btn.innerHTML = `<span style="display:inline-flex;align-items:center;flex-shrink:0;">${iconSvg}</span><span data-agyplus-tab-label="1"></span>`;
+    return btn;
+  };
 
-    const syncSelectedRow = (scrollIntoView = false) => {
-      rowEls.forEach((r, idx) => {
-        const isSel = idx === selectedIdx;
-        r.setAttribute('data-agyplus-selected', isSel ? '1' : '0');
-        r.style.background = isSel ? 'var(--secondary, rgba(148,163,184,0.16))' : 'transparent';
-        if (isSel && scrollIntoView && typeof r.scrollIntoView === 'function') {
-          r.scrollIntoView({ block: 'nearest' });
-        }
-      });
-    };
+  const outlineTabBtn = makeTabBtn('outline', EFF_ICONS.outline);
+  const bookmarksTabBtn = makeTabBtn('bookmarks', EFF_ICONS.bookmark);
+  tabBar.appendChild(outlineTabBtn);
+  tabBar.appendChild(bookmarksTabBtn);
+  card.appendChild(tabBar);
 
-    const handleNavKey = (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        ctx.closeConvoOutlinePopover();
-        return;
+  const searchInp = document.createElement('input');
+  searchInp.type = 'text';
+  searchInp.setAttribute('data-agyplus-role', 'convo-outline-search');
+  searchInp.spellcheck = false;
+  searchInp.autocomplete = 'off';
+  searchInp.style.cssText =
+    'width:100%;height:27px;padding:0 8px;border-radius:7px;border:1px solid var(--border, rgba(148,163,184,0.24));background:var(--secondary, rgba(148,163,184,0.12));color:var(--foreground, #f4f4f5);font-size:11.5px;outline:none;flex-shrink:0;';
+  card.appendChild(searchInp);
+
+  const listEl = document.createElement('div');
+  listEl.style.cssText =
+    'flex:1;min-height:0;max-height:306px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;';
+  card.appendChild(listEl);
+
+  let filterText = '';
+  let filteredEntries = [];
+  let selectedIdx = 0;
+  let rowEls = [];
+
+  const updateTabHeaderState = () => {
+    const bmCount = getMessageBookmarks().length;
+    const outlineLbl = outlineTabBtn.querySelector('[data-agyplus-tab-label="1"]');
+    const bmLbl = bookmarksTabBtn.querySelector('[data-agyplus-tab-label="1"]');
+    if (outlineLbl) outlineLbl.textContent = `${effT('本会话目录', 'Outline')} (${items.length})`;
+    if (bmLbl) bmLbl.textContent = `${effT('全部书签', 'Bookmarks')} (${bmCount})`;
+
+    const applyTabStyle = (btn, active) => {
+      btn.setAttribute('aria-selected', String(active));
+      if (active) {
+        btn.style.background = 'var(--background, #18181b)';
+        btn.style.color = 'var(--foreground, #f4f4f5)';
+        btn.style.boxShadow = '0 1px 2px rgba(0,0,0,0.14)';
+      } else {
+        btn.style.background = 'transparent';
+        btn.style.color = 'var(--muted-foreground, #a1a1aa)';
+        btn.style.boxShadow = 'none';
       }
-      if (filteredItems.length === 0) return;
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        selectedIdx = (selectedIdx + 1) % filteredItems.length;
-        syncSelectedRow(true);
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        selectedIdx = (selectedIdx - 1 + filteredItems.length) % filteredItems.length;
-        syncSelectedRow(true);
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        const target = filteredItems[selectedIdx];
-        if (target) {
-          ctx.closeConvoOutlinePopover();
-          if (typeof target.navigate === 'function') target.navigate();
-        }
-      }
     };
+    applyTabStyle(outlineTabBtn, activeTab === 'outline');
+    applyTabStyle(bookmarksTabBtn, activeTab === 'bookmarks');
 
-    let searchInp = null;
-    if (items.length > 1) {
-      searchInp = document.createElement('input');
-      searchInp.type = 'text';
-      searchInp.setAttribute('data-agyplus-role', 'convo-outline-search');
-      searchInp.placeholder = effT('搜索本会话轮次提问（↑↓选择，Enter跳转）…', 'Filter turns (↑↓ select, Enter jump)…');
-      searchInp.spellcheck = false;
-      searchInp.autocomplete = 'off';
-      searchInp.style.cssText =
-        'width:100%;height:26px;padding:0 8px;border-radius:7px;border:1px solid var(--border, rgba(148,163,184,0.24));background:var(--secondary, rgba(148,163,184,0.12));color:var(--foreground, #f4f4f5);font-size:11.5px;outline:none;flex-shrink:0;';
-      card.appendChild(searchInp);
-      searchInp.addEventListener('input', () => {
-        filterText = searchInp.value.trim().toLowerCase();
-        selectedIdx = 0;
-        renderTurnRows();
-      });
-      searchInp.addEventListener('keydown', handleNavKey);
-      setTimeout(() => {
-        if (searchInp && searchInp.isConnected) searchInp.focus();
-      }, 20);
-    } else {
-      card.addEventListener('keydown', handleNavKey);
-      setTimeout(() => {
-        if (card.isConnected) card.focus();
-      }, 20);
-    }
+    searchInp.placeholder =
+      activeTab === 'outline'
+        ? effT('搜索本会话轮次（↑↓选择，Enter跳转）…', 'Filter turns (↑↓ select, Enter jump)…')
+        : effT('搜索全部书签（标题、摘录、项目名）…', 'Search bookmarks (title, excerpt, project)…');
+  };
 
-    const listEl = document.createElement('div');
-    listEl.style.cssText =
-      'flex:1;min-height:0;max-height:286px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;';
-    card.appendChild(listEl);
+  const syncSelectedRow = (scrollIntoView = false) => {
+    rowEls.forEach((r, idx) => {
+      const isSel = idx === selectedIdx;
+      r.setAttribute('data-agyplus-selected', isSel ? '1' : '0');
+      r.style.background = isSel ? 'var(--secondary, rgba(148,163,184,0.16))' : 'transparent';
+      if (isSel && scrollIntoView && typeof r.scrollIntoView === 'function') {
+        r.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  };
 
-    function renderTurnRows() {
-      listEl.textContent = '';
-      rowEls = [];
-      filteredItems = filterText
+  const renderActiveList = () => {
+    updateTabHeaderState();
+    listEl.textContent = '';
+    rowEls = [];
+
+    if (activeTab === 'outline') {
+      filteredEntries = filterText
         ? items.filter(
             (it) =>
               it.text.toLowerCase().includes(filterText) ||
               `#${it.turnNum}`.includes(filterText)
           )
-        : items;
-      if (filteredItems.length === 0) {
+        : items.slice();
+
+      if (filteredEntries.length === 0) {
         selectedIdx = -1;
-        const noMatch = document.createElement('div');
-        noMatch.style.cssText =
-          'padding:14px 6px;color:var(--muted-foreground, #a1a1aa);text-align:center;font-size:11.5px;';
-        noMatch.textContent = effT('未匹配到相关轮次', 'No matching turns');
-        listEl.appendChild(noMatch);
+        const empty = document.createElement('div');
+        empty.style.cssText =
+          'padding:18px 6px;color:var(--muted-foreground, #a1a1aa);text-align:center;font-size:11.5px;';
+        empty.textContent =
+          items.length === 0
+            ? effT('当前暂无可跳转的轮次', 'No turns available')
+            : effT('未匹配到相关轮次', 'No matching turns');
+        listEl.appendChild(empty);
         return;
       }
-      if (selectedIdx < 0 || selectedIdx >= filteredItems.length) selectedIdx = 0;
 
-      filteredItems.forEach((item, idx) => {
+      if (selectedIdx < 0 || selectedIdx >= filteredEntries.length) selectedIdx = 0;
+
+      filteredEntries.forEach((item, idx) => {
         const row = document.createElement('div');
         row.style.cssText =
-          'width:100%;display:flex;align-items:center;gap:4px;padding:3px 6px;border-radius:8px;transition:background 120ms ease;';
+          'width:100%;display:flex;align-items:center;gap:3px;padding:3px 6px;border-radius:8px;transition:background 120ms ease;';
         row.addEventListener('mouseenter', () => {
           selectedIdx = idx;
           syncSelectedRow(false);
@@ -884,6 +1274,34 @@ ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
           e.stopPropagation();
           ctx.closeConvoOutlinePopover();
           if (typeof item.navigate === 'function') item.navigate();
+        });
+
+        const bmBtn = document.createElement('button');
+        bmBtn.type = 'button';
+        bmBtn.setAttribute('data-agyplus-ext', TURN_BOOKMARK_BTN_ATTR);
+        bmBtn.setAttribute('data-agyplus-role', 'convo-outline-bookmark-btn');
+        bmBtn.style.cssText =
+          'width:22px;height:22px;border-radius:6px;border:none;background:transparent;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;transition:opacity 120ms ease, color 120ms ease;';
+        styleBookmarkIconButton(bmBtn, isTurnBookmarked(convoMeta.conversationId, item.turnNum));
+        bmBtn.addEventListener('mouseenter', () => {
+          bmBtn.style.opacity = '1';
+        });
+        bmBtn.addEventListener('mouseleave', () => {
+          const saved = bmBtn.getAttribute('data-agyplus-bookmarked') === '1';
+          bmBtn.style.opacity = saved ? '1' : '0.62';
+        });
+        bmBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const res = toggleTurnBookmark({
+            conversationId: convoMeta.conversationId,
+            turnIndex: item.turnNum,
+            title: convoMeta.title,
+            excerpt: item.text,
+            projectName: convoMeta.projectName
+          });
+          styleBookmarkIconButton(bmBtn, res.added);
+          updateTabHeaderState();
         });
 
         const copyBtn = document.createElement('button');
@@ -922,16 +1340,189 @@ ctx.openConvoOutlinePopover = function openConvoOutlinePopover(anchorEl, view) {
         });
 
         row.appendChild(jumpBtn);
+        row.appendChild(bmBtn);
         row.appendChild(copyBtn);
         listEl.appendChild(row);
         rowEls.push(row);
       });
-
       syncSelectedRow(false);
+      return;
     }
 
-    renderTurnRows();
-  }
+    // Bookmarks tab (cross-session)
+    const allBookmarks = getMessageBookmarks();
+    filteredEntries = filterText
+      ? allBookmarks.filter((bm) => {
+          const hay = `${bm.title} ${bm.excerpt} ${bm.projectName} #${bm.turnIndex}`.toLowerCase();
+          return hay.includes(filterText);
+        })
+      : allBookmarks;
+
+    if (filteredEntries.length === 0) {
+      selectedIdx = -1;
+      const empty = document.createElement('div');
+      empty.style.cssText =
+        'padding:18px 8px;color:var(--muted-foreground, #a1a1aa);text-align:center;font-size:11.5px;line-height:1.5;';
+      empty.textContent =
+        allBookmarks.length === 0
+          ? effT('暂无书签，点击轮次右上角或目录中的书签图标即可收藏', 'No bookmarks yet — click the bookmark icon on any turn to save')
+          : effT('未匹配到相关书签', 'No matching bookmarks');
+      listEl.appendChild(empty);
+      return;
+    }
+
+    if (selectedIdx < 0 || selectedIdx >= filteredEntries.length) selectedIdx = 0;
+
+    filteredEntries.forEach((bm, idx) => {
+      const isSameConvo = Boolean(convoMeta.conversationId && bm.conversationId === convoMeta.conversationId);
+      const row = document.createElement('div');
+      row.setAttribute('data-agyplus-role', 'bookmark-list-row');
+      row.style.cssText =
+        'width:100%;display:flex;align-items:flex-start;gap:4px;padding:5px 6px;border-radius:8px;transition:background 120ms ease;';
+      row.addEventListener('mouseenter', () => {
+        selectedIdx = idx;
+        syncSelectedRow(false);
+      });
+
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.style.cssText =
+        'flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;padding:0;text-align:left;cursor:pointer;border:none;background:transparent;color:var(--foreground, #f4f4f5);outline:none;';
+
+      const topLine = document.createElement('div');
+      topLine.style.cssText = 'display:flex;align-items:center;gap:5px;min-width:0;width:100%;';
+
+      const turnTag = document.createElement('span');
+      const numColor = isColorful ? EFF_TONE.accent : 'var(--muted-foreground, #a1a1aa)';
+      turnTag.style.cssText = `font-variant-numeric:tabular-nums;font-size:10px;color:${numColor};font-weight:600;flex-shrink:0;`;
+      turnTag.textContent = `#${bm.turnIndex}`;
+      topLine.appendChild(turnTag);
+
+      const titleSpan = document.createElement('span');
+      titleSpan.style.cssText =
+        'font-size:11.5px;font-weight:600;color:var(--foreground, #f4f4f5);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;';
+      titleSpan.textContent = bm.title || effT('未命名会话', 'Untitled Conversation');
+      topLine.appendChild(titleSpan);
+
+      if (bm.projectName) {
+        const projBadge = document.createElement('span');
+        projBadge.style.cssText =
+          'font-size:9.5px;padding:0 4px;border-radius:4px;background:rgba(148,163,184,0.14);color:var(--muted-foreground, #a1a1aa);max-width:86px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0;';
+        projBadge.textContent = bm.projectName;
+        topLine.appendChild(projBadge);
+      } else if (isSameConvo) {
+        const curBadge = document.createElement('span');
+        curBadge.style.cssText =
+          'font-size:9.5px;padding:0 4px;border-radius:4px;background:rgba(148,163,184,0.14);color:var(--muted-foreground, #a1a1aa);flex-shrink:0;';
+        curBadge.textContent = effT('本会话', 'Current');
+        topLine.appendChild(curBadge);
+      }
+
+      const excerptSpan = document.createElement('span');
+      excerptSpan.style.cssText =
+        'font-size:11px;color:var(--muted-foreground, #a1a1aa);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:100%;';
+      excerptSpan.textContent = bm.excerpt || bm.title;
+
+      jumpBtn.appendChild(topLine);
+      jumpBtn.appendChild(excerptSpan);
+      jumpBtn.title = `${bm.title}\n#${bm.turnIndex} ${bm.excerpt}`;
+      jumpBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        jumpToMessageBookmark(bm);
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.setAttribute('data-agyplus-role', 'bookmark-delete-btn');
+      applyEffTooltip(delBtn, effT('删除该书签', 'Delete bookmark'));
+      delBtn.style.cssText =
+        'width:22px;height:22px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground, #a1a1aa);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;opacity:0.65;transition:opacity 120ms ease, color 120ms ease;';
+      delBtn.innerHTML = EFF_ICONS.trash;
+      delBtn.addEventListener('mouseenter', () => {
+        delBtn.style.opacity = '1';
+        delBtn.style.color = EFF_TONE.danger;
+      });
+      delBtn.addEventListener('mouseleave', () => {
+        delBtn.style.opacity = '0.65';
+        delBtn.style.color = 'var(--muted-foreground, #a1a1aa)';
+      });
+      delBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        removeMessageBookmark(bm.id);
+        renderActiveList();
+      });
+
+      row.appendChild(jumpBtn);
+      row.appendChild(delBtn);
+      listEl.appendChild(row);
+      rowEls.push(row);
+    });
+    syncSelectedRow(false);
+  };
+
+  const handleNavKey = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      ctx.closeConvoOutlinePopover();
+      return;
+    }
+    if (filteredEntries.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      selectedIdx = (selectedIdx + 1) % filteredEntries.length;
+      syncSelectedRow(true);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      selectedIdx = (selectedIdx - 1 + filteredEntries.length) % filteredEntries.length;
+      syncSelectedRow(true);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = filteredEntries[selectedIdx];
+      if (!target) return;
+      if (activeTab === 'outline') {
+        ctx.closeConvoOutlinePopover();
+        if (typeof target.navigate === 'function') target.navigate();
+      } else {
+        jumpToMessageBookmark(target);
+      }
+    }
+  };
+
+  outlineTabBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (activeTab !== 'outline') {
+      activeTab = 'outline';
+      selectedIdx = 0;
+      renderActiveList();
+      searchInp.focus();
+    }
+  });
+  bookmarksTabBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (activeTab !== 'bookmarks') {
+      activeTab = 'bookmarks';
+      selectedIdx = 0;
+      renderActiveList();
+      searchInp.focus();
+    }
+  });
+  searchInp.addEventListener('input', () => {
+    filterText = searchInp.value.trim().toLowerCase();
+    selectedIdx = 0;
+    renderActiveList();
+  });
+  searchInp.addEventListener('keydown', handleNavKey);
+  card.addEventListener('keydown', handleNavKey);
+
+  renderActiveList();
+  setTimeout(() => {
+    if (searchInp.isConnected) searchInp.focus();
+  }, 20);
 
   overlay.appendChild(card);
   overlay.addEventListener('click', (e) => {
@@ -1186,12 +1777,14 @@ ctx.syncConvoQuickTools = function syncConvoQuickTools() {
     getCurrentConvoKey() === '__home__'
   ) {
     document.querySelectorAll(`[data-agyplus-ext="${CONVO_TOOLS_ATTR}"]`).forEach((el) => el.remove());
+    ctx.syncTurnBookmarkButtons?.();
     ctx.closeConvoToolsMenu();
     return;
   }
+  ctx.syncTurnBookmarkButtons?.();
 
   let bar = view.querySelector(`[data-agyplus-ext="${CONVO_TOOLS_ATTR}"]`);
-  const langSig = `${ctx.state.language || 'zh-CN'}:v4:${ctx.hostMode || 'desktop'}:${
+  const langSig = `${ctx.state.language || 'zh-CN'}:v5:${ctx.hostMode || 'desktop'}:${
     ctx.state && ctx.state.bridgePort ? 1 : 0
   }`;
   if (bar && bar.getAttribute('data-agyplus-lang') === langSig) return;
@@ -1242,12 +1835,12 @@ ctx.syncConvoQuickTools = function syncConvoQuickTools() {
   const outlineBtn = makeToolBtn(
     'convo-tool-outline',
     EFF_ICONS.outline,
-    effT('会话轮次目录', 'Conversation outline'),
+    effT('会话轮次目录与书签', 'Outline & Bookmarks'),
     () => {
       if (document.querySelector(`[data-agyplus-ext="${CONVO_OUTLINE_POPOVER_ATTR}"]`)) {
         ctx.closeConvoOutlinePopover();
       } else {
-        ctx.openConvoOutlinePopover(outlineBtn, view);
+        ctx.openConvoOutlinePopover(outlineBtn, view, 'outline');
       }
     }
   );
@@ -3317,6 +3910,342 @@ ctx.syncCodeBlockActionBars = function syncCodeBlockActionBars() {
   }
 };
 
+const HIDDEN_PROJ_EYE_OFF_SVG =
+  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+const HIDDEN_PROJ_EYE_SVG =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+const HIDDEN_PROJ_FOLDER_SVG =
+  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
+
+function closeHiddenProjectsPopover() {
+  document
+    .querySelectorAll('[data-agyplus-ext="hidden-projects-popover"]')
+    .forEach((el) => el.remove());
+  if (window.__AGYPLUS_HIDDEN_PROJECTS_DOC_CLICK__) {
+    document.removeEventListener('mousedown', window.__AGYPLUS_HIDDEN_PROJECTS_DOC_CLICK__, true);
+    delete window.__AGYPLUS_HIDDEN_PROJECTS_DOC_CLICK__;
+  }
+  const triggerBtn = document.querySelector('[data-agyplus-ext="sidebar-hidden-projects-btn"]');
+  if (triggerBtn) {
+    triggerBtn.setAttribute('aria-expanded', 'false');
+    triggerBtn.style.opacity = '0.82';
+  }
+}
+ctx.closeHiddenProjectsPopover = closeHiddenProjectsPopover;
+
+function positionHiddenProjectsPopover(popover, anchorBtn) {
+  if (!popover || !anchorBtn || typeof anchorBtn.getBoundingClientRect !== 'function') return;
+  const rect = anchorBtn.getBoundingClientRect();
+  const vw = window.innerWidth || 1024;
+  const vh = window.innerHeight || 768;
+  const popWidth = Math.min(252, Math.max(210, vw - 16));
+  popover.style.width = `${popWidth}px`;
+
+  const secHeader = anchorBtn.closest('[data-testid="section-header"]');
+  const secRect =
+    secHeader && typeof secHeader.getBoundingClientRect === 'function'
+      ? secHeader.getBoundingClientRect()
+      : rect;
+
+  let left = secRect.left;
+  if (left + popWidth > vw - 8) left = rect.right - popWidth;
+  left = Math.max(8, Math.min(vw - popWidth - 8, left));
+
+  const estHeight = Math.min(340, popover.offsetHeight || 220);
+  let top = rect.bottom + 6;
+  if (top + estHeight > vh - 10) {
+    const flippedTop = rect.top - estHeight - 6;
+    top = flippedTop >= 10 ? flippedTop : Math.max(10, vh - estHeight - 10);
+  }
+  popover.style.left = `${Math.round(left)}px`;
+  popover.style.top = `${Math.round(top)}px`;
+}
+
+function renderHiddenProjectsPopoverContent(popover, anchorBtn) {
+  const prevList = popover.querySelector('[data-agyplus-role="hidden-projects-list"]');
+  const prevScrollTop = prevList ? prevList.scrollTop : 0;
+  const hiddenList =
+    typeof ctx.getHiddenProjectsList === 'function' ? ctx.getHiddenProjectsList() : [];
+
+  if (hiddenList.length === 0) {
+    closeHiddenProjectsPopover();
+    return;
+  }
+
+  popover.innerHTML = '';
+
+  const header = document.createElement('div');
+  header.style.cssText =
+    'padding:8px 10px;border-bottom:1px solid var(--border, rgba(148,163,184,0.2));display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;';
+
+  const titleWrap = document.createElement('div');
+  titleWrap.style.cssText =
+    'display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--foreground, #f4f4f5);min-width:0;';
+  titleWrap.innerHTML = `${HIDDEN_PROJ_EYE_OFF_SVG}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${effT(
+    `已隐藏项目 (${hiddenList.length})`,
+    `Hidden Projects (${hiddenList.length})`
+  )}</span>`;
+  header.appendChild(titleWrap);
+
+  const showAllBtn = document.createElement('button');
+  showAllBtn.type = 'button';
+  showAllBtn.setAttribute('data-agyplus-role', 'hidden-projects-show-all-btn');
+  showAllBtn.style.cssText =
+    'height:22px;padding:0 7px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground, #a1a1aa);font-size:11px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;flex-shrink:0;transition:background 120ms ease,color 120ms ease;';
+  showAllBtn.textContent = effT('全部显示', 'Show All');
+  showAllBtn.addEventListener('mouseenter', () => {
+    showAllBtn.style.background = 'var(--sidebar-muted, rgba(148,163,184,0.14))';
+    showAllBtn.style.color = 'var(--foreground, #f4f4f5)';
+  });
+  showAllBtn.addEventListener('mouseleave', () => {
+    showAllBtn.style.background = 'transparent';
+    showAllBtn.style.color = 'var(--muted-foreground, #a1a1aa)';
+  });
+  showAllBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    closeHiddenProjectsPopover();
+    if (typeof ctx.unhideAllProjects === 'function') {
+      ctx.unhideAllProjects();
+    }
+  });
+  header.appendChild(showAllBtn);
+  popover.appendChild(header);
+
+  const listWrap = document.createElement('div');
+  listWrap.setAttribute('data-agyplus-role', 'hidden-projects-list');
+  listWrap.style.cssText =
+    'max-height:260px;overflow-y:auto;padding:4px;display:flex;flex-direction:column;gap:2px;';
+
+  for (const proj of hiddenList) {
+    const row = document.createElement('div');
+    row.setAttribute('data-agyplus-hidden-project-id', proj.id);
+    row.style.cssText =
+      'min-height:30px;padding:4px 6px;border-radius:7px;display:flex;align-items:center;justify-content:space-between;gap:8px;transition:background 120ms ease;';
+    row.addEventListener('mouseenter', () => {
+      row.style.background = 'var(--sidebar-muted, rgba(148,163,184,0.12))';
+    });
+    row.addEventListener('mouseleave', () => {
+      row.style.background = 'transparent';
+    });
+
+    const left = document.createElement('div');
+    left.style.cssText =
+      'display:flex;align-items:center;gap:6px;min-width:0;flex:1;color:var(--foreground, #f4f4f5);';
+
+    const iconEl = document.createElement('span');
+    iconEl.style.cssText =
+      'display:inline-flex;align-items:center;justify-content:center;color:var(--muted-foreground, #a1a1aa);flex-shrink:0;';
+    iconEl.innerHTML = HIDDEN_PROJ_FOLDER_SVG;
+    left.appendChild(iconEl);
+
+    const nameEl = document.createElement('span');
+    nameEl.style.cssText =
+      'font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;';
+    nameEl.textContent = proj.label || proj.id;
+    if (proj.folderPath) {
+      applyEffTooltip(nameEl, proj.folderPath);
+    }
+    left.appendChild(nameEl);
+
+    if (proj.count > 0) {
+      const cntEl = document.createElement('span');
+      cntEl.style.cssText =
+        'font-size:10.5px;font-family:var(--font-mono, monospace);font-variant-numeric:tabular-nums;color:var(--muted-foreground, #a1a1aa);flex-shrink:0;opacity:0.8;';
+      cntEl.textContent = String(proj.count);
+      left.appendChild(cntEl);
+    }
+
+    const restoreBtn = document.createElement('button');
+    restoreBtn.type = 'button';
+    restoreBtn.setAttribute('data-agyplus-role', 'hidden-project-unhide-btn');
+    restoreBtn.setAttribute('aria-label', effT(`显示项目 ${proj.label || proj.id}`, `Show project ${proj.label || proj.id}`));
+    restoreBtn.style.cssText =
+      'height:22px;padding:0 7px;border-radius:6px;border:1px solid var(--border, rgba(148,163,184,0.22));background:transparent;color:var(--secondary-foreground, #d4d4d8);font-size:11px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:4px;flex-shrink:0;transition:background 120ms ease,color 120ms ease;';
+    restoreBtn.innerHTML = `${HIDDEN_PROJ_EYE_SVG}<span>${effT('显示', 'Show')}</span>`;
+    restoreBtn.addEventListener('mouseenter', () => {
+      restoreBtn.style.background = 'var(--secondary, rgba(148,163,184,0.18))';
+      restoreBtn.style.color = 'var(--foreground, #f4f4f5)';
+    });
+    restoreBtn.addEventListener('mouseleave', () => {
+      restoreBtn.style.background = 'transparent';
+      restoreBtn.style.color = 'var(--secondary-foreground, #d4d4d8)';
+    });
+    restoreBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof ctx.unhideProject === 'function') {
+        ctx.unhideProject(proj.id);
+      }
+      if (popover.isConnected) {
+        renderHiddenProjectsPopoverContent(popover, anchorBtn);
+      }
+    });
+
+    row.appendChild(left);
+    row.appendChild(restoreBtn);
+    listWrap.appendChild(row);
+  }
+
+  popover.appendChild(listWrap);
+  if (prevScrollTop > 0) {
+    listWrap.scrollTop = prevScrollTop;
+  }
+
+  const footer = document.createElement('div');
+  footer.style.cssText =
+    'padding:5px 6px;border-top:1px solid var(--border, rgba(148,163,184,0.2));background:rgba(148,163,184,0.03);display:flex;align-items:center;justify-content:center;flex-shrink:0;';
+  const manageBtn = document.createElement('button');
+  manageBtn.type = 'button';
+  manageBtn.setAttribute('data-agyplus-role', 'hidden-projects-manage-all-btn');
+  manageBtn.style.cssText =
+    'width:100%;height:24px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground, #a1a1aa);font-size:11px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background 120ms ease,color 120ms ease;';
+  manageBtn.textContent = effT('管理全部项目…', 'Manage All Projects…');
+  manageBtn.addEventListener('mouseenter', () => {
+    manageBtn.style.background = 'var(--sidebar-muted, rgba(148,163,184,0.14))';
+    manageBtn.style.color = 'var(--foreground, #f4f4f5)';
+  });
+  manageBtn.addEventListener('mouseleave', () => {
+    manageBtn.style.background = 'transparent';
+    manageBtn.style.color = 'var(--muted-foreground, #a1a1aa)';
+  });
+  manageBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    closeHiddenProjectsPopover();
+    window.__AGYPLUS_EXPAND_HIDDEN_PROJECTS__ = true;
+    if (typeof ctx.openSettingsTab === 'function') {
+      ctx.openSettingsTab('workspace', { scrollToRole: 'hidden-projects-row' });
+    } else if (typeof ctx.openSettingsModal === 'function') {
+      ctx.openSettingsModal();
+    }
+  });
+  footer.appendChild(manageBtn);
+  popover.appendChild(footer);
+
+  if (popover.isConnected) {
+    positionHiddenProjectsPopover(popover, anchorBtn);
+  }
+}
+
+function toggleHiddenProjectsPopover(anchorBtn) {
+  const existing = document.querySelector('[data-agyplus-ext="hidden-projects-popover"]');
+  if (existing) {
+    closeHiddenProjectsPopover();
+    return;
+  }
+  const hiddenList =
+    typeof ctx.getHiddenProjectsList === 'function' ? ctx.getHiddenProjectsList() : [];
+  if (hiddenList.length === 0) return;
+
+  const popover = document.createElement('div');
+  popover.setAttribute('data-agyplus-ext', 'hidden-projects-popover');
+  popover.setAttribute('data-agyplus-ignore', '1');
+  popover.setAttribute('data-browser-occluder', 'true');
+  popover.setAttribute('data-popover-popup', 'true');
+  popover.className =
+    'bg-background text-foreground rounded-xl border border-border shadow-2xl select-none';
+  popover.style.cssText = `position:fixed;z-index:2147483645;background-color:var(--background, #18181b);color:var(--foreground, #f4f4f5);border:1px solid var(--border, rgba(148,163,184,0.24));border-radius:12px;box-shadow:${EFF_TONE.shadowPop};overflow:hidden;user-select:none;-webkit-app-region:no-drag;pointer-events:auto;display:flex;flex-direction:column;`;
+  renderHiddenProjectsPopoverContent(popover, anchorBtn);
+  document.body.appendChild(popover);
+  positionHiddenProjectsPopover(popover, anchorBtn);
+  anchorBtn.setAttribute('aria-expanded', 'true');
+  anchorBtn.style.opacity = '1';
+
+  if (window.__AGYPLUS_HIDDEN_PROJECTS_DOC_CLICK__) {
+    document.removeEventListener('mousedown', window.__AGYPLUS_HIDDEN_PROJECTS_DOC_CLICK__, true);
+  }
+  const onDocMouseDown = (e) => {
+    if (!popover.isConnected) {
+      closeHiddenProjectsPopover();
+      return;
+    }
+    if (!popover.contains(e.target) && !anchorBtn.contains(e.target)) {
+      closeHiddenProjectsPopover();
+    }
+  };
+  window.__AGYPLUS_HIDDEN_PROJECTS_DOC_CLICK__ = onDocMouseDown;
+  document.addEventListener('mousedown', onDocMouseDown, true);
+}
+
+ctx.syncSidebarHiddenProjectsControl = function syncSidebarHiddenProjectsControl() {
+  const hiddenList =
+    typeof ctx.getHiddenProjectsList === 'function' ? ctx.getHiddenProjectsList() : [];
+  if (ctx.state.nativePreviewMode || hiddenList.length === 0) {
+    document
+      .querySelectorAll('[data-agyplus-ext="sidebar-hidden-projects-btn"]')
+      .forEach((el) => el.remove());
+    closeHiddenProjectsPopover();
+    return;
+  }
+
+  const mainSec =
+    document.querySelector('[data-testid="section-header"][data-section-id="main-section-header"]') ||
+    document.querySelector('[data-testid="section-header"][data-title="Projects"]') ||
+    document.querySelector('[data-testid="section-header"][data-title="Workspaces"]');
+  if (!mainSec) return;
+
+  const actionsContainer =
+    mainSec.querySelector('.flex.items-center.justify-end') ||
+    (mainSec.querySelector('[data-testid="customize-sidebar-button"]') &&
+      mainSec.querySelector('[data-testid="customize-sidebar-button"]').parentElement);
+  if (!actionsContainer) return;
+
+  let btn = actionsContainer.querySelector('[data-agyplus-ext="sidebar-hidden-projects-btn"]');
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('data-agyplus-ext', 'sidebar-hidden-projects-btn');
+    btn.setAttribute('data-agyplus-ignore', '1');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.className =
+      'agy-button agy-button-icon-sm inline-flex items-center font-medium transition-colors select-none outline-none cursor-pointer justify-center text-muted-foreground hover:text-foreground rounded-md hover:bg-sidebar-secondary shrink-0';
+    btn.style.cssText =
+      'height:20px;padding:0 5px;gap:3px;border:none;border-radius:6px;background:var(--sidebar-muted, rgba(148,163,184,0.12));font-size:11px;line-height:1;opacity:0.82;-webkit-app-region:no-drag;pointer-events:auto;';
+    btn.innerHTML = `${HIDDEN_PROJ_EYE_OFF_SVG}<span data-agyplus-role="hidden-projects-count" style="font-family:var(--font-mono, monospace);font-variant-numeric:tabular-nums;font-weight:600;"></span>`;
+    btn.addEventListener('mouseenter', () => {
+      btn.style.opacity = '1';
+    });
+    btn.addEventListener('mouseleave', () => {
+      if (btn.getAttribute('aria-expanded') !== 'true') {
+        btn.style.opacity = '0.82';
+      }
+    });
+    btn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+    });
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleHiddenProjectsPopover(btn);
+    });
+    actionsContainer.insertBefore(btn, actionsContainer.firstChild);
+  }
+
+  const countSpan = btn.querySelector('[data-agyplus-role="hidden-projects-count"]');
+  const nextCountText = String(hiddenList.length);
+  if (countSpan && countSpan.textContent !== nextCountText) {
+    countSpan.textContent = nextCountText;
+  }
+  const tipText = effT(
+    `已隐藏 ${hiddenList.length} 个项目（点击恢复）`,
+    `${hiddenList.length} hidden project${hiddenList.length === 1 ? '' : 's'} (click to restore)`
+  );
+  if (btn.getAttribute('aria-label') !== tipText) {
+    btn.setAttribute('aria-label', tipText);
+  }
+  applyEffTooltip(btn, tipText);
+
+  const openPop = document.querySelector('[data-agyplus-ext="hidden-projects-popover"]');
+  if (openPop) {
+    const sig = `${ctx.state.language || 'zh-CN'}:${hiddenList.map((p) => `${p.id}:${p.label}:${p.count}`).join('|')}`;
+    if (openPop.getAttribute('data-agyplus-sig') !== sig) {
+      openPop.setAttribute('data-agyplus-sig', sig);
+      renderHiddenProjectsPopoverContent(openPop, btn);
+    }
+  }
+};
+
 ctx.startEfficiencyLoop = function startEfficiencyLoop() {
   if (window.__AGYPLUS_EFFICIENCY_TIMER__) {
     clearInterval(window.__AGYPLUS_EFFICIENCY_TIMER__);
@@ -3324,6 +4253,7 @@ ctx.startEfficiencyLoop = function startEfficiencyLoop() {
   ctx.syncDraftQueueUi();
   ctx.syncConvoQuickTools();
   ctx.syncSidebarStatusMonitorBar();
+  ctx.syncSidebarHiddenProjectsControl();
   ctx.syncCodeBlockActionBars();
   syncRunningTasksPersistence();
 
@@ -3331,6 +4261,7 @@ ctx.startEfficiencyLoop = function startEfficiencyLoop() {
     ctx.syncDraftQueueUi();
     ctx.syncConvoQuickTools();
     ctx.syncSidebarStatusMonitorBar();
+    ctx.syncSidebarHiddenProjectsControl();
     ctx.syncCodeBlockActionBars();
     syncRunningTasksPersistence();
 
@@ -3375,4 +4306,10 @@ ctx.startEfficiencyLoop = function startEfficiencyLoop() {
   }, 1000);
 
   window.__AGYPLUS_EFFICIENCY_TIMER__ = timer;
+  window.__AGYPLUS_OPT_CLEANUPS__ = window.__AGYPLUS_OPT_CLEANUPS__ || [];
+  window.__AGYPLUS_OPT_CLEANUPS__.push(() => {
+    clearPendingBookmarkJump();
+    ctx.closeConvoOutlinePopover?.();
+    ctx.closeConvoToolsMenu?.();
+  });
 };

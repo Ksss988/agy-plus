@@ -25,7 +25,19 @@ const {
   maskSensitiveConfig
 } = require('../src/core/config-store');
 const { getAutoStartStatus, setAutoStart } = require('../src/core/autostart');
-const { fetchJson, executeCdpBatch, discoverInspectablePages } = require('../src/core/cdp-client');
+const {
+  fetchJson,
+  executeCdpBatch,
+  discoverInspectablePages,
+  inspectCdpPortTarget,
+  findAvailableCdpPort
+} = require('../src/core/cdp-client');
+const { readRawVault, decryptTokenBundle } = require('../src/core/account-vault');
+const {
+  getNativeSidecarStatus,
+  installNativeSidecar,
+  uninstallNativeSidecar
+} = require('../src/core/native-sidecar');
 const processLauncher = require('../src/core/process-launcher');
 const {
   resolveAntigravityBinary,
@@ -41,7 +53,8 @@ const {
   redactBridgeLogText,
   readBridgeLogTail,
   startBridgeServer,
-  syncRendererTargets
+  syncRendererTargets,
+  runConfigDoctorChecks
 } = require('../src/bridge/bridge-server');
 
 function sleep(ms) {
@@ -201,6 +214,23 @@ async function waitForInjection(maxWaitMs = 15000) {
   return syncRendererTargets(true);
 }
 
+function readCliFlagValue(args, names) {
+  const list = Array.isArray(names) ? names : [names];
+  for (let i = 0; i < args.length; i++) {
+    const arg = String(args[i] || '');
+    for (const name of list) {
+      const eqPrefix = `${name}=`;
+      if (arg.startsWith(eqPrefix)) {
+        return arg.slice(eqPrefix.length).replace(/^"|"$/g, '').trim();
+      }
+      if (arg === name && i + 1 < args.length && !String(args[i + 1]).startsWith('-')) {
+        return String(args[i + 1] || '').replace(/^"|"$/g, '').trim();
+      }
+    }
+  }
+  return '';
+}
+
 function printHelp() {
   console.log(`
 AGY+ (agy-plus) v${pkg.version} — Non-invasive CDP companion for Antigravity
@@ -214,11 +244,14 @@ Commands:
   reload                Hot-reload injector modules into active Antigravity windows
   off / on              Pause or restore AGY+ UI (Native Comparison Mode)
   patch-shortcut        Patch Windows Antigravity shortcuts (.lnk) with --remote-debugging-port
+  sidecar [install|uninstall|status]
+                        Manage official native AGY+ Sidecar companion plugin
+  launch-isolated       Launch an isolated CLI or Desktop session for a vaulted account
   update [--check]      Check and install updates (npm Registry + GitHub Releases)
   recover               Clean up orphan Antigravity background/sidecar processes
   autostart [on|off]    Enable, disable, or inspect silent OS login auto-start
   status                Print masked JSON diagnostics for bridge, CDP, and auto-start
-  doctor                Run environment, binary, bridge & CDP health check (safe for bug reports)
+  doctor [--json]       Run deterministic Config Doctor checks (safe for bug reports)
   daemon                Run bridge server in foreground
   spawn-daemon          Ensure background bridge daemon is running and up to date
 
@@ -228,8 +261,12 @@ Options:
   --enable-auto-heal    Enable automatic shortcut self-heal after client updates
   --no-auto-heal        Patch shortcuts without enabling automatic post-update self-heal
   --revert              Remove --remote-debugging-port from shortcuts (with 'patch-shortcut')
-  --dry-run             Preview changes without modifying shortcuts or processes
-  --port=<port>         Override CDP port for 'patch-shortcut' (defaults to config.cdpPort)
+  --dry-run             Preview changes without modifying shortcuts or spawning processes
+  --port=<port>         Override CDP port for 'patch-shortcut' or 'launch-isolated'
+  --account=<email|id>  Vaulted account email or ID (with 'launch-isolated')
+  --mode=cli|desktop    Isolated launch mode (default: cli, with 'launch-isolated')
+  --workspace=<path>    Workspace directory path (with 'launch-isolated')
+  --json                Emit redacted structured JSON (with 'doctor' or 'sidecar')
   --lang=zh-CN|en-US    Set display language
   --font-size=<12..20>  Set UI & chat font size
   --code-font-size=<px> Set code & terminal font size
@@ -407,6 +444,165 @@ async function runCli() {
     return;
   }
 
+  if (subcommand === 'sidecar') {
+    const action = String(positional[1] || 'status').toLowerCase();
+    const asJson = args.includes('--json');
+    if (action === 'install' || action === 'update' || action === 'enable') {
+      const res = installNativeSidecar({
+        bridgePort: Number(config.bridgePort) || 47835,
+        nodeExecPath: process.execPath
+      });
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        console.log(
+          `[agy-plus] Installed native sidecar companion (${res.pluginId} v${res.version}) to ${res.pluginDir}`
+        );
+        if (res.status && Array.isArray(res.status.entrypoints) && res.status.entrypoints.length > 0) {
+          console.log(`[agy-plus] Entrypoints: ${res.status.entrypoints.join(', ')}`);
+        }
+        console.log(
+          '[agy-plus] Restart Antigravity or reload plugins to activate the native AGY+ sidecar panel.'
+        );
+      }
+      return;
+    }
+    if (action === 'uninstall' || action === 'remove' || action === 'disable') {
+      const res = uninstallNativeSidecar();
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (!res.ok) {
+        console.error(`[agy-plus] Failed to uninstall native sidecar: ${res.error || 'unknown error'}`);
+      } else if (res.removed) {
+        console.log(`[agy-plus] Uninstalled native sidecar companion from ${res.pluginDir}.`);
+      } else {
+        console.log('[agy-plus] Native sidecar companion is not installed.');
+      }
+      if (!res.ok) {
+        process.exit(1);
+      }
+      return;
+    }
+    if (action === 'status') {
+      const st = getNativeSidecarStatus();
+      console.log(JSON.stringify(st, null, 2));
+      return;
+    }
+    console.error(`[agy-plus] Unknown sidecar action "${action}". Usage: agy-plus sidecar [install|uninstall|status]`);
+    process.exit(1);
+  }
+
+  if (subcommand === 'launch-isolated') {
+    const accountSelector =
+      readCliFlagValue(args, ['--account', '--id']) ||
+      (positional[1] && !positional[1].startsWith('-') ? String(positional[1]).trim() : '');
+    const rawMode = readCliFlagValue(args, ['--mode']) || 'cli';
+    const mode = rawMode.toLowerCase() === 'desktop' ? 'desktop' : 'cli';
+    const workspacePath = readCliFlagValue(args, ['--workspace', '--cwd']);
+    const rawPort = readCliFlagValue(args, ['--port', '--cdp-port']);
+    const cdpPort = rawPort ? Number(rawPort) : 0;
+    const dryRun = args.includes('--dry-run');
+    const asJson = args.includes('--json');
+
+    if (rawMode && rawMode.toLowerCase() !== 'cli' && rawMode.toLowerCase() !== 'desktop') {
+      console.error(`[agy-plus] Invalid --mode "${rawMode}". Expected "cli" or "desktop".`);
+      process.exit(1);
+    }
+    if (rawPort && (!Number.isInteger(cdpPort) || cdpPort < 1 || cdpPort > 65535)) {
+      console.error(`[agy-plus] Invalid --port value: ${rawPort}`);
+      process.exit(1);
+    }
+    if (!accountSelector) {
+      console.error(
+        '[agy-plus] Missing --account=<email|id>. Usage: agy-plus launch-isolated --account=<email|id> [--mode=cli|desktop] [--workspace=<path>]'
+      );
+      process.exit(1);
+    }
+
+    const vault = readRawVault();
+    const accounts = Array.isArray(vault && vault.accounts) ? vault.accounts : [];
+    const selectorLower = accountSelector.toLowerCase();
+    const matched = accounts.find(
+      (a) =>
+        a &&
+        (String(a.id || '') === accountSelector ||
+          String(a.email || '').toLowerCase() === selectorLower ||
+          String(a.label || '').toLowerCase() === selectorLower)
+    );
+    if (!matched) {
+      console.error(`[agy-plus] Account "${accountSelector}" was not found in the local vault.`);
+      if (accounts.length > 0) {
+        const available = accounts
+          .map((a) => `${a.email || a.name || 'unknown'} (id=${a.id})`)
+          .join(', ');
+        console.error(`[agy-plus] Available accounts: ${available}`);
+      }
+      process.exit(1);
+    }
+
+    const bundle = decryptTokenBundle(matched.encryptedTokens);
+    if (!bundle || (!bundle.refreshToken && !bundle.accessToken)) {
+      console.error(
+        `[agy-plus] Vaulted account "${matched.email || matched.id}" does not have usable OAuth credentials.`
+      );
+      process.exit(1);
+    }
+
+    const outcome = processLauncher.launchIsolatedAccountSession({
+      account: {
+        id: matched.id,
+        email: matched.email || '',
+        projectId: matched.projectId || '',
+        authMethod: bundle.authMethod || 'consumer',
+        accessToken: bundle.accessToken || '',
+        refreshToken: bundle.refreshToken || '',
+        idToken: bundle.idToken || '',
+        expiryMs: bundle.expiryMs || 0,
+        expiresIn: bundle.expiresIn || 0
+      },
+      workspacePath,
+      mode,
+      proxyUrl: config.proxyUrl || '',
+      executablePath: config.executablePath || '',
+      cdpPort,
+      strictWorkspace: Boolean(workspacePath),
+      dryRun
+    });
+
+    const safeOut = {
+      ok: Boolean(outcome && outcome.ok),
+      mode: (outcome && outcome.mode) || mode,
+      accountId: matched.id,
+      email: matched.email || '',
+      profileHash: (outcome && outcome.profileHash) || '',
+      cwd: (outcome && outcome.cwd) || '',
+      workspaceSource: (outcome && outcome.workspaceSource) || '',
+      ...(outcome && outcome.dryRun ? { dryRun: true } : {}),
+      ...(outcome && outcome.terminal ? { terminal: outcome.terminal } : {}),
+      ...(outcome && outcome.code ? { code: outcome.code } : {}),
+      ...(outcome && outcome.error ? { error: redactBridgeLogText(outcome.error) } : {})
+    };
+
+    if (!safeOut.ok) {
+      if (asJson) {
+        console.log(JSON.stringify(safeOut, null, 2));
+      } else {
+        console.error(`[agy-plus] Isolated launch failed: ${safeOut.error || 'unknown error'}`);
+      }
+      process.exit(1);
+    }
+
+    if (asJson) {
+      console.log(JSON.stringify(safeOut, null, 2));
+    } else {
+      const prefix = dryRun ? '[agy-plus] [dry-run]' : '[agy-plus]';
+      console.log(
+        `${prefix} Launched isolated ${safeOut.mode} session for ${safeOut.email || safeOut.accountId} (profile=${safeOut.profileHash}, cwd=${safeOut.cwd || 'default'}).`
+      );
+    }
+    return;
+  }
+
   if (subcommand === 'doctor') {
     const home = os.homedir();
     const redactPath = (p) => {
@@ -417,6 +613,7 @@ async function runCli() {
       }
       return str;
     };
+    const asJson = args.includes('--json');
     const health = await getBridgeHealth(config.bridgePort);
     const discovery = await discoverInspectablePages(config.cdpPort);
     const binary = resolveAntigravityBinary(config.executablePath);
@@ -429,6 +626,7 @@ async function runCli() {
             .inspectProxyRuntimeHealth(config, { probeCommon: false, bypassCache: true })
             .catch(() => null)
         : null;
+    const doctor = await runConfigDoctorChecks(config, { discovery, proxyHealth });
     let shortcutStatusLine = 'n/a (non-Windows)';
     if (process.platform === 'win32') {
       try {
@@ -465,7 +663,11 @@ async function runCli() {
     }
     let cdpEndpointStatus;
     if (discovery.connected) {
-      cdpEndpointStatus = `connected (127.0.0.1:${discovery.activePort}, ${discovery.pages.length} inspectable window(s))`;
+      const driftTag = discovery.drifted ? ', drifted' : '';
+      const foreignTag = discovery.foreignBrowserWarning ? ` — WARNING: ${discovery.foreignBrowserWarning}` : '';
+      cdpEndpointStatus = `connected (127.0.0.1:${discovery.activePort}${driftTag}, ${discovery.pages.length} inspectable window(s))${foreignTag}`;
+    } else if (doctor.targetInspection && doctor.targetInspection.isForeignBrowser) {
+      cdpEndpointStatus = `PORT OCCUPIED BY FOREIGN BROWSER (${doctor.targetInspection.browser || 'External Browser'} on 127.0.0.1:${config.cdpPort}; run agy-plus start to drift or close external browser debug port)`;
     } else {
       const hostFlags =
         typeof inspectRunningHostFlags === 'function'
@@ -494,11 +696,59 @@ async function runCli() {
       }
     }
 
+    if (asJson) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            version: pkg.version,
+            platform: process.platform,
+            arch: process.arch,
+            osRelease: os.release(),
+            nodeVersion: process.version,
+            sqliteSupported: doctor.sqliteSupported,
+            bridgeOnline: Boolean(health),
+            bridgeProtocol: health ? health.protocolVersion || 1 : null,
+            cdp: {
+              configuredPort: config.cdpPort,
+              connected: discovery.connected,
+              activePort: discovery.activePort,
+              drifted: Boolean(discovery.drifted),
+              windowCount: discovery.pages.length,
+              foreignBrowserWarning: String(
+                discovery.foreignBrowserWarning || doctor.targetInspection?.warning || ''
+              ),
+              targetInspection: doctor.targetInspection
+            },
+            hooks: doctor.hooksStatus,
+            sidecar: doctor.sidecarStatus,
+            checks: doctor.checks,
+            doctorSummary: doctor.doctorSummary,
+            settings: maskSensitiveConfig(config)
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+
+    const hooksSummaryLine = doctor.hooksStatus?.corrupt
+      ? `corrupt (${doctor.hooksStatus.error || 'malformed JSON'})`
+      : `rehydrate=${doctor.hooksStatus?.postCompactRehydrateEnabled ? 'on' : 'off'}, safety=${doctor.hooksStatus?.preToolSafetyHookEnabled ? `on(${doctor.hooksStatus.preToolSafetyHookMode || 'smart'})` : 'off'}, userHooks=${Number(doctor.hooksStatus?.userHookCount) || 0}`;
+    const sidecarSummaryLine = doctor.sidecarStatus?.installed
+      ? `installed (v${doctor.sidecarStatus.installedVersion || '?'}, match=${doctor.sidecarStatus.matchesCurrentVersion ? 'yes' : 'outdated'})`
+      : 'not installed (run agy-plus sidecar install)';
+    const sqliteSummaryLine = doctor.sqliteSupported
+      ? `available (native node:sqlite via ${process.version})`
+      : `fallback mode (transcript tail; Node 22.5+ recommended, detected ${process.version})`;
+
     const lines = [
       `AGY+ Doctor Report (v${pkg.version})`,
       `----------------------------------------`,
       `Platform       : ${process.platform} (${process.arch}) / ${os.release()}`,
       `Node.js        : ${process.version}`,
+      `SQLite Engine  : ${sqliteSummaryLine}`,
       `Storage Mode   : ${isPortable ? 'portable (./config)' : `user-os-dir (${redactPath(CONFIG_DIR)})`}`,
       `Client Binary  : ${binary ? `found (${redactPath(binary)})` : 'not found in default paths (pass --exe=<path>)'}`,
       `Local Bridge   : ${
@@ -509,12 +759,23 @@ async function runCli() {
       `CDP Endpoint   : ${cdpEndpointStatus}`,
       `Host Shortcuts : ${shortcutStatusLine}`,
       `Network Proxy  : ${proxyStatusLine}`,
+      `Official Hooks : ${hooksSummaryLine}`,
+      `Native Sidecar : ${sidecarSummaryLine}`,
       `Login AutoStart: ${autoStart.enabled ? 'enabled' : 'disabled'} (${redactPath(autoStart.target)})`,
       `LAN Gateway    : ${config.lanGatewayEnabled ? 'enabled (authenticated)' : 'disabled (default safe mode)'}`,
       `Bridge Log     : ${redactPath(logTail.path || BRIDGE_LOG_PATH)}${
         logTail.exists ? ` (${logTail.sizeBytes} bytes, ${logTail.lines.length} recent line(s))` : ' (not created yet)'
-      }`
+      }`,
+      '',
+      `Config Doctor Checks (${doctor.doctorSummary.ok} ok, ${doctor.doctorSummary.warn} warn, ${doctor.doctorSummary.error} error, ${doctor.doctorSummary.info} info):`
     ];
+    for (const check of doctor.checks) {
+      const tag = String(check.status || 'info').toUpperCase().padEnd(5, ' ');
+      lines.push(`  [${tag}] ${check.name}: ${check.summary}`);
+      if (check.suggestion) {
+        lines.push(`          -> ${check.suggestion}`);
+      }
+    }
     if (logTail.exists && logTail.lines.length > 0) {
       lines.push('');
       lines.push('Recent Bridge Log (redacted tail):');
@@ -733,12 +994,48 @@ async function runCli() {
 
   const discovery = await discoverInspectablePages(config.cdpPort);
   if (discovery.connected) {
+    if (discovery.foreignBrowserWarning) {
+      console.warn(`[agy-plus] Warning: ${discovery.foreignBrowserWarning}`);
+    }
     const status = await waitForInjection(3000);
     console.log(
       `[agy-plus] Attached & injected into running Antigravity (${status.injectedCount} window(s), cdp=127.0.0.1:${status.activePort}, rev=${status.revision}).`
     );
     return;
   }
+
+  let effectiveCdpPort = Number(config.cdpPort) || 9229;
+  const targetPortInfo = await inspectCdpPortTarget(effectiveCdpPort).catch(() => null);
+  if ((targetPortInfo && targetPortInfo.isForeignBrowser) || discovery.foreignBrowserWarning) {
+    const warnMsg =
+      (targetPortInfo && targetPortInfo.warning) ||
+      discovery.foreignBrowserWarning ||
+      `CDP port ${effectiveCdpPort} is occupied by a foreign browser.`;
+    console.warn(`[agy-plus] Warning: ${warnMsg}`);
+    const portPlan = await findAvailableCdpPort(effectiveCdpPort, 10).catch(() => null);
+    if (portPlan && portPlan.reusedExisting && portPlan.port) {
+      const driftedDiscovery = await discoverInspectablePages(portPlan.port);
+      if (driftedDiscovery.connected) {
+        const status = await waitForInjection(3000);
+        console.log(
+          `[agy-plus] Attached & injected into running Antigravity on drifted port (${status.injectedCount} window(s), cdp=127.0.0.1:${status.activePort}, rev=${status.revision}).`
+        );
+        return;
+      }
+    } else if (portPlan && portPlan.port && portPlan.port !== effectiveCdpPort) {
+      effectiveCdpPort = portPlan.port;
+      console.log(
+        `[agy-plus] Target CDP port ${config.cdpPort} is occupied by ${(targetPortInfo && targetPortInfo.browser) || 'an external browser'}; drifting launch CDP port to ${effectiveCdpPort}.`
+      );
+    } else if (portPlan && portPlan.exhausted) {
+      console.error(
+        `[agy-plus] Error: ${portPlan.warning || `CDP port range starting at ${effectiveCdpPort} is exhausted.`}`
+      );
+      process.exit(4);
+    }
+  }
+  const launchConfig =
+    effectiveCdpPort !== config.cdpPort ? { ...config, cdpPort: effectiveCdpPort } : config;
 
   const binary = resolveAntigravityBinary(config.executablePath);
   if (!binary) {
@@ -814,10 +1111,13 @@ async function runCli() {
       }
       console.log(
         isDeadCdpHost
-          ? `[agy-plus] Antigravity is running (PID: ${unreachablePids.join(', ')}) with unresponsive CDP port ${config.cdpPort}. Gracefully relaunching with CDP port ${config.cdpPort}...`
-          : `[agy-plus] Antigravity is running without --remote-debugging-port (PID: ${unreachablePids.join(', ')}). Gracefully relaunching with CDP port ${config.cdpPort}...`
+          ? `[agy-plus] Antigravity is running (PID: ${unreachablePids.join(', ')}) with unresponsive CDP port ${config.cdpPort}. Gracefully relaunching with CDP port ${effectiveCdpPort}...`
+          : `[agy-plus] Antigravity is running without --remote-debugging-port (PID: ${unreachablePids.join(', ')}). Gracefully relaunching with CDP port ${effectiveCdpPort}...`
       );
-      const relaunchRes = await relaunchHostWithCdp(binary, config, { includeAllHosts: true });
+      const relaunchRes =
+        effectiveCdpPort !== config.cdpPort
+          ? await relaunchHostWithCdp(binary, launchConfig, { includeAllHosts: true })
+          : await relaunchHostWithCdp(binary, config, { includeAllHosts: true });
       if (!relaunchRes.ok) {
         console.error(`[agy-plus] Failed to relaunch Antigravity: ${relaunchRes.error || 'unknown error'}`);
         process.exit(1);
@@ -878,7 +1178,7 @@ async function runCli() {
     } catch {}
   }
 
-  const { flags, activeProxy } = launchAntigravityClient(binary, config);
+  const { flags, activeProxy } = launchAntigravityClient(binary, launchConfig);
   console.log(`[agy-plus] Launching Antigravity: ${binary} ${flags.join(' ')}`);
   if (activeProxy) {
     console.log(

@@ -147,6 +147,14 @@ function renderUnauthorizedResponse(req, res) {
   const rawUrl = String(req.url || '/');
   const pathname = rawUrl.split('?')[0];
   const isRevoked = /[?&]revoked=1(?:&|$)/.test(rawUrl);
+  let focusHiddenInput = '';
+  try {
+    const parsedReqUrl = new URL(rawUrl, 'http://127.0.0.1');
+    const rawFocus = String(parsedReqUrl.searchParams.get('focus') || '').trim();
+    if (/^[A-Za-z0-9_-]{4,128}$/.test(rawFocus)) {
+      focusHiddenInput = `<input type="hidden" name="focus" value="${rawFocus}" />`;
+    }
+  } catch {}
   if (
     req.method === 'GET' &&
     pathname !== '/__agyplus__/auth-check' &&
@@ -177,6 +185,7 @@ function renderUnauthorizedResponse(req, res) {
     <h1>AGY+ 跨端访问验证</h1>
     ${noticeHtml}
     <p>请在电脑端「AGY+ → 跨端连接」扫码直连，或输入面板中的访问密钥：</p>
+    ${focusHiddenInput}
     <input type="password" name="token" placeholder="输入访问密钥 (Access Key)" required autofocus />
     <button type="submit">验证并进入工作台</button>
   </form>
@@ -577,12 +586,597 @@ function buildHeadPolyfillScript(basePort, sessionTicket, shardPorts = activeSha
 </script>`;
 }
 
+function buildMobileApprovalEnhancerScript() {
+  return `(function agyPlusMobileApprovalEnhancer() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (typeof window.__AGYPLUS_MOBILE_APPROVAL_CLEANUP__ === 'function') {
+    try { window.__AGYPLUS_MOBILE_APPROVAL_CLEANUP__(); } catch {}
+  }
+
+  const BAR_ATTR = 'mobile-approval-bar';
+  const FOCUS_ATTR = 'gateway-focus-toast';
+  const STYLE_ID = 'agyplus-mobile-approval-style';
+
+  const APPROVE_RE = /^(?:allow(?:\\s+(?:once|this\\s+time|always|for\\s+this\\s+conversation|command))?|run(?:\\s+command)?|approve|accept|confirm|yes|允许(?:本次|一次|始终)?|批准|执行|运行|确认|同意)$/i;
+  const APPROVE_ALWAYS_RE = /(?:always|始终)/i;
+  const REJECT_STRONG_RE = /^(?:reject|deny|decline|don't\\s+allow|拒绝|不允许|驳回)$/i;
+  const REJECT_WEAK_RE = /^(?:cancel|dismiss|no|取消)$/i;
+  const STOP_RE = /^(?:stop(?:\\s+generating)?|cancel\\s+generation|abort|停止(?:生成)?|中止)$/i;
+
+  const SVG_CHECK = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+  const SVG_X = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+  const SVG_STOP = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>';
+  const SVG_LINK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>';
+
+  function isEnglishUi() {
+    const lang = (window.__AGYPLUS_CTX__ && window.__AGYPLUS_CTX__.state && window.__AGYPLUS_CTX__.state.language) || '';
+    return lang === 'en-US';
+  }
+  function mT(zh, en) {
+    return isEnglishUi() ? en : zh;
+  }
+
+  function ensureStyle() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = [
+      '[data-agyplus-ext="mobile-approval-bar"]{position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));z-index:2147483640;display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:14px;background:color-mix(in srgb,var(--background,#0f172a) 92%,transparent);color:var(--foreground,#f8fafc);border:1px solid var(--border,rgba(148,163,184,0.28));box-shadow:0 14px 36px -8px rgba(0,0,0,0.48);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;box-sizing:border-box;touch-action:manipulation;}',
+      '@media(min-width:769px){[data-agyplus-ext="mobile-approval-bar"]{display:none !important;}}',
+      '[data-agyplus-ext="mobile-approval-bar"] .agyplus-mab-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:600;line-height:1.3;min-width:0;}',
+      '[data-agyplus-ext="mobile-approval-bar"] .agyplus-mab-status{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '[data-agyplus-ext="mobile-approval-bar"] .agyplus-mab-dot{width:7px;height:7px;border-radius:999px;flex-shrink:0;background:#10b981;animation:agyplusMabPulse 1.4s ease-in-out infinite;}',
+      '[data-agyplus-ext="mobile-approval-bar"] .agyplus-mab-dot.is-warn{background:#f59e0b;}',
+      '[data-agyplus-ext="mobile-approval-bar"] .agyplus-mab-actions{display:flex;align-items:center;gap:8px;width:100%;}',
+      '[data-agyplus-ext="mobile-approval-bar"] .agyplus-mab-btn{flex:1;min-height:42px;padding:0 12px;border-radius:10px;border:1px solid transparent;font-size:13.5px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;outline:none;user-select:none;-webkit-tap-highlight-color:transparent;transition:transform 90ms ease,opacity 120ms ease;}',
+      '[data-agyplus-ext="mobile-approval-bar"] .agyplus-mab-btn:active{transform:scale(0.97);}',
+      '[data-agyplus-ext="mobile-approval-bar"] .agyplus-mab-btn[disabled]{opacity:0.6;pointer-events:none;}',
+      '[data-agyplus-ext="mobile-approval-bar"] .agyplus-mab-btn.is-approve{background:#10b981;color:#ffffff;}',
+      '[data-agyplus-ext="mobile-approval-bar"] .agyplus-mab-btn.is-reject{background:color-mix(in srgb,#ef4444 16%,var(--background,#0f172a));color:#ef4444;border-color:color-mix(in srgb,#ef4444 42%,transparent);}',
+      '[data-agyplus-ext="mobile-approval-bar"] .agyplus-mab-btn.is-stop{background:color-mix(in srgb,#f59e0b 16%,var(--background,#0f172a));color:#f59e0b;border-color:color-mix(in srgb,#f59e0b 40%,transparent);flex:0 0 auto;min-width:84px;}',
+      '[data-agyplus-ext="mobile-approval-bar"] .agyplus-mab-btn.is-stop-full{flex:1;}',
+      '[data-agyplus-ext="mobile-approval-bar"] .agyplus-mab-feedback{font-size:12px;font-weight:600;color:#10b981;text-align:center;padding:4px 0;}',
+      '[data-agyplus-ext="gateway-focus-toast"]{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);z-index:2147483641;max-width:calc(100vw - 24px);display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--background,#0f172a) 94%,transparent);color:var(--foreground,#f8fafc);border:1px solid var(--border,rgba(148,163,184,0.32));box-shadow:0 12px 30px -8px rgba(0,0,0,0.45);backdrop-filter:blur(12px);font-size:12.5px;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}',
+      '[data-agyplus-ext="gateway-focus-toast"] button{border:1px solid var(--border,rgba(148,163,184,0.35));background:transparent;color:inherit;border-radius:7px;padding:3px 8px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;}',
+      '@keyframes agyplusMabPulse{0%,100%{opacity:1;}50%{opacity:0.35;}}'
+    ].join('');
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function isNarrowViewport() {
+    try {
+      if (typeof window.matchMedia === 'function') {
+        return window.matchMedia('(max-width: 768px)').matches;
+      }
+    } catch {}
+    return (window.innerWidth || 0) > 0 && window.innerWidth <= 768;
+  }
+
+  function isVisibleButton(el) {
+    if (!el || el.tagName !== 'BUTTON') return false;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    if (typeof el.closest === 'function' && el.closest('[data-agyplus-ext]')) return false;
+    try {
+      const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+      if (st && (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0)) {
+        return false;
+      }
+      if (typeof el.getBoundingClientRect === 'function') {
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return false;
+      }
+    } catch {}
+    return true;
+  }
+
+  function getButtonLabel(btn) {
+    const txt = String(btn.textContent || '').replace(/\\s+/g, ' ').trim();
+    if (txt) return txt;
+    return String(btn.getAttribute('aria-label') || btn.getAttribute('title') || '')
+      .replace(/\\s+/g, ' ')
+      .trim();
+  }
+
+  function scanApprovalTargets() {
+    const takeoverCard = document.querySelector('[data-testid="interaction-takeover-card"]');
+    const scopes = [];
+    if (takeoverCard) scopes.push(takeoverCard);
+    document
+      .querySelectorAll('[role="dialog"], [role="alertdialog"], [data-testid="conversation-view"]')
+      .forEach((node) => {
+        if (node && scopes.indexOf(node) === -1) scopes.push(node);
+      });
+    if (scopes.length === 0 && document.body) scopes.push(document.body);
+
+    let approveBtn = null;
+    let rejectBtn = null;
+    let approveContainer = null;
+
+    for (const scope of scopes) {
+      const buttons = Array.from(scope.querySelectorAll('button')).filter(isVisibleButton);
+      let candidateApprove = null;
+      let candidateAlwaysApprove = null;
+      let candidateStrongReject = null;
+
+      for (const btn of buttons) {
+        const label = getButtonLabel(btn);
+        if (!label || label.length > 48) continue;
+        if (APPROVE_RE.test(label)) {
+          if (APPROVE_ALWAYS_RE.test(label)) {
+            if (!candidateAlwaysApprove) candidateAlwaysApprove = btn;
+          } else if (!candidateApprove) {
+            candidateApprove = btn;
+          }
+        } else if (REJECT_STRONG_RE.test(label)) {
+          if (!candidateStrongReject) candidateStrongReject = btn;
+        }
+      }
+
+      const chosenApprove = candidateApprove || candidateAlwaysApprove;
+      if (chosenApprove || candidateStrongReject) {
+        approveBtn = chosenApprove;
+        rejectBtn = candidateStrongReject;
+        approveContainer =
+          (chosenApprove && chosenApprove.closest && chosenApprove.closest('[data-testid="interaction-takeover-card"], [role="dialog"], [role="alertdialog"]')) ||
+          (chosenApprove && chosenApprove.parentElement) ||
+          scope;
+        if (!rejectBtn && approveContainer) {
+          const sibButtons = Array.from(approveContainer.querySelectorAll('button')).filter(isVisibleButton);
+          for (const btn of sibButtons) {
+            if (btn === approveBtn) continue;
+            const label = getButtonLabel(btn);
+            if (REJECT_STRONG_RE.test(label) || REJECT_WEAK_RE.test(label)) {
+              rejectBtn = btn;
+              break;
+            }
+          }
+        }
+        break;
+      }
+    }
+
+    let stopBtn = document.querySelector('[data-testid="input-cancel-button"]');
+    if (stopBtn && !isVisibleButton(stopBtn)) stopBtn = null;
+    if (!stopBtn) {
+      const allBtns = Array.from(document.querySelectorAll('button')).filter(isVisibleButton);
+      for (const btn of allBtns) {
+        if (btn === approveBtn || btn === rejectBtn) continue;
+        const label = getButtonLabel(btn);
+        if (label && label.length <= 36 && STOP_RE.test(label)) {
+          stopBtn = btn;
+          break;
+        }
+      }
+    }
+
+    let hint = '';
+    if (takeoverCard) {
+      const editor = takeoverCard.querySelector('[data-testid="permission-target-editor"], code, pre');
+      const rawHint = editor
+        ? String(editor.value || editor.textContent || '')
+        : '';
+      hint = rawHint.replace(/\\s+/g, ' ').trim().slice(0, 40);
+    }
+
+    return { approveBtn, rejectBtn, stopBtn, hint };
+  }
+
+  let currentTargets = { approveBtn: null, rejectBtn: null, stopBtn: null, hint: '' };
+  let activeFeedbackText = '';
+  let feedbackTimer = null;
+  let lastRenderSig = '';
+  let scanScheduled = false;
+
+  function removeBar() {
+    const existing = document.querySelector('[data-agyplus-ext="' + BAR_ATTR + '"]');
+    if (existing) existing.remove();
+    lastRenderSig = '';
+  }
+
+  function triggerProxyAction(kind) {
+    const target =
+      kind === 'approve'
+        ? currentTargets.approveBtn
+        : kind === 'reject'
+          ? currentTargets.rejectBtn
+          : currentTargets.stopBtn;
+    if (!target || !target.isConnected || target.disabled) {
+      scheduleScan();
+      return;
+    }
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(15);
+      }
+    } catch {}
+    try {
+      target.click();
+    } catch {}
+    activeFeedbackText =
+      kind === 'approve'
+        ? mT('已触发批准', 'Approved')
+        : kind === 'reject'
+          ? mT('已触发拒绝', 'Rejected')
+          : mT('已请求停止', 'Stop requested');
+    if (feedbackTimer) clearTimeout(feedbackTimer);
+    renderBar();
+    feedbackTimer = setTimeout(() => {
+      feedbackTimer = null;
+      activeFeedbackText = '';
+      renderBar();
+    }, 1100);
+  }
+
+  function renderBar() {
+    if (
+      !isNarrowViewport() ||
+      (window.__AGYPLUS_CTX__ &&
+        window.__AGYPLUS_CTX__.state &&
+        window.__AGYPLUS_CTX__.state.nativePreviewMode)
+    ) {
+      removeBar();
+      return;
+    }
+
+    currentTargets = scanApprovalTargets();
+    const hasApproval = Boolean(currentTargets.approveBtn || currentTargets.rejectBtn);
+    const hasStop = Boolean(currentTargets.stopBtn);
+
+    if (!hasApproval && !hasStop && !activeFeedbackText) {
+      removeBar();
+      return;
+    }
+
+    const sig = [
+      hasApproval ? '1' : '0',
+      currentTargets.approveBtn ? '1' : '0',
+      currentTargets.rejectBtn ? '1' : '0',
+      hasStop ? '1' : '0',
+      currentTargets.hint,
+      activeFeedbackText,
+      isEnglishUi() ? 'en' : 'zh'
+    ].join('|');
+
+    let bar = document.querySelector('[data-agyplus-ext="' + BAR_ATTR + '"]');
+    if (bar && sig === lastRenderSig) return;
+    lastRenderSig = sig;
+
+    ensureStyle();
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.setAttribute('data-agyplus-ext', BAR_ATTR);
+      bar.setAttribute('translate', 'no');
+      bar.setAttribute('role', 'region');
+      bar.setAttribute('aria-label', mT('移动端快捷审批栏', 'Mobile Quick Approval Bar'));
+      document.body.appendChild(bar);
+    }
+
+    bar.textContent = '';
+
+    if (activeFeedbackText) {
+      const fb = document.createElement('div');
+      fb.className = 'agyplus-mab-feedback';
+      fb.textContent = activeFeedbackText;
+      bar.appendChild(fb);
+      return;
+    }
+
+    const head = document.createElement('div');
+    head.className = 'agyplus-mab-head';
+    const status = document.createElement('span');
+    status.className = 'agyplus-mab-status';
+    const dot = document.createElement('span');
+    dot.className = 'agyplus-mab-dot' + (hasApproval ? ' is-warn' : '');
+    const labelSpan = document.createElement('span');
+    if (hasApproval) {
+      labelSpan.textContent = currentTargets.hint
+        ? mT('待审批：', 'Approval: ') + currentTargets.hint
+        : mT('等待确认操作', 'Action requires approval');
+    } else {
+      labelSpan.textContent = mT('任务运行中', 'Task running');
+    }
+    status.appendChild(dot);
+    status.appendChild(labelSpan);
+    head.appendChild(status);
+    bar.appendChild(head);
+
+    const actions = document.createElement('div');
+    actions.className = 'agyplus-mab-actions';
+
+    if (currentTargets.approveBtn) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agyplus-mab-btn is-approve';
+      btn.setAttribute('data-agyplus-mobile-action', 'approve');
+      btn.innerHTML = SVG_CHECK;
+      const txt = document.createElement('span');
+      txt.textContent = mT('批准', 'Approve');
+      btn.appendChild(txt);
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerProxyAction('approve');
+      });
+      actions.appendChild(btn);
+    }
+
+    if (currentTargets.rejectBtn) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agyplus-mab-btn is-reject';
+      btn.setAttribute('data-agyplus-mobile-action', 'reject');
+      btn.innerHTML = SVG_X;
+      const txt = document.createElement('span');
+      txt.textContent = mT('拒绝', 'Reject');
+      btn.appendChild(txt);
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerProxyAction('reject');
+      });
+      actions.appendChild(btn);
+    }
+
+    if (currentTargets.stopBtn) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agyplus-mab-btn is-stop' + (hasApproval ? '' : ' is-stop-full');
+      btn.setAttribute('data-agyplus-mobile-action', 'stop');
+      btn.innerHTML = SVG_STOP;
+      const txt = document.createElement('span');
+      txt.textContent = mT('停止', 'Stop');
+      btn.appendChild(txt);
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerProxyAction('stop');
+      });
+      actions.appendChild(btn);
+    }
+
+    bar.appendChild(actions);
+  }
+
+  function scheduleScan() {
+    if (scanScheduled) return;
+    scanScheduled = true;
+    const run = () => {
+      scanScheduled = false;
+      renderBar();
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(run);
+    } else {
+      setTimeout(run, 16);
+    }
+  }
+
+  // Deep-link ?focus=<conversationId> handler for Webhook notifications
+  let focusTimer = null;
+  let focusDismissTimer = null;
+
+  function removeFocusToast() {
+    const existing = document.querySelector('[data-agyplus-ext="' + FOCUS_ATTR + '"]');
+    if (existing) existing.remove();
+  }
+
+  function showFocusToast(message, actionLabel, onAction) {
+    ensureStyle();
+    let toast = document.querySelector('[data-agyplus-ext="' + FOCUS_ATTR + '"]');
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.setAttribute('data-agyplus-ext', FOCUS_ATTR);
+      toast.setAttribute('translate', 'no');
+      toast.setAttribute('role', 'status');
+      document.body.appendChild(toast);
+    }
+    toast.textContent = '';
+    const icon = document.createElement('span');
+    icon.style.cssText = 'display:inline-flex;align-items:center;flex-shrink:0;';
+    icon.innerHTML = SVG_LINK;
+    toast.appendChild(icon);
+
+    const textEl = document.createElement('span');
+    textEl.textContent = message;
+    toast.appendChild(textEl);
+
+    if (actionLabel && typeof onAction === 'function') {
+      const actBtn = document.createElement('button');
+      actBtn.type = 'button';
+      actBtn.textContent = actionLabel;
+      actBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onAction();
+      });
+      toast.appendChild(actBtn);
+    }
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', mT('关闭', 'Close'));
+    closeBtn.textContent = '×';
+    closeBtn.style.cssText = 'border:none;padding:0 4px;font-size:15px;opacity:0.75;';
+    closeBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      removeFocusToast();
+    });
+    toast.appendChild(closeBtn);
+  }
+
+  function initFocusDeepLink() {
+    let focusId = '';
+    try {
+      const u = new URL(location.href);
+      const raw = String(u.searchParams.get('focus') || '').trim();
+      if (/^[A-Za-z0-9_-]{4,128}$/.test(raw)) {
+        focusId = raw;
+      }
+    } catch {}
+    if (!focusId) return;
+
+    const shortId = focusId.length > 10 ? focusId.slice(0, 8) + '…' : focusId;
+    const cleanFocusFromUrl = () => {
+      try {
+        const u = new URL(location.href);
+        if (u.searchParams.has('focus')) {
+          u.searchParams.delete('focus');
+          history.replaceState(history.state, '', u.pathname + u.search + u.hash);
+        }
+      } catch {}
+    };
+
+    const locateTargetEl = () => {
+      const selectors = [
+        'a[href*="' + focusId + '"]',
+        '[data-cascade-id="' + focusId + '"]',
+        '[data-conversation-id="' + focusId + '"]',
+        '[data-thread-id="' + focusId + '"]',
+        '[data-id="' + focusId + '"]'
+      ];
+      for (const sel of selectors) {
+        try {
+          const el = document.querySelector(sel);
+          if (el) return el;
+        } catch {}
+      }
+      return null;
+    };
+
+    let located = false;
+    const finishLocated = () => {
+      if (located) return;
+      located = true;
+      if (focusTimer) {
+        clearInterval(focusTimer);
+        focusTimer = null;
+      }
+      cleanFocusFromUrl();
+      showFocusToast(mT('已定位至通知会话 ' + shortId, 'Focused conversation ' + shortId));
+      if (focusDismissTimer) clearTimeout(focusDismissTimer);
+      focusDismissTimer = setTimeout(removeFocusToast, 2500);
+    };
+
+    if (String(location.pathname || '').indexOf(focusId) !== -1) {
+      finishLocated();
+      return;
+    }
+
+    showFocusToast(mT('正在定位通知会话 ' + shortId + '…', 'Locating conversation ' + shortId + '…'));
+
+    let attempts = 0;
+    const tryLocate = () => {
+      if (located) return;
+      attempts += 1;
+      if (String(location.pathname || '').indexOf(focusId) !== -1) {
+        finishLocated();
+        return;
+      }
+      const el = locateTargetEl();
+      if (el) {
+        try {
+          if (typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          }
+          el.click();
+        } catch {}
+        finishLocated();
+        return;
+      }
+      if (attempts === 6) {
+        const hasConvoLinks = Boolean(document.querySelector('a[href*="/c/"]'));
+        showFocusToast(
+          mT('会话 ' + shortId + ' 暂未在当前列表展开', 'Conversation ' + shortId + ' not visible yet'),
+          hasConvoLinks ? mT('直达会话', 'Open') : '',
+          hasConvoLinks
+            ? () => {
+                location.assign('/c/' + encodeURIComponent(focusId));
+              }
+            : null
+        );
+      }
+      if (attempts >= 25) {
+        if (focusTimer) {
+          clearInterval(focusTimer);
+          focusTimer = null;
+        }
+        cleanFocusFromUrl();
+        if (focusDismissTimer) clearTimeout(focusDismissTimer);
+        focusDismissTimer = setTimeout(removeFocusToast, 6000);
+      }
+    };
+
+    tryLocate();
+    if (!located && focusTimer === null) {
+      focusTimer = setInterval(tryLocate, 450);
+    }
+  }
+
+  let observer = null;
+  let pollTimer = null;
+
+  const onResize = () => scheduleScan();
+  window.addEventListener('resize', onResize, { passive: true });
+
+  const start = () => {
+    renderBar();
+    initFocusDeepLink();
+    if (typeof MutationObserver === 'function' && document.body) {
+      observer = new MutationObserver(() => scheduleScan());
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['disabled', 'aria-disabled', 'style', 'class', 'hidden']
+      });
+    }
+    pollTimer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') renderBar();
+    }, 800);
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, { once: true });
+  } else {
+    start();
+  }
+
+  window.__AGYPLUS_MOBILE_APPROVAL_CLEANUP__ = () => {
+    window.removeEventListener('resize', onResize);
+    if (observer) {
+      try { observer.disconnect(); } catch {}
+      observer = null;
+    }
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (feedbackTimer) {
+      clearTimeout(feedbackTimer);
+      feedbackTimer = null;
+    }
+    if (focusTimer) {
+      clearInterval(focusTimer);
+      focusTimer = null;
+    }
+    if (focusDismissTimer) {
+      clearTimeout(focusDismissTimer);
+      focusDismissTimer = null;
+    }
+    removeBar();
+    removeFocusToast();
+  };
+})();`;
+}
+
 function buildGatewayRuntimeJs() {
   const config = readConfig();
   const installKey = derivePublicInstallKey(config.lanGatewayToken);
   const safeBootConfig = { ...config, autoAcceptSafe: false };
   delete safeBootConfig.promptOptimizerApiKey;
   delete safeBootConfig.lanGatewayToken;
+  delete safeBootConfig.webhookSecret;
   delete safeBootConfig.executablePath;
   delete safeBootConfig.proxyUrl;
   const rev = crypto.createHash('sha1').update(readModuleBundle()).digest('hex').slice(0, 10);
@@ -594,7 +1188,7 @@ function buildGatewayRuntimeJs() {
   });
   return `window.__AGYPLUS_GATEWAY_ACTIVE__ = true;\nwindow.__AGYPLUS_GATEWAY_INSTALL_KEY__ = ${JSON.stringify(
     installKey
-  )};\n${payload}\n`;
+  )};\n${payload}\n${buildMobileApprovalEnhancerScript()}\n`;
 }
 
 function isAllowedGatewayBridgeRequest(cleanRoute, method) {
@@ -643,6 +1237,7 @@ function proxyToBridge(req, res, subPath) {
             if (parsed.settings && typeof parsed.settings === 'object') {
               delete parsed.settings.promptOptimizerApiKey;
               delete parsed.settings.lanGatewayToken;
+              delete parsed.settings.webhookSecret;
               delete parsed.settings.executablePath;
               delete parsed.settings.proxyUrl;
             }
@@ -1330,6 +1925,7 @@ module.exports = {
   htmlNeedsWorkbenchCsrf,
   injectWorkbenchCsrfIntoHtml,
   buildHeadPolyfillScript,
+  buildMobileApprovalEnhancerScript,
   getGatewayInfo,
   buildUserscript,
   buildExtension

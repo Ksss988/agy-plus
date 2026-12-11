@@ -81,6 +81,16 @@ const DEFAULT_LABS = {
   developerTools: false
 };
 
+const DEFAULT_WEBHOOK_EVENTS = {
+  complete: true,
+  error: true,
+  approval: true
+};
+
+const ALLOWED_WEBHOOK_TYPES = new Set(['feishu', 'dingtalk', 'wecom', 'bark', 'custom']);
+const ALLOWED_PRE_TOOL_SAFETY_HOOK_MODES = new Set(['smart', 'strict', 'guard_only']);
+const MAX_MESSAGE_BOOKMARKS = 200;
+
 const DEFAULT_CONFIG = {
   fontSize: 14,
   minFontSize: 12,
@@ -95,6 +105,7 @@ const DEFAULT_CONFIG = {
   sidebarProjectMaxConvos: 6,
   projectStepwiseExpandEnabled: true,
   projectPinnedCascadeIds: [],
+  hiddenProjectIds: [],
   colorMode: 'off',
   colorfulMode: false,
   compactMode: false,
@@ -144,6 +155,22 @@ const DEFAULT_CONFIG = {
   nativeRetryMaxAttempts: 3,
   nativeRetryMaxWaitSec: 30,
   nativeRetryGuardAction: 'stop',
+  webhookEnabled: false,
+  webhookType: 'feishu',
+  webhookUrl: '',
+  webhookSecret: '',
+  webhookEvents: { ...DEFAULT_WEBHOOK_EVENTS },
+  webhookIncludeGatewayLink: false,
+  postCompactRehydrateEnabled: false,
+  preToolSafetyHookEnabled: false,
+  preToolSafetyHookMode: 'smart',
+  contextThresholdProxyEnabled: false,
+  contextThresholdMaxTokens: 524288,
+  typingPredictorEnabled: false,
+  typingPredictorAiEnabled: false,
+  promptOptimizerProjectAware: false,
+  promptOptimizerUseModelRpc: true,
+  messageBookmarks: [],
   executablePath: '',
   updatedAt: 0
 };
@@ -260,6 +287,73 @@ function normalizeLabs(labsPatch) {
   return merged;
 }
 
+function normalizeWebhookType(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  return ALLOWED_WEBHOOK_TYPES.has(s) ? s : 'feishu';
+}
+
+function normalizeWebhookUrl(rawUrl) {
+  const raw = String(rawUrl ?? '').trim();
+  if (!raw || /[\s\r\n\0<>'"]/.test(raw)) return '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    if (!parsed.hostname) return '';
+    return raw;
+  } catch {
+    return '';
+  }
+}
+
+function normalizeWebhookEvents(rawEvents) {
+  const merged = { ...DEFAULT_WEBHOOK_EVENTS };
+  if (rawEvents && typeof rawEvents === 'object' && !Array.isArray(rawEvents)) {
+    for (const key of Object.keys(DEFAULT_WEBHOOK_EVENTS)) {
+      if (key in rawEvents) {
+        merged[key] = Boolean(rawEvents[key]);
+      }
+    }
+  }
+  return merged;
+}
+
+function normalizePreToolSafetyHookMode(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  return ALLOWED_PRE_TOOL_SAFETY_HOOK_MODES.has(s) ? s : 'smart';
+}
+
+function normalizeMessageBookmarks(rawBookmarks) {
+  if (!Array.isArray(rawBookmarks)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of rawBookmarks) {
+    if (out.length >= MAX_MESSAGE_BOOKMARKS) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const conversationId = String(item.conversationId ?? '').trim().slice(0, 128);
+    const rawTurn = Number(item.turnIndex);
+    const turnIndex = Number.isFinite(rawTurn) && rawTurn >= 0 ? Math.round(rawTurn) : 0;
+    const id =
+      String(item.id ?? '').trim().slice(0, 128) ||
+      (conversationId ? `${conversationId}:${turnIndex}` : '');
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const rawCreated = Number(item.createdAt);
+    const createdAt = Number.isFinite(rawCreated) && rawCreated > 0 ? Math.round(rawCreated) : 0;
+    out.push({
+      id,
+      conversationId,
+      turnIndex,
+      title: String(item.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 200),
+      excerpt: String(item.excerpt ?? '').replace(/\s+/g, ' ').trim().slice(0, 500),
+      projectName: String(item.projectName ?? '').replace(/\s+/g, ' ').trim().slice(0, 160),
+      createdAt
+    });
+  }
+  return out;
+}
+
 function normalizeConfig(raw = {}) {
   const base = {};
   for (const key of Object.keys(DEFAULT_CONFIG)) {
@@ -288,6 +382,25 @@ function normalizeConfig(raw = {}) {
   base.projectStepwiseExpandEnabled = base.projectStepwiseExpandEnabled !== false;
   base.projectPinnedCascadeIds = Array.isArray(raw.projectPinnedCascadeIds)
     ? [...new Set(raw.projectPinnedCascadeIds.map((id) => String(id || '').trim()).filter(Boolean))]
+    : [];
+  const reservedHiddenIds = new Set([
+    'standalone',
+    'all',
+    'pinned',
+    'unread',
+    'section-coordinator',
+    'section-team-agents',
+    'inbox-main',
+    'inbox-resolved'
+  ]);
+  base.hiddenProjectIds = Array.isArray(raw.hiddenProjectIds)
+    ? [
+        ...new Set(
+          raw.hiddenProjectIds
+            .map((id) => String(id || '').trim())
+            .filter((id) => Boolean(id) && !reservedHiddenIds.has(id))
+        )
+      ]
     : [];
   base.customChatWidthEnabled = Boolean(base.customChatWidthEnabled);
   base.colorMode = normalizeColorMode(raw.colorMode);
@@ -354,6 +467,27 @@ function normalizeConfig(raw = {}) {
   base.chimeSoundPreset = ['harmonic', 'crystal', 'terminal'].includes(base.chimeSoundPreset)
     ? base.chimeSoundPreset
     : 'harmonic';
+  base.webhookEnabled = Boolean(base.webhookEnabled);
+  base.webhookType = normalizeWebhookType(base.webhookType);
+  base.webhookUrl = normalizeWebhookUrl(base.webhookUrl);
+  base.webhookSecret = String(base.webhookSecret ?? '').trim();
+  base.webhookEvents = normalizeWebhookEvents(raw.webhookEvents);
+  base.webhookIncludeGatewayLink = Boolean(base.webhookIncludeGatewayLink);
+  base.postCompactRehydrateEnabled = Boolean(base.postCompactRehydrateEnabled);
+  base.preToolSafetyHookEnabled = Boolean(base.preToolSafetyHookEnabled);
+  base.preToolSafetyHookMode = normalizePreToolSafetyHookMode(base.preToolSafetyHookMode);
+  base.contextThresholdProxyEnabled = Boolean(base.contextThresholdProxyEnabled);
+  base.contextThresholdMaxTokens = clampInt(
+    base.contextThresholdMaxTokens,
+    262144,
+    983040,
+    DEFAULT_CONFIG.contextThresholdMaxTokens
+  );
+  base.typingPredictorEnabled = Boolean(base.typingPredictorEnabled);
+  base.typingPredictorAiEnabled = Boolean(base.typingPredictorAiEnabled);
+  base.promptOptimizerProjectAware = Boolean(base.promptOptimizerProjectAware);
+  base.promptOptimizerUseModelRpc = base.promptOptimizerUseModelRpc !== false;
+  base.messageBookmarks = normalizeMessageBookmarks(raw.messageBookmarks);
   base.language = normalizeLanguage(base.language);
   base.labs = normalizeLabs(raw.labs);
   base.updatedAt = Number(raw.updatedAt) || 0;
@@ -371,7 +505,8 @@ function maskSensitiveConfig(cfg = {}) {
   return {
     ...cfg,
     promptOptimizerApiKey: maskSecretValue(cfg.promptOptimizerApiKey),
-    lanGatewayToken: maskSecretValue(cfg.lanGatewayToken)
+    lanGatewayToken: maskSecretValue(cfg.lanGatewayToken),
+    webhookSecret: maskSecretValue(cfg.webhookSecret)
   };
 }
 
@@ -385,6 +520,7 @@ const WIN_LOCK_ERROR_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const PORTABLE_EXCLUDED_KEYS = new Set([
   'promptOptimizerApiKey',
   'lanGatewayToken',
+  'webhookSecret',
   'executablePath',
   'updatedAt',
   'minFontSize',
@@ -524,10 +660,15 @@ function updateConfig(patch = {}) {
     patch.labs && typeof patch.labs === 'object'
       ? { ...current.labs, ...patch.labs }
       : current.labs;
+  const nextWebhookEvents =
+    patch.webhookEvents && typeof patch.webhookEvents === 'object' && !Array.isArray(patch.webhookEvents)
+      ? { ...current.webhookEvents, ...patch.webhookEvents }
+      : current.webhookEvents;
   const merged = normalizeConfig({
     ...current,
     ...patch,
     labs: nextLabs,
+    webhookEvents: nextWebhookEvents,
     updatedAt: Date.now()
   });
   if (!merged.lanGatewayToken) {
@@ -547,10 +688,10 @@ function exportPortableSettings(rawConfig) {
   for (const key of Object.keys(DEFAULT_CONFIG)) {
     if (PORTABLE_EXCLUDED_KEYS.has(key)) continue;
     const val = source[key];
-    if (key === 'labs' && val && typeof val === 'object') {
-      out.labs = { ...val };
+    if ((key === 'labs' || key === 'webhookEvents') && val && typeof val === 'object' && !Array.isArray(val)) {
+      out[key] = { ...val };
     } else if (Array.isArray(val)) {
-      out[key] = [...val];
+      out[key] = val.map((item) => (item && typeof item === 'object' ? { ...item } : item));
     } else {
       out[key] = val;
     }
@@ -564,6 +705,8 @@ function resetConfigToDefaults() {
   const reset = normalizeConfig({
     ...DEFAULT_CONFIG,
     labs: { ...DEFAULT_LABS },
+    webhookEvents: { ...DEFAULT_WEBHOOK_EVENTS },
+    messageBookmarks: [],
     language: detectDefaultLanguage(),
     lanGatewayToken: activeGatewayToken,
     updatedAt: Date.now()
@@ -583,12 +726,18 @@ module.exports = {
   BRIDGE_TOKEN_PATH,
   IS_INSTALLED_IN_NODE_MODULES,
   DEFAULT_LABS,
+  DEFAULT_WEBHOOK_EVENTS,
   DEFAULT_CONFIG,
   PORTABLE_EXCLUDED_KEYS,
   detectDefaultLanguage,
   normalizeProxyUrl,
   normalizeGithubRepo,
   normalizeOptimizerApiType,
+  normalizeWebhookType,
+  normalizeWebhookUrl,
+  normalizeWebhookEvents,
+  normalizePreToolSafetyHookMode,
+  normalizeMessageBookmarks,
   normalizeConfig,
   generateRandomToken,
   writeBridgeToken,

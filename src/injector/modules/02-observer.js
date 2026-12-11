@@ -206,6 +206,10 @@ ctx.boot = function boot() {
       safeCall('syncProjectPinRowIndicators', () => ctx.syncProjectPinRowIndicators());
     }
 
+    if (typeof ctx.syncSidebarHiddenProjectsControl === 'function') {
+      safeCall('syncSidebarHiddenProjectsControl', () => ctx.syncSidebarHiddenProjectsControl());
+    }
+
     if (typeof ctx.handleDomMutations === 'function') {
       safeCall('handleDomMutations', () => ctx.handleDomMutations(mutations));
     }
@@ -383,7 +387,8 @@ ctx.boot = function boot() {
         ['[data-agyplus-ext="telemetry-popover"]', 'closeTelemetryPopover'],
         ['[data-agyplus-ext="snippets-popover"]', 'closeSnippetsPopover'],
         ['[data-agyplus-ext="convo-outline-popover"]', 'closeConvoOutlinePopover'],
-        ['[data-agyplus-ext="sidebar-convo-monitor-popover"]', 'closeSidebarMonitorPopover']
+        ['[data-agyplus-ext="sidebar-convo-monitor-popover"]', 'closeSidebarMonitorPopover'],
+        ['[data-agyplus-ext="hidden-projects-popover"]', 'closeHiddenProjectsPopover']
       ];
       let closedAnyPopover = false;
       for (const [sel, fnName] of popoverClosers) {

@@ -796,7 +796,10 @@ ctx.setNativePreviewMode = function setNativePreviewMode(enabled) {
     if (typeof ctx.closeTelemetryPopover === 'function') ctx.closeTelemetryPopover();
     if (typeof ctx.closeTelemetryMonitorModal === 'function') ctx.closeTelemetryMonitorModal();
     if (typeof ctx.closeSnippetsPopover === 'function') ctx.closeSnippetsPopover();
+    if (typeof ctx.closeParamTemplateBar === 'function') ctx.closeParamTemplateBar();
+    if (typeof ctx.dismissTypingPrediction === 'function') ctx.dismissTypingPrediction(true);
     if (typeof ctx.closeConvoOutlinePopover === 'function') ctx.closeConvoOutlinePopover();
+    if (typeof ctx.closeHiddenProjectsPopover === 'function') ctx.closeHiddenProjectsPopover();
 
     if (typeof ctx.applyLanguage === 'function') {
       ctx.applyLanguage('en-US');
@@ -824,6 +827,12 @@ ctx.setNativePreviewMode = function setNativePreviewMode(enabled) {
     ctx.ensureEntryButton();
     if (typeof ctx.ensurePromptOptimizerButtons === 'function') {
       ctx.ensurePromptOptimizerButtons();
+    }
+    if (typeof ctx.syncTypingPredictor === 'function') {
+      ctx.syncTypingPredictor();
+    }
+    if (typeof ctx.syncTurnBookmarkButtons === 'function') {
+      ctx.syncTurnBookmarkButtons();
     }
     if (typeof ctx.syncAllComposerQuotaPills === 'function') {
       ctx.syncAllComposerQuotaPills();
@@ -1138,10 +1147,12 @@ function createStepperControl({
   max,
   step = 1,
   unit = '',
+  formatValue = null,
   onChange
 }) {
   let cur = Number(value);
   if (Number.isNaN(cur)) cur = defaultValue ?? min;
+  const fmt = typeof formatValue === 'function' ? formatValue : (v) => `${v}${unit}`;
 
   const wrap = document.createElement('div');
   wrap.className = 'flex items-center gap-2 select-none';
@@ -1149,7 +1160,7 @@ function createStepperControl({
   let resetBtn = null;
   if (typeof defaultValue === 'number') {
     resetBtn = createResetIconBtn(
-      t(`还原默认 (${defaultValue}${unit})`, `Reset to default (${defaultValue}${unit})`),
+      t(`还原默认 (${fmt(defaultValue)})`, `Reset to default (${fmt(defaultValue)})`),
       cur !== defaultValue,
       () => applyValue(defaultValue)
     );
@@ -1184,7 +1195,7 @@ function createStepperControl({
   plusBtn.textContent = '+';
 
   function syncStepperUi() {
-    valSpan.textContent = `${cur}${unit}`;
+    valSpan.textContent = fmt(cur);
     minusBtn.disabled = cur <= min;
     plusBtn.disabled = cur >= max;
     if (resetBtn) {
@@ -1807,6 +1818,8 @@ function renderWorkspaceTab(container) {
       )
     )
   );
+  const isRemoteHost = ctx.hostMode === 'web' || Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__);
+  const optEnhanceHk = isMac ? '⌘+Shift+E' : 'Ctrl+Shift+E';
   sendSec.card.appendChild(
     createRow(
       t('粘贴富文本转纯文本', 'Paste Rich Text as Plain Text'),
@@ -1815,6 +1828,33 @@ function renderWorkspaceTab(container) {
       )
     )
   );
+  const predictorOn = Boolean(ctx.state.typingPredictorEnabled);
+  const predictorRow = createRow(
+    t('内联输入预测（实验）', 'Inline Typing Prediction (Beta)'),
+    createSwitch(predictorOn, (next) => ctx.updateSetting({ typingPredictorEnabled: next })),
+    t(
+      '输入时实时展示行内灰字补全预览，按 Tab 采纳、Esc 忽略',
+      'Show inline ghost completions while typing; press Tab to accept or Esc to dismiss'
+    )
+  );
+  predictorRow.setAttribute('data-agyplus-role', 'typing-predictor-row');
+  sendSec.card.appendChild(predictorRow);
+  if (predictorOn) {
+    const predictorAiRow = createRow(
+      t('启用 AI 续写', 'Enable AI Continuation'),
+      isRemoteHost
+        ? createHostControlledBadge()
+        : createSwitch(Boolean(ctx.state.typingPredictorAiEnabled), (next) =>
+            ctx.updateSetting({ typingPredictorAiEnabled: next })
+          ),
+      t(
+        '输入停顿片刻后调用本地静默通道生成短句续写，发送前自动脱敏敏感密钥',
+        'Generate short sentence continuations after a brief pause via local channel with automatic secret redaction'
+      )
+    );
+    predictorAiRow.setAttribute('data-agyplus-role', 'typing-predictor-ai-row');
+    sendSec.card.appendChild(predictorAiRow);
+  }
 
   const assistSec = createSection(t('提示词与指令辅助', 'Prompt & Command Assist'));
   assistSec.card.appendChild(
@@ -1825,15 +1865,14 @@ function renderWorkspaceTab(container) {
         (next) => ctx.updateSetting({ promptOptimizerEnabled: next })
       ),
       t(
-        '输入框底栏显示润色按钮 (Alt+O)',
-        'Show Prompt Optimizer button in composer (Alt+O)'
+        `输入框底栏显示润色按钮（Alt+O / ${optEnhanceHk}）`,
+        `Show Prompt Optimizer button in composer (Alt+O / ${optEnhanceHk})`
       )
     )
   );
 
   if (ctx.state.promptOptimizerEnabled !== false) {
-    const isHostManagedApi =
-      ctx.hostMode === 'web' || Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__);
+    const isHostManagedApi = isRemoteHost;
     assistSec.card.appendChild(
       createRow(
         t('提示词优化通道', 'Optimizer Channel'),
@@ -1851,6 +1890,38 @@ function renderWorkspaceTab(container) {
         )
       )
     );
+
+    if (ctx.state.promptOptimizerProvider !== 'custom') {
+      const rpcRow = createRow(
+        t('优先内置零污染通道', 'Prefer Isolated Local Channel'),
+        isHostManagedApi
+          ? createHostControlledBadge()
+          : createSwitch(ctx.state.promptOptimizerUseModelRpc !== false, (next) =>
+              ctx.updateSetting({ promptOptimizerUseModelRpc: next })
+            ),
+        t(
+          '优先通过本地静默通道直接润色，不产生临时空白会话；不可用时自动回退',
+          'Polish directly through the local silent channel without creating stray chats; falls back automatically'
+        )
+      );
+      rpcRow.setAttribute('data-agyplus-role', 'prompt-optimizer-rpc-row');
+      assistSec.card.appendChild(rpcRow);
+    }
+
+    const projAwareRow = createRow(
+      t('项目文件感知', 'Project File Awareness'),
+      isHostManagedApi
+        ? createHostControlledBadge()
+        : createSwitch(Boolean(ctx.state.promptOptimizerProjectAware), (next) =>
+            ctx.updateSetting({ promptOptimizerProjectAware: next })
+          ),
+      t(
+        '优化提示词时自动检索当前工作区相关文件路径摘要作为上下文参考',
+        'Automatically include matching workspace file paths as context when polishing prompts'
+      )
+    );
+    projAwareRow.setAttribute('data-agyplus-role', 'prompt-optimizer-project-aware-row');
+    assistSec.card.appendChild(projAwareRow);
 
     if (ctx.state.promptOptimizerProvider === 'custom') {
       const curApiType =
@@ -1952,8 +2023,8 @@ function renderWorkspaceTab(container) {
         (next) => ctx.updateSetting({ promptSnippetsEnabled: next })
       ),
       t(
-        '输入框底栏显示快捷模板与草稿收藏 (Alt+S)',
-        'Show quick templates & saved drafts in composer (Alt+S)'
+        '输入框底栏显示快捷模板与草稿收藏 (Alt+S)，支持 /tpl:名称 传参展开',
+        'Show quick templates & saved drafts in composer (Alt+S), supports /tpl:name parameterized expansion'
       )
     )
   );
@@ -2056,15 +2127,215 @@ function renderWorkspaceTab(container) {
     );
     convoSec.card.appendChild(
       createRow(
-        t('已项目置顶会话', 'Pinned in Projects'),
+        t('已项目内置顶会话', 'Pinned in Projects'),
         pinCtrlWrap,
         t(
-          '在会话右键或「...」菜单中可将任意会话置顶',
-          'Pin chats via right-click or "..." menu'
+          '在会话右键或「...」菜单中可将任意会话项目内置顶',
+          'Pin chats inside their project via right-click or "..." menu'
         )
       )
     );
   }
+
+  // Hidden Projects manager row + inline collapsible list
+  const hiddenProjIds = Array.isArray(ctx.state.hiddenProjectIds)
+    ? ctx.state.hiddenProjectIds
+    : [];
+  let hiddenProjExpanded = Boolean(window.__AGYPLUS_EXPAND_HIDDEN_PROJECTS__);
+  const hiddenCtrlWrap = document.createElement('div');
+  hiddenCtrlWrap.className = 'flex items-center gap-2';
+
+  const hiddenCountBadge = document.createElement('span');
+  hiddenCountBadge.setAttribute('data-agyplus-role', 'hidden-projects-count-badge');
+  hiddenCountBadge.className = 'text-xs text-muted-foreground font-mono tabular-nums';
+  hiddenCtrlWrap.appendChild(hiddenCountBadge);
+
+  const showAllHiddenBtn = createActionButton(t('全部显示', 'Show All'), () => {
+    if (typeof ctx.unhideAllProjects === 'function') {
+      ctx.unhideAllProjects({ skipModalRefresh: true });
+    } else {
+      ctx.updateSetting({ hiddenProjectIds: [] });
+    }
+    syncHiddenProjectsSection();
+  });
+  showAllHiddenBtn.setAttribute('data-agyplus-role', 'hidden-projects-panel-show-all');
+  hiddenCtrlWrap.appendChild(showAllHiddenBtn);
+
+  const toggleManagerBtn = createActionButton(
+    hiddenProjExpanded ? t('收起', 'Collapse') : t('管理', 'Manage'),
+    () => {
+      hiddenProjExpanded = !hiddenProjExpanded;
+      window.__AGYPLUS_EXPAND_HIDDEN_PROJECTS__ = hiddenProjExpanded;
+      syncHiddenProjectsSection();
+    },
+    hiddenProjExpanded ? UI_ICONS.chevronUp : UI_ICONS.chevronDown
+  );
+  toggleManagerBtn.setAttribute('data-agyplus-role', 'hidden-projects-toggle-manager');
+  hiddenCtrlWrap.appendChild(toggleManagerBtn);
+
+  const hiddenProjectsRow = createRow(
+    t('隐藏项目管理', 'Hidden Projects'),
+    hiddenCtrlWrap,
+    t(
+      '隐藏侧边栏中不常用的项目，不会删除任何会话；也可在项目右键或「...」菜单中快速隐藏',
+      'Hide unused projects from the sidebar without deleting chats; also available in project right-click & "..." menus'
+    )
+  );
+  hiddenProjectsRow.setAttribute('data-agyplus-role', 'hidden-projects-row');
+  convoSec.card.appendChild(hiddenProjectsRow);
+
+  const hiddenManagerWrap = document.createElement('div');
+  hiddenManagerWrap.setAttribute('data-agyplus-role', 'hidden-projects-manager');
+  hiddenManagerWrap.className = 'px-3 pb-3 pt-1 flex flex-col gap-2';
+  hiddenManagerWrap.style.display = hiddenProjExpanded ? 'flex' : 'none';
+  convoSec.card.appendChild(hiddenManagerWrap);
+
+  let hiddenFilterQuery = String(window.__AGYPLUS_HIDDEN_PROJECTS_QUERY__ || '');
+  let hiddenListScrollBox = null;
+
+  function renderHiddenProjectsListItems(listBox, projects) {
+    const prevScroll = listBox.scrollTop;
+    listBox.innerHTML = '';
+    const q = hiddenFilterQuery.trim().toLowerCase();
+    const filtered = q
+      ? projects.filter(
+          (p) =>
+            String(p.label || '').toLowerCase().includes(q) ||
+            String(p.folderPath || '').toLowerCase().includes(q)
+        )
+      : projects;
+
+    if (filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'py-3 text-center text-xs text-muted-foreground';
+      empty.textContent = q
+        ? t('未找到匹配项目', 'No matching projects')
+        : t('暂无可管理的侧边栏项目', 'No sidebar projects detected');
+      listBox.appendChild(empty);
+      return;
+    }
+
+    for (const proj of filtered) {
+      const itemRow = document.createElement('div');
+      itemRow.setAttribute('data-agyplus-project-id', proj.id);
+      itemRow.className =
+        'flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-secondary/50 transition-colors';
+
+      const leftInfo = document.createElement('div');
+      leftInfo.className = 'flex items-center gap-2 min-w-0 flex-1';
+
+      const iconWrap = document.createElement('span');
+      iconWrap.className = proj.isHidden
+        ? 'shrink-0 inline-flex items-center text-muted-foreground opacity-50'
+        : 'shrink-0 inline-flex items-center text-muted-foreground';
+      iconWrap.innerHTML = UI_ICONS.folder;
+      leftInfo.appendChild(iconWrap);
+
+      const labelEl = document.createElement('span');
+      labelEl.className = proj.isHidden
+        ? 'text-xs text-muted-foreground line-through truncate'
+        : 'text-xs text-foreground truncate';
+      labelEl.textContent = proj.label || proj.id;
+      if (proj.folderPath) {
+        attachTooltip(labelEl, proj.folderPath);
+      }
+      leftInfo.appendChild(labelEl);
+
+      if (proj.count > 0) {
+        const cntEl = document.createElement('span');
+        cntEl.className = 'text-[11px] font-mono tabular-nums text-muted-foreground opacity-75 shrink-0';
+        cntEl.textContent = String(proj.count);
+        leftInfo.appendChild(cntEl);
+      }
+
+      if (proj.isHidden) {
+        const tag = document.createElement('span');
+        tag.className =
+          'px-1.5 py-0.5 rounded text-[10px] font-medium bg-secondary text-muted-foreground shrink-0';
+        tag.textContent = t('已隐藏', 'Hidden');
+        leftInfo.appendChild(tag);
+      }
+
+      const actBtn = createActionButton(
+        proj.isHidden ? t('显示', 'Show') : t('隐藏', 'Hide'),
+        () => {
+          if (typeof ctx.setProjectHidden === 'function') {
+            ctx.setProjectHidden(proj.id, !proj.isHidden, proj.label || '', {
+              skipModalRefresh: true
+            });
+          }
+          syncHiddenProjectsSection();
+        },
+        proj.isHidden ? UI_ICONS.eye : UI_ICONS.eyeOff
+      );
+      actBtn.style.height = '24px';
+      actBtn.style.padding = '0 8px';
+      actBtn.style.fontSize = '11px';
+
+      itemRow.appendChild(leftInfo);
+      itemRow.appendChild(actBtn);
+      listBox.appendChild(itemRow);
+    }
+    if (prevScroll > 0) listBox.scrollTop = prevScroll;
+  }
+
+  function syncHiddenProjectsSection() {
+    const curHiddenIds = Array.isArray(ctx.state.hiddenProjectIds)
+      ? ctx.state.hiddenProjectIds
+      : [];
+    const curCount = curHiddenIds.length;
+    hiddenCountBadge.textContent =
+      curCount > 0
+        ? t(`${curCount} 个已隐藏`, `${curCount} hidden`)
+        : t('全部可见', 'All visible');
+    showAllHiddenBtn.style.display = curCount > 0 ? '' : 'none';
+    toggleManagerBtn.innerHTML = `<span class="shrink-0 inline-flex items-center">${
+      hiddenProjExpanded ? UI_ICONS.chevronUp : UI_ICONS.chevronDown
+    }</span><span>${escapeHtml(
+      hiddenProjExpanded ? t('收起', 'Collapse') : t('管理', 'Manage')
+    )}</span>`;
+    hiddenManagerWrap.style.display = hiddenProjExpanded ? 'flex' : 'none';
+    if (!hiddenProjExpanded) return;
+
+    const allProjects =
+      typeof ctx.getKnownSidebarProjects === 'function' ? ctx.getKnownSidebarProjects() : [];
+
+    // Rebuild search + list container cleanly while preserving input focus when typing
+    if (!hiddenListScrollBox || !hiddenManagerWrap.contains(hiddenListScrollBox)) {
+      hiddenManagerWrap.innerHTML = '';
+      if (allProjects.length >= 6) {
+        const searchInput = document.createElement('input');
+        searchInput.type = 'text';
+        searchInput.value = hiddenFilterQuery;
+        searchInput.placeholder = t('搜索项目名称…', 'Filter projects…');
+        searchInput.setAttribute('data-agyplus-role', 'hidden-projects-search');
+        searchInput.className =
+          'w-full h-7 px-2.5 text-xs rounded-lg border border-border bg-background text-foreground placeholder:text-muted-foreground outline-none focus:border-primary';
+        searchInput.addEventListener('input', (e) => {
+          hiddenFilterQuery = String(e.target.value || '');
+          window.__AGYPLUS_HIDDEN_PROJECTS_QUERY__ = hiddenFilterQuery;
+          if (hiddenListScrollBox) {
+            const latest =
+              typeof ctx.getKnownSidebarProjects === 'function'
+                ? ctx.getKnownSidebarProjects()
+                : [];
+            renderHiddenProjectsListItems(hiddenListScrollBox, latest);
+          }
+        });
+        hiddenManagerWrap.appendChild(searchInput);
+      }
+      hiddenListScrollBox = document.createElement('div');
+      hiddenListScrollBox.setAttribute('data-agyplus-role', 'hidden-projects-list-box');
+      hiddenListScrollBox.className =
+        'rounded-lg border border-border bg-background/60 p-1 flex flex-col gap-0.5 overflow-y-auto';
+      hiddenListScrollBox.style.maxHeight = '232px';
+      hiddenManagerWrap.appendChild(hiddenListScrollBox);
+    }
+
+    renderHiddenProjectsListItems(hiddenListScrollBox, allProjects);
+  }
+
+  syncHiddenProjectsSection();
 
   convoSec.card.appendChild(
     createRow(
@@ -2676,6 +2947,433 @@ function renderAgentTab(container) {
 
   sections.appendChild(guardSec.sec);
   sections.appendChild(soundSec.sec);
+
+  // === Official Lifecycle Hooks Section (P1-3) ===
+  const hooksUiState = (window.__AGYPLUS_HOOKS_UI_STATE__ = window.__AGYPLUS_HOOKS_UI_STATE__ || {
+    loading: false,
+    busy: false,
+    status: null,
+    message: '',
+    tone: 'muted',
+    fetchedAt: 0
+  });
+  const hooksHeaderPill = createCompactStatusPill(t('检测中…', 'Checking…'), 'muted', 'hooks-status-pill');
+  const hooksSec = createSection(t('官方生命周期增强', 'Lifecycle Hooks'), hooksHeaderPill);
+  hooksSec.sec.setAttribute('data-agyplus-role', 'host-hooks-section');
+
+  const syncHooksStatusUi = (metaEl) => {
+    if (isWebHost || isGatewayClient) {
+      hooksHeaderPill.textContent = t('由宿主机管理', 'Host managed');
+      return;
+    }
+    const st = hooksUiState.status;
+    let pillText = t('未启用', 'Off');
+    let pillTone = 'muted';
+    if (hooksUiState.busy) {
+      pillText = t('同步中…', 'Syncing…');
+      pillTone = 'info';
+    } else if (hooksUiState.tone === 'err' && hooksUiState.message) {
+      pillText = t('同步异常', 'Sync Error');
+      pillTone = 'danger';
+    } else if (st && st.corrupt) {
+      pillText = t('配置损坏', 'Config Error');
+      pillTone = 'danger';
+    } else if (st && (st.postCompactRehydrateInstalled || st.preToolSafetyHookInstalled)) {
+      const cnt =
+        (st.postCompactRehydrateInstalled ? 1 : 0) + (st.preToolSafetyHookInstalled ? 1 : 0);
+      pillText = t(`已同步 ${cnt} 项`, `Synced (${cnt})`);
+      pillTone = 'ok';
+    } else if (hooksUiState.loading && !st) {
+      pillText = t('检测中…', 'Checking…');
+      pillTone = 'muted';
+    }
+    const freshPill = createCompactStatusPill(pillText, pillTone, 'hooks-status-pill');
+    hooksHeaderPill.style.cssText = freshPill.style.cssText;
+    hooksHeaderPill.textContent = freshPill.textContent;
+
+    if (metaEl && metaEl.isConnected) {
+      if (hooksUiState.message) {
+        metaEl.textContent = hooksUiState.message;
+        metaEl.style.color =
+          hooksUiState.tone === 'err'
+            ? 'var(--agyplus-danger)'
+            : hooksUiState.tone === 'ok'
+            ? 'var(--agyplus-success)'
+            : 'var(--muted-foreground)';
+      } else if (st && st.corrupt) {
+        metaEl.textContent = t('检测到现有钩子配置文件格式异常，已保护未覆盖', 'Existing hook config malformed; left untouched');
+        metaEl.style.color = 'var(--agyplus-danger)';
+      } else if (st) {
+        const userCnt = Number(st.userHookCount) || 0;
+        const activeCnt =
+          (st.postCompactRehydrateInstalled ? 1 : 0) + (st.preToolSafetyHookInstalled ? 1 : 0);
+        metaEl.textContent =
+          activeCnt > 0
+            ? t(
+                `已安全同步 ${activeCnt} 项增强${userCnt > 0 ? ` · 保留 ${userCnt} 项自定义规则` : ''}`,
+                `${activeCnt} active${userCnt > 0 ? ` · ${userCnt} custom kept` : ''}`
+              )
+            : t(
+                `尚未启用增强${userCnt > 0 ? ` · 已有 ${userCnt} 项自定义规则` : ''}`,
+                `Inactive${userCnt > 0 ? ` · ${userCnt} custom hooks` : ''}`
+              );
+        metaEl.style.color = 'var(--muted-foreground)';
+      } else {
+        metaEl.textContent = t('正在检查本地同步状态…', 'Checking sync status…');
+        metaEl.style.color = 'var(--muted-foreground)';
+      }
+    }
+  };
+
+  if (isWebHost || isGatewayClient) {
+    syncHooksStatusUi(null);
+    hooksSec.card.appendChild(
+      createRow(t('官方生命周期增强', 'Lifecycle Hooks'), createHostControlledBadge())
+    );
+  } else {
+    const hooksMetaSpan = document.createElement('span');
+    hooksMetaSpan.setAttribute('data-agyplus-role', 'hooks-sync-meta');
+    hooksMetaSpan.style.cssText =
+      'font-size:11.5px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+
+    const triggerHooksSync = async (patchObj = {}) => {
+      if (Object.keys(patchObj).length > 0) {
+        ctx.persistState(patchObj, true);
+      }
+      if (typeof ctx.bridgeFetch !== 'function') return;
+      hooksUiState.busy = true;
+      hooksUiState.message = '';
+      hooksUiState.tone = 'muted';
+      syncHooksStatusUi(hooksMetaSpan);
+      try {
+        const resp = await ctx.bridgeFetch('/api/hooks/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            postCompactRehydrateEnabled: Boolean(ctx.state.postCompactRehydrateEnabled),
+            preToolSafetyHookEnabled: Boolean(ctx.state.preToolSafetyHookEnabled),
+            preToolSafetyHookMode: ctx.state.preToolSafetyHookMode || 'smart'
+          })
+        });
+        const data = await resp.json().catch(() => null);
+        if (resp.ok && data && data.ok !== false) {
+          hooksUiState.status = data.status || data;
+          hooksUiState.fetchedAt = Date.now();
+          hooksUiState.message = t('已实时同步至官方生命周期配置', 'Synced cleanly to host hooks');
+          hooksUiState.tone = 'ok';
+        } else {
+          hooksUiState.message =
+            (data && data.error) || t('同步失败，请稍后重试', 'Sync failed; try again');
+          hooksUiState.tone = 'err';
+        }
+      } catch {
+        hooksUiState.message = t('本地桥接服务暂不可用', 'Local bridge unavailable');
+        hooksUiState.tone = 'err';
+      } finally {
+        hooksUiState.busy = false;
+        syncHooksStatusUi(hooksMetaSpan);
+      }
+    };
+
+    const rehydrateRow = createRow(
+      t('压缩后自动恢复上下文', 'Auto-Rehydrate After Compaction'),
+      createSwitch(Boolean(ctx.state.postCompactRehydrateEnabled), (next) => {
+        triggerHooksSync({ postCompactRehydrateEnabled: next });
+      }),
+      t(
+        '会话触发自动压缩后，将近期目标与活跃文件摘要重新注入模型视野',
+        'Re-inject recent goals and active file summaries after automatic context compaction'
+      )
+    );
+    rehydrateRow.setAttribute('data-agyplus-role', 'hooks-rehydrate-row');
+    hooksSec.card.appendChild(rehydrateRow);
+
+    const safetyOn = Boolean(ctx.state.preToolSafetyHookEnabled);
+    const safetyRow = createRow(
+      t('工具安全审批护栏', 'Pre-Tool Safety Guardrail'),
+      createSwitch(safetyOn, (next) => {
+        triggerHooksSync({ preToolSafetyHookEnabled: next }).then(() => {
+          ctx.refreshModalControls();
+        });
+      }),
+      t(
+        '在终端命令或文件写入执行前自动校验高危操作，拦截破坏性指令并保护工作区边界',
+        'Validate shell and file-write calls before execution, blocking destructive commands and protecting workspace boundaries'
+      )
+    );
+    safetyRow.setAttribute('data-agyplus-role', 'hooks-safety-row');
+    hooksSec.card.appendChild(safetyRow);
+
+    if (safetyOn) {
+      const modeRow = createRow(
+        t('护栏执行模式', 'Guardrail Mode'),
+        createToggleGroup(
+          [
+            { value: 'smart', label: t('智能', 'Smart') },
+            { value: 'strict', label: t('严格', 'Strict') },
+            { value: 'guard_only', label: t('仅拦截', 'Guard Only') }
+          ],
+          ['smart', 'strict', 'guard_only'].includes(ctx.state.preToolSafetyHookMode)
+            ? ctx.state.preToolSafetyHookMode
+            : 'smart',
+          (nextMode) => {
+            triggerHooksSync({ preToolSafetyHookMode: nextMode });
+          },
+          'smart'
+        ),
+        t(
+          '智能模式自动放行只读与常规构建测试命令；严格模式仅放行只读；仅拦截模式只拦截高危操作',
+          'Smart allows read-only & standard build/test; Strict allows read-only; Guard Only blocks high-risk commands'
+        )
+      );
+      modeRow.setAttribute('data-agyplus-role', 'hooks-safety-mode-row');
+      hooksSec.card.appendChild(modeRow);
+    }
+
+    const syncBarWrap = document.createElement('div');
+    syncBarWrap.className = 'flex items-center gap-2 min-w-0';
+    syncBarWrap.appendChild(hooksMetaSpan);
+    const syncNowBtn = createActionButton(
+      t('立即同步', 'Sync Now'),
+      () => triggerHooksSync(),
+      UI_ICONS.refresh
+    );
+    syncNowBtn.setAttribute('data-agyplus-role', 'hooks-sync-btn');
+    syncBarWrap.appendChild(syncNowBtn);
+    hooksSec.card.appendChild(createRow(t('同步状态', 'Sync Status'), syncBarWrap));
+
+    syncHooksStatusUi(hooksMetaSpan);
+    if (!hooksUiState.loading && Date.now() - hooksUiState.fetchedAt > 12000 && typeof ctx.bridgeFetch === 'function') {
+      hooksUiState.loading = true;
+      ctx
+        .bridgeFetch('/api/hooks/status', { method: 'GET' })
+        .then((r) => (r && r.ok ? r.json() : null))
+        .then((d) => {
+          if (d) {
+            hooksUiState.status = d.status || d;
+            hooksUiState.fetchedAt = Date.now();
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          hooksUiState.loading = false;
+          syncHooksStatusUi(hooksMetaSpan);
+        });
+    }
+  }
+  sections.appendChild(hooksSec.sec);
+
+  // === Remote Webhook Notifications Section (P1-4) ===
+  const webhookUiState = (window.__AGYPLUS_WEBHOOK_UI_STATE__ = window.__AGYPLUS_WEBHOOK_UI_STATE__ || {
+    testing: false,
+    feedbackText: '',
+    feedbackTone: 'muted'
+  });
+  const webhookSec = createSection(t('长任务远程通知 (Webhook)', 'Remote Task Alerts (Webhook)'));
+  webhookSec.sec.setAttribute('data-agyplus-role', 'webhook-section');
+
+  if (isWebHost || isGatewayClient) {
+    webhookSec.card.appendChild(
+      createRow(t('长任务远程通知', 'Remote Task Alerts'), createHostControlledBadge())
+    );
+  } else {
+    const whEnabled = Boolean(ctx.state.webhookEnabled);
+    webhookSec.card.appendChild(
+      createRow(
+        t('启用远程通知推送', 'Enable Remote Alerts'),
+        createSwitch(whEnabled, (next) => ctx.updateSetting({ webhookEnabled: next })),
+        t(
+          '长任务完成、异常中断或出现待审批弹窗时，通过 Webhook 推送提醒至手机或群聊',
+          'Push alerts to your messaging channel when long tasks complete, fail, or need approval'
+        )
+      )
+    );
+
+    if (whEnabled) {
+      const curType = ['feishu', 'dingtalk', 'wecom', 'bark', 'custom'].includes(ctx.state.webhookType)
+        ? ctx.state.webhookType
+        : 'feishu';
+      const urlPlaceholders = {
+        feishu: 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
+        dingtalk: 'https://oapi.dingtalk.com/robot/send?access_token=...',
+        wecom: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...',
+        bark: 'https://api.day.app/<device_key>/',
+        custom: 'https://example.com/webhook'
+      };
+      webhookSec.card.appendChild(
+        createRow(
+          t('推送渠道', 'Channel'),
+          createToggleGroup(
+            [
+              { value: 'feishu', label: t('飞书', 'Feishu') },
+              { value: 'dingtalk', label: t('钉钉', 'DingTalk') },
+              { value: 'wecom', label: t('企微', 'WeCom') },
+              { value: 'bark', label: 'Bark' },
+              { value: 'custom', label: t('自定义', 'Custom') }
+            ],
+            curType,
+            (nextType) => ctx.updateSetting({ webhookType: nextType })
+          )
+        )
+      );
+
+      const urlInput = createCompactInput({
+        value: ctx.state.webhookUrl || '',
+        placeholder: urlPlaceholders[curType] || urlPlaceholders.custom,
+        widthPx: 268,
+        onSave: (val, sync) => ctx.persistState({ webhookUrl: val.trim() }, sync)
+      });
+      urlInput.setAttribute('data-agyplus-role', 'webhook-url-input');
+      webhookSec.card.appendChild(createRow(t('推送地址', 'Webhook URL'), urlInput));
+
+      const secretWrap = createPasswordInput({
+        value: ctx.state.webhookSecret || '',
+        placeholder: t('可选，用于签名校验', 'Optional signing secret'),
+        widthPx: 236,
+        onSave: (val, sync) => ctx.persistState({ webhookSecret: val.trim() }, sync)
+      });
+      secretWrap.setAttribute('data-agyplus-role', 'webhook-secret-input');
+      webhookSec.card.appendChild(
+        createRow(
+          t('签名密钥', 'Signing Secret'),
+          secretWrap,
+          t(
+            '飞书/钉钉机器人安全设置中的加签密钥，或自定义通道请求签名密钥',
+            'Optional signing secret for Feishu/DingTalk security verification or custom HMAC signature'
+          )
+        )
+      );
+
+      const curEvents = {
+        complete: ctx.state.webhookEvents?.complete !== false,
+        error: ctx.state.webhookEvents?.error !== false,
+        approval: ctx.state.webhookEvents?.approval !== false
+      };
+      const eventsWrap = document.createElement('div');
+      eventsWrap.setAttribute('data-agyplus-role', 'webhook-events-group');
+      eventsWrap.className = 'inline-flex items-center gap-1.5 flex-wrap';
+      for (const [evKey, zhLbl, enLbl] of [
+        ['complete', '任务完成', 'Complete'],
+        ['error', '异常中断', 'Error'],
+        ['approval', '等待审批', 'Approval']
+      ]) {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.setAttribute('data-agyplus-webhook-event', evKey);
+        const renderPillStyle = (on) => {
+          pill.setAttribute('aria-pressed', String(on));
+          pill.style.cssText = `height:26px;padding:0 10px;border-radius:7px;font-size:11.5px;font-weight:${
+            on ? '600' : '500'
+          };border:1px solid ${
+            on ? 'color-mix(in srgb,var(--agyplus-accent) 42%,transparent)' : 'var(--border)'
+          };background:${
+            on ? 'color-mix(in srgb,var(--agyplus-accent) 14%,transparent)' : 'transparent'
+          };color:${
+            on ? 'var(--agyplus-accent)' : 'var(--muted-foreground)'
+          };cursor:pointer;outline:none;transition:all 120ms ease;`;
+        };
+        pill.textContent = t(zhLbl, enLbl);
+        renderPillStyle(curEvents[evKey]);
+        pill.addEventListener('click', (e) => {
+          e.preventDefault();
+          const nextOn = !(ctx.state.webhookEvents?.[evKey] !== false);
+          ctx.persistState({ webhookEvents: { [evKey]: nextOn } }, true);
+          renderPillStyle(nextOn);
+        });
+        eventsWrap.appendChild(pill);
+      }
+      webhookSec.card.appendChild(createRow(t('触发事件', 'Trigger Events'), eventsWrap));
+
+      webhookSec.card.appendChild(
+        createRow(
+          t('附带局域网快捷链接', 'Attach LAN Quick Link'),
+          createSwitch(Boolean(ctx.state.webhookIncludeGatewayLink), (next) =>
+            ctx.updateSetting({ webhookIncludeGatewayLink: next })
+          ),
+          t(
+            '开启跨端局域网访问时，在推送消息中附带直达对应会话的链接（自动剥离令牌）',
+            'Include a token-free LAN deep link to open the conversation directly when LAN access is active'
+          )
+        )
+      );
+
+      const testWrap = document.createElement('div');
+      testWrap.className = 'flex items-center gap-2 min-w-0';
+      const testMsg = document.createElement('span');
+      testMsg.setAttribute('data-agyplus-role', 'webhook-test-status');
+      testMsg.style.cssText =
+        'font-size:11.5px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted-foreground);';
+      if (webhookUiState.feedbackText) {
+        testMsg.textContent = webhookUiState.feedbackText;
+        testMsg.style.color =
+          webhookUiState.feedbackTone === 'ok'
+            ? 'var(--agyplus-success)'
+            : webhookUiState.feedbackTone === 'err'
+            ? 'var(--agyplus-danger)'
+            : 'var(--muted-foreground)';
+      }
+
+      const testLabel = t('发送测试通知', 'Send Test');
+      const testBtn = createActionButton(testLabel, async () => {
+        if (webhookUiState.testing) return;
+        const urlVal = String(ctx.state.webhookUrl || '').trim();
+        if (!urlVal) {
+          webhookUiState.feedbackText = t('请先填写有效的推送地址', 'Enter a valid webhook URL first');
+          webhookUiState.feedbackTone = 'err';
+          testMsg.textContent = webhookUiState.feedbackText;
+          testMsg.style.color = 'var(--agyplus-danger)';
+          return;
+        }
+        webhookUiState.testing = true;
+        testBtn.disabled = true;
+        testMsg.textContent = t('正在发送测试…', 'Sending test…');
+        testMsg.style.color = 'var(--muted-foreground)';
+        try {
+          if (typeof ctx.bridgeFetch !== 'function') throw new Error('Bridge unavailable');
+          const resp = await ctx.bridgeFetch('/api/webhook/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              webhookType: ctx.state.webhookType || 'feishu',
+              webhookUrl: urlVal,
+              webhookSecret: ctx.state.webhookSecret || '',
+              webhookIncludeGatewayLink: Boolean(ctx.state.webhookIncludeGatewayLink)
+            })
+          });
+          const data = await resp.json().catch(() => null);
+          if (resp.ok && data && data.ok) {
+            const msSuffix = Number(data.latencyMs) > 0 ? ` (${Math.round(data.latencyMs)}ms)` : '';
+            webhookUiState.feedbackText = t(`发送成功${msSuffix}`, `Delivered${msSuffix}`);
+            webhookUiState.feedbackTone = 'ok';
+            flashActionButtonState(testBtn, t('已送达', 'Sent'), testLabel, false, 1800);
+          } else {
+            throw new Error((data && data.error) || `HTTP ${resp.status}`);
+          }
+        } catch (err) {
+          const msg = (err && err.message) || String(err);
+          webhookUiState.feedbackText = t(`发送失败: ${msg}`, `Failed: ${msg}`);
+          webhookUiState.feedbackTone = 'err';
+          flashActionButtonState(testBtn, t('发送失败', 'Failed'), testLabel, true, 2000);
+        } finally {
+          webhookUiState.testing = false;
+          if (testBtn.isConnected) testBtn.disabled = false;
+          if (testMsg.isConnected) {
+            testMsg.textContent = webhookUiState.feedbackText;
+            testMsg.style.color =
+              webhookUiState.feedbackTone === 'ok'
+                ? 'var(--agyplus-success)'
+                : 'var(--agyplus-danger)';
+          }
+        }
+      });
+      testBtn.setAttribute('data-agyplus-role', 'webhook-test-btn');
+      testWrap.appendChild(testMsg);
+      testWrap.appendChild(testBtn);
+      webhookSec.card.appendChild(createRow(t('连通性测试', 'Test Notification'), testWrap));
+    }
+  }
+  sections.appendChild(webhookSec.sec);
+
   container.appendChild(outer);
 }
 
@@ -3810,9 +4508,9 @@ function getTestedHostVersion(diagData) {
   const raw = String(
     (diagData && diagData.testedHostVersion) ||
       (window.__AGYPLUS_BOOTSTRAP__ && window.__AGYPLUS_BOOTSTRAP__.testedHostVersion) ||
-      '2.38.0'
+      '2.39.0'
   ).trim();
-  return raw.replace(/^v/i, '') || '2.38.0';
+  return raw.replace(/^v/i, '') || '2.39.0';
 }
 
 function formatGraduatedVersionTag(rawSince) {
@@ -4123,6 +4821,199 @@ function renderLabsTab(container) {
 
   sections.appendChild(labsSec.sec);
 
+  // === Experimental Transparent Context Window Cap Tuning (P2-3) ===
+  const isRemoteHost = ctx.hostMode === 'web' || Boolean(window.__AGYPLUS_GATEWAY_ACTIVE__);
+  const proxyUiState = (window.__AGYPLUS_CONTEXT_PROXY_UI_STATE__ =
+    window.__AGYPLUS_CONTEXT_PROXY_UI_STATE__ || {
+      loading: false,
+      busy: false,
+      status: null,
+      error: '',
+      fetchedAt: 0
+    });
+  const proxyBadge = createCompactStatusPill(t('已关闭', 'Off'), 'muted', 'context-proxy-status-pill');
+  const proxySec = createSection(
+    t('透明上下文上限调节（实验）', 'Context Window Cap Tuning (Beta)'),
+    proxyBadge
+  );
+  proxySec.sec.setAttribute('data-agyplus-role', 'context-proxy-section');
+
+  const syncContextProxyUi = (detailEl) => {
+    if (isRemoteHost) {
+      proxyBadge.textContent = t('由宿主机管理', 'Host managed');
+      return;
+    }
+    const st = proxyUiState.status;
+    let txt = t('已关闭', 'Off');
+    let tone = 'muted';
+    if (proxyUiState.busy) {
+      txt = t('切换中…', 'Updating…');
+      tone = 'info';
+    } else if (st && st.circuitBroken) {
+      txt = t('已自动熔断', 'Circuit Tripped');
+      tone = 'warn';
+    } else if (st && st.running) {
+      txt = t('运行中', 'Running');
+      tone = 'ok';
+    } else if (proxyUiState.error) {
+      txt = t('未就绪', 'Unavailable');
+      tone = 'danger';
+    }
+    const fresh = createCompactStatusPill(txt, tone, 'context-proxy-status-pill');
+    proxyBadge.style.cssText = fresh.style.cssText;
+    proxyBadge.textContent = fresh.textContent;
+
+    if (detailEl && detailEl.isConnected) {
+      if (proxyUiState.error) {
+        detailEl.textContent = proxyUiState.error;
+        detailEl.style.color = 'var(--agyplus-danger)';
+      } else if (st && st.circuitBroken) {
+        detailEl.textContent = t(
+          '上游连续异常已自动熔断回退，当前对话不受影响',
+          'Auto-bypassed after consecutive upstream failures; chats remain unaffected'
+        );
+        detailEl.style.color = 'var(--agyplus-warning)';
+      } else if (st && st.running) {
+        const totalReq = Number(st.stats?.totalRequests) || 0;
+        const rewritten = Number(st.stats?.rewrittenModelsCalls) || 0;
+        detailEl.textContent = t(
+          `本机安全转发运行中 · 已调节 ${rewritten} 次模型配置（共透传 ${totalReq} 次请求）`,
+          `Local forwarder active · ${rewritten} model configs tuned (${totalReq} requests)`
+        );
+        detailEl.style.color = 'var(--agyplus-success)';
+      } else {
+        detailEl.textContent = t(
+          '默认关闭；仅按需调节自动压缩触发上限，异常时自动回退',
+          'Off by default; adjusts auto-compaction threshold safely with automatic fallback'
+        );
+        detailEl.style.color = 'var(--muted-foreground)';
+      }
+    }
+  };
+
+  if (isRemoteHost) {
+    syncContextProxyUi(null);
+    proxySec.card.appendChild(
+      createRow(t('透明上下文上限调节', 'Context Window Cap Tuning'), createHostControlledBadge())
+    );
+  } else {
+    const proxyDetailSpan = document.createElement('span');
+    proxyDetailSpan.setAttribute('data-agyplus-role', 'context-proxy-detail');
+    proxyDetailSpan.style.cssText =
+      'font-size:11.5px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+
+    const toggleContextProxy = async (enabled, maxTokensVal) => {
+      if (typeof ctx.bridgeFetch !== 'function') return;
+      proxyUiState.busy = true;
+      proxyUiState.error = '';
+      syncContextProxyUi(proxyDetailSpan);
+      try {
+        const resp = await ctx.bridgeFetch('/api/context-proxy/toggle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enabled: Boolean(enabled),
+            maxTokens: Number(maxTokensVal) || Number(ctx.state.contextThresholdMaxTokens) || 524288
+          })
+        });
+        const data = await resp.json().catch(() => null);
+        if (resp.ok && data && data.ok !== false) {
+          proxyUiState.status = data.status || data;
+          proxyUiState.fetchedAt = Date.now();
+          const effectiveRunning = Boolean(proxyUiState.status?.running ?? enabled);
+          ctx.persistState(
+            {
+              contextThresholdProxyEnabled: effectiveRunning,
+              contextThresholdMaxTokens:
+                Number(proxyUiState.status?.maxTokens) || Number(maxTokensVal) || 524288
+            },
+            true
+          );
+        } else {
+          proxyUiState.error =
+            (data && data.error) || t('启动失败，上游服务暂不可达', 'Failed to start; upstream unreachable');
+          if (enabled) {
+            ctx.persistState({ contextThresholdProxyEnabled: false }, true);
+          }
+        }
+      } catch {
+        proxyUiState.error = t('本地桥接服务暂不可用', 'Local bridge unavailable');
+      } finally {
+        proxyUiState.busy = false;
+        syncContextProxyUi(proxyDetailSpan);
+        ctx.refreshModalControls();
+      }
+    };
+
+    const proxyOn = Boolean(ctx.state.contextThresholdProxyEnabled);
+    const proxyEnableRow = createRow(
+      t('启用透明上下文上限调节', 'Enable Context Cap Tuning'),
+      createSwitch(proxyOn, (next) => {
+        toggleContextProxy(next, ctx.state.contextThresholdMaxTokens || 524288);
+      }),
+      t(
+        '通过本机安全转发按设定值延后或提前自动压缩时机，默认关闭；遇到连续上游异常时自动熔断停机并恢复直连',
+        'Tunes when auto-compaction triggers through a local safe forwarder (off by default); automatically trips and falls back on upstream errors'
+      )
+    );
+    proxyEnableRow.setAttribute('data-agyplus-role', 'context-proxy-toggle-row');
+    proxySec.card.appendChild(proxyEnableRow);
+
+    const fmtCapTokens = (v) => (v >= 983040 ? '983K' : `${Math.round(v / 1024)}K`);
+    const curCap = Number(ctx.state.contextThresholdMaxTokens) || 524288;
+    const capRow = createRow(
+      t('上下文上限阈值', 'Context Cap Threshold'),
+      createStepperControl({
+        value: curCap,
+        defaultValue: 524288,
+        min: 262144,
+        max: 983040,
+        step: 65536,
+        formatValue: fmtCapTokens,
+        onChange: (nextVal) => {
+          ctx.persistState({ contextThresholdMaxTokens: nextVal }, true);
+          if (ctx.state.contextThresholdProxyEnabled || proxyUiState.status?.running) {
+            toggleContextProxy(true, nextVal);
+          }
+        }
+      }),
+      t(
+        '可调范围 256K – 983K tokens（默认 512K），调高可延长单轮深度推理上下文保留量',
+        'Adjustable from 256K to 983K tokens (default 512K) to tune context retention before compaction'
+      )
+    );
+    capRow.setAttribute('data-agyplus-role', 'context-proxy-cap-row');
+    proxySec.card.appendChild(capRow);
+
+    const proxyStatusRow = createRow(t('运行状态', 'Runtime Status'), proxyDetailSpan);
+    proxySec.card.appendChild(proxyStatusRow);
+    syncContextProxyUi(proxyDetailSpan);
+
+    if (
+      !proxyUiState.loading &&
+      Date.now() - proxyUiState.fetchedAt > 10000 &&
+      typeof ctx.bridgeFetch === 'function'
+    ) {
+      proxyUiState.loading = true;
+      ctx
+        .bridgeFetch('/api/context-proxy/status', { method: 'GET' })
+        .then((r) => (r && r.ok ? r.json() : null))
+        .then((d) => {
+          if (d) {
+            proxyUiState.status = d.status || d;
+            proxyUiState.fetchedAt = Date.now();
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          proxyUiState.loading = false;
+          syncContextProxyUi(proxyDetailSpan);
+        });
+    }
+  }
+
+  sections.appendChild(proxySec.sec);
+
   if (graduatedLabFeatures.length > 0) {
     const gradSec = document.createElement('div');
     gradSec.setAttribute('data-agyplus-role', 'graduated-labs-section');
@@ -4253,6 +5144,7 @@ function applyHostSettingsSnapshotToState(settingsObj, { clearApiKey = false } =
   delete patch.lanGatewayToken;
   if (!clearApiKey) {
     delete patch.promptOptimizerApiKey;
+    delete patch.webhookSecret;
   }
   ctx.persistState(patch, false);
   if (typeof ctx.applyTypographyStyles === 'function') {
@@ -4338,10 +5230,26 @@ function formatDiagnosticsMarkdown(diag) {
         : 'direct';
     lines.push(`- **Network Proxy**: ${pxDesc}`);
   }
+  const foreignWarn = d.foreignBrowserWarning || cdp.foreignBrowserWarning || '';
+  if (foreignWarn) {
+    lines.push(`- **CDP Port Warning**: ${String(foreignWarn)}`);
+  }
   lines.push(
     `- **AutoStart**: supported=${Boolean(auto.supported)} · enabled=${Boolean(auto.enabled)}`,
     `- **LAN Gateway**: enabled=${Boolean(gw.enabled)} · port=${gw.port ?? 'N/A'}`,
-    `- **Settings**: lang=${cfg.language || ''}, font=${cfg.fontSize || ''}/${cfg.codeFontSize || ''}, color=${cfg.colorMode || 'off'}, autoCheck=${cfg.autoCheckUpdate !== false}, autoInstall=${Boolean(cfg.autoInstallUpdate)}`,
+    `- **Settings**: lang=${cfg.language || ''}, font=${cfg.fontSize || ''}/${cfg.codeFontSize || ''}, color=${cfg.colorMode || 'off'}, autoCheck=${cfg.autoCheckUpdate !== false}, autoInstall=${Boolean(cfg.autoInstallUpdate)}`
+  );
+  if (Array.isArray(d.checks) && d.checks.length > 0) {
+    lines.push('', '### Config Doctor Checks');
+    for (const chk of d.checks) {
+      if (!chk || typeof chk !== 'object') continue;
+      const stTag = String(chk.status || 'info').toUpperCase();
+      const title = chk.label || chk.name || chk.title || chk.id || 'Check';
+      const detail = chk.summary || chk.message || chk.detail || '';
+      lines.push(`- [${stTag}] **${title}**: ${detail}`);
+    }
+  }
+  lines.push(
     '',
     `### Bridge Log (${Number(log.sizeBytes) || 0} B)`,
     '```text',
@@ -4572,18 +5480,207 @@ function buildBackupDiagnosticsSection(isRemoteHost) {
     )
   );
 
+  const diagDoctorState = (window.__AGYPLUS_DIAG_DOCTOR_STATE__ =
+    window.__AGYPLUS_DIAG_DOCTOR_STATE__ || {
+      loading: false,
+      data: null,
+      fetchedAt: 0,
+      error: ''
+    });
+
+  const doctorBox = document.createElement('div');
+  doctorBox.setAttribute('data-agyplus-role', 'diagnostics-doctor-panel');
+  doctorBox.className = 'px-3 pb-3 pt-1 flex flex-col gap-1.5';
+
+  const normalizeDoctorChecks = (diagData) => {
+    if (!diagData || typeof diagData !== 'object') return [];
+    if (Array.isArray(diagData.checks) && diagData.checks.length > 0) {
+      return diagData.checks.map((c) => ({
+        id: String(c.id || ''),
+        label: String(c.label || c.name || c.title || c.id || ''),
+        status: String(c.status || 'info').toLowerCase(),
+        summary: String(c.summary || c.message || c.detail || ''),
+        hint: String(c.suggestion || c.hint || c.remediation || '')
+      }));
+    }
+    // Synthesize deterministic checks cleanly if bridge returns legacy diagnostics shape
+    const out = [];
+    const cdp = diagData.cdp || {};
+    const foreignWarn = diagData.foreignBrowserWarning || cdp.foreignBrowserWarning || '';
+    out.push({
+      id: 'cdp',
+      label: t('客户端调试连接', 'Desktop Debug Link'),
+      status: foreignWarn ? 'warn' : cdp.connected ? 'ok' : 'warn',
+      summary: foreignWarn
+        ? t('目标端口被其他浏览器占用', 'Port occupied by another browser')
+        : cdp.connected
+        ? t(`已连接端口 ${cdp.activePort || cdp.configuredPort}（${Number(cdp.windowCount) || 0} 窗口）`, `Connected :${cdp.activePort || cdp.configuredPort} (${Number(cdp.windowCount) || 0} windows)`)
+        : t('当前未检测到客户端连接', 'Not connected to desktop client'),
+      hint: String(foreignWarn || '')
+    });
+    const px = diagData.proxy;
+    if (px) {
+      out.push({
+        id: 'proxy',
+        label: t('代理与回环安全', 'Proxy & Loopback'),
+        status: px.activeProxyUrl && px.reachable === false ? 'warn' : 'ok',
+        summary: px.activeProxyUrl
+          ? px.reachable === false
+            ? t('代理地址当前不可达', 'Configured proxy unreachable')
+            : t('代理连通正常，本机回环直连', 'Proxy reachable, loopback bypassed')
+          : t('直连模式正常', 'Direct connection active'),
+        hint: ''
+      });
+    }
+    const bin = diagData.binary || {};
+    out.push({
+      id: 'binary',
+      label: t('宿主程序定位', 'Host Executable'),
+      status: bin.found ? 'ok' : 'warn',
+      summary: bin.found ? t('已定位官方客户端路径', 'Host executable located') : t('未自动定位客户端路径', 'Host executable not found'),
+      hint: ''
+    });
+    return out;
+  };
+
+  const renderDoctorPanel = () => {
+    if (!doctorBox.isConnected) return;
+    doctorBox.textContent = '';
+
+    if (diagDoctorState.loading && !diagDoctorState.data) {
+      const ld = document.createElement('div');
+      ld.className = 'text-xs text-muted-foreground py-1';
+      ld.textContent = t('正在运行环境健康体检…', 'Running deterministic environment checks…');
+      doctorBox.appendChild(ld);
+      return;
+    }
+
+    if (diagDoctorState.error && !diagDoctorState.data) {
+      const err = document.createElement('div');
+      err.className = 'text-xs text-muted-foreground py-1';
+      err.textContent = diagDoctorState.error;
+      doctorBox.appendChild(err);
+      return;
+    }
+
+    const d = diagDoctorState.data;
+    if (!d) return;
+
+    const foreignWarn = d.foreignBrowserWarning || d.cdp?.foreignBrowserWarning || '';
+    if (foreignWarn) {
+      const warnBar = document.createElement('div');
+      warnBar.setAttribute('data-agyplus-role', 'diagnostics-foreign-browser-warning');
+      warnBar.style.cssText =
+        'display:flex;align-items:center;gap:7px;padding:7px 10px;border-radius:8px;font-size:11.5px;border:1px solid color-mix(in srgb,var(--agyplus-warning) 36%,transparent);background:color-mix(in srgb,var(--agyplus-warning) 11%,transparent);color:var(--agyplus-warning);';
+      warnBar.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span></span>`;
+      if (warnBar.lastElementChild) warnBar.lastElementChild.textContent = String(foreignWarn);
+      doctorBox.appendChild(warnBar);
+    }
+
+    const checks = normalizeDoctorChecks(d);
+    if (checks.length === 0) return;
+
+    const listEl = document.createElement('div');
+    listEl.setAttribute('data-agyplus-role', 'diagnostics-checks-list');
+    listEl.className = 'rounded-lg border border-border bg-background/60 divide-y divide-border overflow-hidden';
+
+    for (const item of checks) {
+      const row = document.createElement('div');
+      row.setAttribute('data-agyplus-doctor-check', item.id || 'item');
+      row.className = 'flex items-center justify-between gap-2 px-2.5 py-1.5';
+
+      const st = item.status;
+      const dotColor =
+        st === 'ok' || st === 'pass'
+          ? 'var(--agyplus-success)'
+          : st === 'warn' || st === 'warning'
+          ? 'var(--agyplus-warning)'
+          : st === 'error' || st === 'fail'
+          ? 'var(--agyplus-danger)'
+          : 'var(--muted-foreground)';
+
+      const left = document.createElement('div');
+      left.className = 'flex items-center gap-2 min-w-0';
+      const dot = document.createElement('span');
+      dot.style.cssText = `width:7px;height:7px;border-radius:9999px;background:${dotColor};flex-shrink:0;`;
+      const nameEl = document.createElement('span');
+      nameEl.className = 'text-xs font-medium text-foreground truncate';
+      nameEl.textContent = item.label;
+      left.appendChild(dot);
+      left.appendChild(nameEl);
+      if (item.hint) {
+        left.appendChild(createInfoIcon(item.hint));
+      }
+
+      const right = document.createElement('span');
+      right.className = 'text-[11.5px] text-muted-foreground truncate text-right';
+      right.style.maxWidth = '56%';
+      right.textContent = item.summary;
+      if (item.summary && item.summary.length > 32) {
+        attachTooltip(right, item.summary);
+      }
+
+      row.appendChild(left);
+      row.appendChild(right);
+      listEl.appendChild(row);
+    }
+    doctorBox.appendChild(listEl);
+  };
+
+  const fetchDoctorDiagnostics = async (force = false) => {
+    if (typeof ctx.bridgeFetch !== 'function') return null;
+    if (!force && diagDoctorState.data && Date.now() - diagDoctorState.fetchedAt < 15000) {
+      return diagDoctorState.data;
+    }
+    diagDoctorState.loading = true;
+    diagDoctorState.error = '';
+    renderDoctorPanel();
+    try {
+      const resp = await ctx.bridgeFetch('/api/host/diagnostics', { method: 'GET' });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data || data.ok === false) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      diagDoctorState.data = data;
+      diagDoctorState.fetchedAt = Date.now();
+      diagDoctorState.error = '';
+      return data;
+    } catch (err) {
+      diagDoctorState.error = (err && err.message) || t('体检获取失败', 'Health check failed');
+      return null;
+    } finally {
+      diagDoctorState.loading = false;
+      renderDoctorPanel();
+    }
+  };
+
+  const diagRight = document.createElement('div');
+  diagRight.className = 'inline-flex items-center gap-1.5';
+
+  const recheckBtn = createActionButton(
+    t('重新体检', 'Recheck'),
+    async () => {
+      if (backupDiagUiState.busy) return;
+      recheckBtn.disabled = true;
+      try {
+        const d = await fetchDoctorDiagnostics(true);
+        if (d) setBackupDiagStatus(t('已完成最新环境体检', 'Health check refreshed'), 'ok');
+      } finally {
+        if (recheckBtn.isConnected) recheckBtn.disabled = false;
+      }
+    },
+    UI_ICONS.refresh
+  );
+  recheckBtn.setAttribute('data-agyplus-role', 'diagnostics-recheck-btn');
+
   const diagLabel = t('复制诊断报告', 'Copy Diagnostics');
   const diagBtn = createActionButton(diagLabel, async () => {
     if (backupDiagUiState.busy) return;
     backupDiagUiState.busy = true;
     diagBtn.disabled = true;
     try {
-      if (typeof ctx.bridgeFetch !== 'function') throw new Error('Bridge unavailable');
-      const resp = await ctx.bridgeFetch('/api/host/diagnostics', { method: 'GET' });
-      const data = await resp.json().catch(() => null);
-      if (!resp.ok || !data || data.ok === false) {
-        throw new Error((data && data.error) || `HTTP ${resp.status}`);
-      }
+      const data = await fetchDoctorDiagnostics(true);
+      if (!data) throw new Error(diagDoctorState.error || 'Diagnostics unavailable');
       const md = formatDiagnosticsMarkdown(data);
       const copied = await copyTextWithFallback(md);
       if (!copied) throw new Error(t('剪贴板写入被拒绝', 'Clipboard write denied'));
@@ -4600,13 +5697,24 @@ function buildBackupDiagnosticsSection(isRemoteHost) {
   });
   diagBtn.setAttribute('data-agyplus-role', 'diagnostics-copy-btn');
 
+  diagRight.appendChild(recheckBtn);
+  diagRight.appendChild(diagBtn);
+
   backupSec.card.appendChild(
     createRow(
-      t('运行诊断报告', 'Diagnostics Report'),
-      diagBtn,
-      t('复制已脱敏的环境状态与近期桥接日志摘要', 'Copy redacted runtime status & recent bridge log')
+      t('环境体检与诊断报告', 'Health Checks & Diagnostics'),
+      diagRight,
+      t('检查网络代理、调试端口占用、生命周期钩子与凭据状态，并支持一键复制脱敏报告', 'Check proxy, debug port occupancy, hooks, and credentials; copy redacted report with one click')
     )
   );
+  backupSec.card.appendChild(doctorBox);
+
+  setTimeout(() => {
+    renderDoctorPanel();
+    if (!diagDoctorState.data || Date.now() - diagDoctorState.fetchedAt > 20000) {
+      fetchDoctorDiagnostics(false);
+    }
+  }, 0);
 
   return backupSec.sec;
 }
@@ -5285,6 +6393,142 @@ function renderSystemTab(container) {
   updSec.card.setAttribute('data-agyplus-role', 'software-update-slot');
   renderSoftwareUpdateCardRows(updSec.card);
 
+  // === Official Companion Sidebar Plugin (P2-4) ===
+  const sidecarUiState = (window.__AGYPLUS_SIDECAR_UI_STATE__ =
+    window.__AGYPLUS_SIDECAR_UI_STATE__ || {
+      loading: false,
+      busy: false,
+      status: null,
+      error: '',
+      fetchedAt: 0
+    });
+  const sidecarPill = createCompactStatusPill(t('检测中…', 'Checking…'), 'muted', 'sidecar-status-pill');
+  const sidecarSec = createSection(t('官方侧边栏伴侣插件', 'Companion Sidebar Plugin'), sidecarPill);
+  sidecarSec.sec.setAttribute('data-agyplus-role', 'native-sidecar-section');
+
+  if (isWebOrGw) {
+    sidecarPill.textContent = t('由宿主机管理', 'Host managed');
+    sidecarSec.card.appendChild(
+      createRow(t('官方侧边栏伴侣插件', 'Companion Sidebar Plugin'), createHostControlledBadge())
+    );
+  } else {
+    const sidecarCtrlSlot = document.createElement('div');
+    sidecarCtrlSlot.className = 'inline-flex items-center gap-1.5 flex-wrap justify-end';
+
+    const renderSidecarControls = () => {
+      if (!sidecarCtrlSlot.isConnected) return;
+      sidecarCtrlSlot.textContent = '';
+      const st = sidecarUiState.status;
+      const installed = Boolean(st && st.installed);
+      const needsUpdate = Boolean(installed && st.matchesCurrentVersion === false);
+
+      let pText = t('未安装', 'Not Installed');
+      let pTone = 'muted';
+      if (sidecarUiState.busy) {
+        pText = t('处理中…', 'Working…');
+        pTone = 'info';
+      } else if (sidecarUiState.error) {
+        pText = t('操作失败', 'Failed');
+        pTone = 'danger';
+      } else if (installed) {
+        const verStr = st.installedVersion ? ` v${st.installedVersion}` : '';
+        pText = needsUpdate ? t(`需更新${verStr}`, `Outdated${verStr}`) : t(`已安装${verStr}`, `Installed${verStr}`);
+        pTone = needsUpdate ? 'warn' : 'ok';
+      } else if (sidecarUiState.loading && !st) {
+        pText = t('检测中…', 'Checking…');
+        pTone = 'muted';
+      }
+      const fresh = createCompactStatusPill(pText, pTone, 'sidecar-status-pill');
+      sidecarPill.style.cssText = fresh.style.cssText;
+      sidecarPill.textContent = fresh.textContent;
+
+      const runSidecarAction = async (endpoint) => {
+        if (sidecarUiState.busy || typeof ctx.bridgeFetch !== 'function') return;
+        sidecarUiState.busy = true;
+        sidecarUiState.error = '';
+        renderSidecarControls();
+        try {
+          const resp = await ctx.bridgeFetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}'
+          });
+          const data = await resp.json().catch(() => null);
+          if (resp.ok && data && data.ok !== false) {
+            sidecarUiState.status = data.status || data;
+            sidecarUiState.fetchedAt = Date.now();
+          } else {
+            sidecarUiState.error = (data && data.error) || `HTTP ${resp.status}`;
+          }
+        } catch {
+          sidecarUiState.error = t('桥接服务不可用', 'Bridge unavailable');
+        } finally {
+          sidecarUiState.busy = false;
+          renderSidecarControls();
+        }
+      };
+
+      if (!installed) {
+        const instBtn = createActionButton(t('一键安装', 'Install'), () =>
+          runSidecarAction('/api/sidecar/install')
+        );
+        instBtn.setAttribute('data-agyplus-role', 'sidecar-install-btn');
+        instBtn.disabled = sidecarUiState.busy;
+        sidecarCtrlSlot.appendChild(instBtn);
+      } else {
+        if (needsUpdate) {
+          const updBtn = createActionButton(t('更新插件', 'Update'), () =>
+            runSidecarAction('/api/sidecar/install')
+          );
+          updBtn.setAttribute('data-agyplus-role', 'sidecar-update-btn');
+          updBtn.disabled = sidecarUiState.busy;
+          sidecarCtrlSlot.appendChild(updBtn);
+        }
+        const uninstBtn = createActionButton(t('卸载', 'Uninstall'), () =>
+          runSidecarAction('/api/sidecar/uninstall')
+        );
+        uninstBtn.setAttribute('data-agyplus-role', 'sidecar-uninstall-btn');
+        uninstBtn.disabled = sidecarUiState.busy;
+        sidecarCtrlSlot.appendChild(uninstBtn);
+      }
+    };
+
+    sidecarSec.card.appendChild(
+      createRow(
+        t('原生侧边栏与辅栏伴侣面板', 'Native Sidebar & Aux Companion Panel'),
+        sidecarCtrlSlot,
+        t(
+          '以官方插件形态在侧边栏与辅栏提供只读连接、配额与会话状态概览，不侵入客户端本体',
+          'Registers a read-only native companion panel in the sidebar and auxiliary pane for connection, quota, and session status'
+        )
+      )
+    );
+    setTimeout(() => {
+      renderSidecarControls();
+      if (
+        !sidecarUiState.loading &&
+        Date.now() - sidecarUiState.fetchedAt > 15000 &&
+        typeof ctx.bridgeFetch === 'function'
+      ) {
+        sidecarUiState.loading = true;
+        ctx
+          .bridgeFetch('/api/sidecar/status', { method: 'GET' })
+          .then((r) => (r && r.ok ? r.json() : null))
+          .then((d) => {
+            if (d) {
+              sidecarUiState.status = d.status || d;
+              sidecarUiState.fetchedAt = Date.now();
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            sidecarUiState.loading = false;
+            renderSidecarControls();
+          });
+      }
+    }, 0);
+  }
+
   const backupSecEl = buildBackupDiagnosticsSection(isWebOrGw);
 
   const compareSec = createSection(t('原生界面对比', 'Native UI Comparison'));
@@ -5308,6 +6552,7 @@ function renderSystemTab(container) {
   sections.appendChild(cacheSec.sec);
   sections.appendChild(startupNetSecEl);
   sections.appendChild(updSec.sec);
+  sections.appendChild(sidecarSec.sec);
   sections.appendChild(backupSecEl);
   sections.appendChild(compareSec.sec);
 

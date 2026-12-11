@@ -20,6 +20,8 @@ const {
 
 const VAULT_FILE = path.join(CONFIG_DIR, 'accounts.json');
 const VAULT_KEY_FILE = path.join(CONFIG_DIR, '.vault-key');
+const OAUTH_RECOVERY_FILE = path.join(CONFIG_DIR, '.oauth-recovery.enc');
+const DEFAULT_TOS_APPEAL_URL = 'https://forms.gle/hGzM9MEUv2azZsrb9';
 
 const CONSUMER_CRED_MASKED = [
   29, 46, 43, 60, 38, 37, 169, 192, 167, 161, 230, 240, 252, 129, 132, 245, 134, 181,
@@ -74,17 +76,31 @@ const OAUTH_SCOPES = [
   'https://www.googleapis.com/auth/aicode'
 ].join(' ');
 
-const CLOUD_CODE_HOSTS = [
+// Quota/model endpoints are strictly scoped to Daily -> Sandbox to avoid prod quota inversion pollution.
+const CLOUD_CODE_QUOTA_HOSTS = [
+  'https://daily-cloudcode-pa.googleapis.com',
+  'https://daily-cloudcode-pa.sandbox.googleapis.com'
+];
+// Control-plane assist endpoints (loadCodeAssist/onboardUser) keep an independent fallback list.
+const CLOUD_CODE_ASSIST_HOSTS = [
   'https://daily-cloudcode-pa.googleapis.com',
   'https://daily-cloudcode-pa.sandbox.googleapis.com',
   'https://cloudcode-pa.googleapis.com'
 ];
+const CLOUD_CODE_HOSTS = CLOUD_CODE_QUOTA_HOSTS;
 
 const activeOAuthSessions = new Map();
 let cachedMasterKey = null;
 let cachedHostVersion = { key: '', version: '', expiresAt: 0 };
-let preferredCloudCodeHost = '';
-const STATIC_DEFAULT_HOST_VERSION_FALLBACK = '2.38.0';
+let preferredQuotaHost = '';
+let preferredAssistHost = '';
+let startupRecoveryChecked = false;
+const STATIC_DEFAULT_HOST_VERSION_FALLBACK = '2.39.0';
+
+function resolveCloudCodeHostsForVerb(verb) {
+  const isAssistVerb = verb === 'loadCodeAssist' || verb === 'onboardUser';
+  return isAssistVerb ? CLOUD_CODE_ASSIST_HOSTS : CLOUD_CODE_QUOTA_HOSTS;
+}
 
 function resolveDefaultHostVersionFallback() {
   try {
@@ -305,37 +321,340 @@ function backupCorruptVaultSync() {
   }
 }
 
-function readRawVault() {
+function writeAtomicVaultFileSync(filePath, contentStr) {
   ensureStorageDir();
-  if (!fs.existsSync(VAULT_FILE)) {
-    return { version: 1, accounts: [] };
+  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  fs.writeFileSync(tmp, contentStr, { encoding: 'utf8', mode: 0o600 });
+
+  const maxRetries = 5;
+  try {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        fs.renameSync(tmp, filePath);
+        try {
+          fs.chmodSync(filePath, 0o600);
+        } catch {}
+        return;
+      } catch (err) {
+        if (!VAULT_LOCK_CODES.has(err && err.code) || attempt === maxRetries) {
+          throw err;
+        }
+        sleepVaultSyncMs(35 * (attempt + 1));
+      }
+    }
+  } finally {
+    try {
+      if (fs.existsSync(tmp)) {
+        fs.unlinkSync(tmp);
+      }
+    } catch {}
+  }
+}
+
+function decodeJwtEmailFromToken(jwtStr) {
+  const parts = String(jwtStr || '').split('.');
+  if (parts.length < 2) return '';
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return typeof payload?.email === 'string' ? payload.email.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function readOAuthRecoveryLog() {
+  ensureStorageDir();
+  if (!fs.existsSync(OAUTH_RECOVERY_FILE)) {
+    return { exists: false, corrupt: false, entries: [] };
   }
   let raw = '';
   const maxRetries = 5;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      raw = fs.readFileSync(VAULT_FILE, 'utf8');
+      raw = fs.readFileSync(OAUTH_RECOVERY_FILE, 'utf8');
       break;
     } catch (err) {
       if (!VAULT_LOCK_CODES.has(err && err.code) || attempt === maxRetries) {
-        return { version: 1, accounts: [], readLockedError: true };
+        return { exists: true, corrupt: true, readError: true, entries: [] };
       }
       sleepVaultSyncMs(35 * (attempt + 1));
     }
   }
-  try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('Vault JSON root must be an object');
-    }
-    return {
-      version: 1,
-      accounts: Array.isArray(parsed.accounts) ? parsed.accounts : []
-    };
-  } catch {
-    backupCorruptVaultSync();
-    return { version: 1, accounts: [] };
+  const parsed = decryptTokenBundle(raw);
+  if (!parsed || typeof parsed !== 'object' || parsed.version !== 1 || !Array.isArray(parsed.entries)) {
+    return { exists: true, corrupt: true, entries: [] };
   }
+  const entries = [];
+  for (const item of parsed.entries) {
+    if (!item || typeof item !== 'object') continue;
+    const refreshToken = String(item.refreshToken || '').trim();
+    const rotatedAt = Number(item.rotatedAt) || 0;
+    const accountId = String(item.accountId || '').trim();
+    const email = String(item.email || '').trim();
+    const previousFingerprint = String(item.previousFingerprint || '').trim();
+    if (!refreshToken || rotatedAt <= 0 || (!accountId && !email && !previousFingerprint)) continue;
+    entries.push({
+      accountId,
+      email,
+      refreshToken,
+      accessToken: String(item.accessToken || '').trim(),
+      idToken: String(item.idToken || '').trim(),
+      expiryMs: Number(item.expiryMs) || 0,
+      expiresIn: Number(item.expiresIn) || 0,
+      clientType: item.clientType === 'gcp' ? 'gcp' : 'consumer',
+      tokenFingerprint: String(item.tokenFingerprint || '').trim() || hashTokenFingerprint(refreshToken),
+      previousFingerprint,
+      rotatedAt
+    });
+  }
+  return { exists: true, corrupt: false, entries };
+}
+
+function writeOAuthRecoveryLogEntries(entries) {
+  const payload = {
+    version: 1,
+    updatedAt: Date.now(),
+    entries: Array.isArray(entries) ? entries.slice(0, 64) : []
+  };
+  const cipherText = encryptTokenBundle(payload);
+  writeAtomicVaultFileSync(OAUTH_RECOVERY_FILE, cipherText);
+}
+
+function recordOAuthRecoveryEntry({
+  accountId = '',
+  email = '',
+  tokenBundle,
+  previousFingerprint = '',
+  rotatedAt = Date.now()
+} = {}) {
+  const refreshToken = String(tokenBundle?.refreshToken || '').trim();
+  if (!refreshToken) {
+    return { ok: false, reason: 'missing_refresh_token' };
+  }
+  const cleanId = String(accountId || '').trim();
+  const cleanEmail = String(email || decodeJwtEmailFromToken(tokenBundle?.idToken) || '').trim();
+  const prevFp = String(previousFingerprint || '').trim();
+  const newFp = hashTokenFingerprint(refreshToken);
+  const ts = Number(rotatedAt) > 0 ? Number(rotatedAt) : Date.now();
+  if (!cleanId && !cleanEmail && !prevFp) {
+    return { ok: false, reason: 'missing_identity' };
+  }
+
+  const existingLog = readOAuthRecoveryLog();
+  if (existingLog.corrupt && existingLog.readError) {
+    return { ok: false, reason: 'read_error' };
+  }
+  const entries = existingLog.corrupt ? [] : [...existingLog.entries];
+  const emailLower = cleanEmail.toLowerCase();
+
+  const newEntry = {
+    accountId: cleanId,
+    email: cleanEmail,
+    refreshToken,
+    accessToken: String(tokenBundle?.accessToken || '').trim(),
+    idToken: String(tokenBundle?.idToken || '').trim(),
+    expiryMs: Number(tokenBundle?.expiryMs) || 0,
+    expiresIn: Number(tokenBundle?.expiresIn) || 0,
+    clientType: tokenBundle?.clientType === 'gcp' ? 'gcp' : 'consumer',
+    tokenFingerprint: newFp,
+    previousFingerprint: prevFp,
+    rotatedAt: ts
+  };
+
+  const matchIdx = entries.findIndex(
+    (e) =>
+      (cleanId && e.accountId === cleanId) ||
+      (emailLower && e.email && e.email.toLowerCase() === emailLower) ||
+      (prevFp && (e.tokenFingerprint === prevFp || e.previousFingerprint === prevFp))
+  );
+  if (matchIdx >= 0) {
+    const prevEntry = entries[matchIdx];
+    if (ts >= prevEntry.rotatedAt) {
+      entries[matchIdx] = {
+        ...prevEntry,
+        ...newEntry,
+        accountId: newEntry.accountId || prevEntry.accountId,
+        email: newEntry.email || prevEntry.email,
+        previousFingerprint: newEntry.previousFingerprint || prevEntry.tokenFingerprint || prevEntry.previousFingerprint
+      };
+    }
+  } else {
+    entries.unshift(newEntry);
+  }
+
+  entries.sort((a, b) => (b.rotatedAt || 0) - (a.rotatedAt || 0));
+  writeOAuthRecoveryLogEntries(entries);
+  return { ok: true, entry: newEntry };
+}
+
+function removeOAuthRecoveryEntry({ accountId = '', email = '' } = {}) {
+  try {
+    const log = readOAuthRecoveryLog();
+    if (!log.exists || log.corrupt || log.entries.length === 0) return false;
+    const cleanId = String(accountId || '').trim();
+    const emailLower = String(email || '').trim().toLowerCase();
+    const next = log.entries.filter(
+      (e) =>
+        !(
+          (cleanId && e.accountId === cleanId) ||
+          (emailLower && e.email && e.email.toLowerCase() === emailLower)
+        )
+    );
+    if (next.length !== log.entries.length) {
+      writeOAuthRecoveryLogEntries(next);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function replayOAuthRecoveryLogIntoVault(vault, { persist = true } = {}) {
+  if (!vault || vault.readLockedError || !Array.isArray(vault.accounts)) {
+    return { ok: false, corrupt: false, replayed: 0, skipped: true };
+  }
+  const log = readOAuthRecoveryLog();
+  if (!log.exists) {
+    return { ok: true, corrupt: false, replayed: 0, skipped: true };
+  }
+  if (log.corrupt) {
+    // Fail-closed: never overwrite or mutate main accounts.json when recovery log fails GCM auth/schema check.
+    return { ok: false, corrupt: true, replayed: 0, skipped: true };
+  }
+
+  const ordered = [...log.entries].sort((a, b) => (a.rotatedAt || 0) - (b.rotatedAt || 0));
+  let replayed = 0;
+
+  for (const entry of ordered) {
+    const emailLower = String(entry.email || '').trim().toLowerCase();
+    const entryFp = entry.tokenFingerprint || hashTokenFingerprint(entry.refreshToken);
+    const acc = vault.accounts.find(
+      (a) =>
+        (entry.accountId && a.id === entry.accountId) ||
+        (emailLower && a.email && String(a.email).trim().toLowerCase() === emailLower) ||
+        (entry.previousFingerprint && a.tokenFingerprint === entry.previousFingerprint)
+    );
+
+    if (acc) {
+      if (acc.tokenFingerprint === entryFp) {
+        continue;
+      }
+      const accTokenTs = Number(acc.tokenRotatedAt || acc.updatedAt || 0);
+      const isChainSuccessor = Boolean(
+        entry.previousFingerprint && acc.tokenFingerprint === entry.previousFingerprint
+      );
+      if (entry.rotatedAt > accTokenTs || (isChainSuccessor && entry.rotatedAt >= accTokenTs)) {
+        const existingBundle = decryptTokenBundle(acc.encryptedTokens) || {};
+        const mergedBundle = {
+          ...existingBundle,
+          accessToken: entry.accessToken || existingBundle.accessToken || '',
+          refreshToken: entry.refreshToken,
+          idToken: entry.idToken || existingBundle.idToken || '',
+          expiryMs: Number(entry.expiryMs) || Number(existingBundle.expiryMs) || 0,
+          expiresIn: Number(entry.expiresIn) || Number(existingBundle.expiresIn) || 0,
+          clientType: entry.clientType || existingBundle.clientType || 'consumer'
+        };
+        acc.encryptedTokens = encryptTokenBundle(mergedBundle);
+        acc.tokenFingerprint = entryFp;
+        acc.tokenRotatedAt = entry.rotatedAt;
+        acc.updatedAt = Math.max(Number(acc.updatedAt) || 0, entry.rotatedAt);
+        if (acc.healthStatus === 'expired') {
+          acc.healthStatus = 'healthy';
+          acc.statusMessage = '';
+        }
+        replayed += 1;
+      }
+    } else if (emailLower) {
+      const recoveredBundle = {
+        accessToken: entry.accessToken || '',
+        refreshToken: entry.refreshToken,
+        idToken: entry.idToken || '',
+        expiryMs: Number(entry.expiryMs) || 0,
+        expiresIn: Number(entry.expiresIn) || 0,
+        clientType: entry.clientType || 'consumer'
+      };
+      vault.accounts.unshift({
+        id: entry.accountId || crypto.randomBytes(8).toString('hex'),
+        email: entry.email,
+        name: entry.email,
+        picture: '',
+        label: '',
+        disabled: false,
+        healthStatus: 'healthy',
+        appealUrl: '',
+        statusMessage: '',
+        authMethod: 'consumer',
+        projectId: '',
+        sharedProjectHash: '',
+        tier: '',
+        tierName: '',
+        tierCheckedAt: 0,
+        tokenFingerprint: entryFp,
+        tokenRotatedAt: entry.rotatedAt,
+        encryptedTokens: encryptTokenBundle(recoveredBundle),
+        quota: null,
+        consent: null,
+        source: 'oauth-recovery',
+        createdAt: entry.rotatedAt,
+        updatedAt: entry.rotatedAt
+      });
+      replayed += 1;
+    }
+  }
+
+  if (replayed > 0 && persist) {
+    writeRawVault(vault);
+  }
+  return { ok: true, corrupt: false, replayed };
+}
+
+function replayOAuthRecoveryLog() {
+  const vault = readRawVault({ skipRecoveryReplay: true });
+  return replayOAuthRecoveryLogIntoVault(vault, { persist: true });
+}
+
+function readRawVault({ skipRecoveryReplay = false } = {}) {
+  ensureStorageDir();
+  let vault;
+  if (!fs.existsSync(VAULT_FILE)) {
+    vault = { version: 1, accounts: [] };
+  } else {
+    let raw = '';
+    const maxRetries = 5;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        raw = fs.readFileSync(VAULT_FILE, 'utf8');
+        break;
+      } catch (err) {
+        if (!VAULT_LOCK_CODES.has(err && err.code) || attempt === maxRetries) {
+          return { version: 1, accounts: [], readLockedError: true };
+        }
+        sleepVaultSyncMs(35 * (attempt + 1));
+      }
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Vault JSON root must be an object');
+      }
+      vault = {
+        version: 1,
+        accounts: Array.isArray(parsed.accounts) ? parsed.accounts : []
+      };
+    } catch {
+      backupCorruptVaultSync();
+      vault = { version: 1, accounts: [] };
+    }
+  }
+
+  if (!skipRecoveryReplay && !startupRecoveryChecked && !vault.readLockedError) {
+    startupRecoveryChecked = true;
+    if (fs.existsSync(OAUTH_RECOVERY_FILE)) {
+      replayOAuthRecoveryLogIntoVault(vault, { persist: true });
+    }
+  }
+  return vault;
 }
 
 function writeRawVault(vault) {
@@ -352,29 +671,7 @@ function writeRawVault(vault) {
     null,
     2
   );
-  const tmp = `${VAULT_FILE}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-  fs.writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 });
-
-  const maxRetries = 5;
-  try {
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      try {
-        fs.renameSync(tmp, VAULT_FILE);
-        return;
-      } catch (err) {
-        if (!VAULT_LOCK_CODES.has(err && err.code) || attempt === maxRetries) {
-          throw err;
-        }
-        sleepVaultSyncMs(35 * (attempt + 1));
-      }
-    }
-  } finally {
-    try {
-      if (fs.existsSync(tmp)) {
-        fs.unlinkSync(tmp);
-      }
-    } catch {}
-  }
+  writeAtomicVaultFileSync(VAULT_FILE, payload);
 }
 
 const directKeepAliveAgent = new https.Agent({
@@ -946,7 +1243,7 @@ async function exchangeOrRefreshGoogleToken(formParams) {
   };
 }
 
-async function refreshAccountAccessToken(tokenBundle) {
+async function refreshAccountAccessToken(tokenBundle, recoveryContext = {}) {
   const refreshToken = String(tokenBundle?.refreshToken || '').trim();
   if (!refreshToken) {
     throw new Error('Missing refresh_token for account');
@@ -964,15 +1261,30 @@ async function refreshAccountAccessToken(tokenBundle) {
         refresh_token: refreshToken,
         grant_type: 'refresh_token'
       });
-      return {
+      const rotated = Boolean(refreshed.refreshToken && refreshed.refreshToken !== refreshToken);
+      const rotatedAt = rotated ? Date.now() : Number(tokenBundle.rotatedAt) || 0;
+      const nextBundle = {
         ...tokenBundle,
         accessToken: refreshed.accessToken,
         refreshToken: refreshed.refreshToken || refreshToken,
         idToken: refreshed.idToken || tokenBundle.idToken || '',
         expiresIn: refreshed.expiresIn,
         expiryMs: refreshed.expiryMs,
-        clientType
+        clientType,
+        ...(rotated ? { rotatedAt } : {})
       };
+      if (rotated) {
+        try {
+          recordOAuthRecoveryEntry({
+            accountId: recoveryContext.accountId || '',
+            email: recoveryContext.email || decodeJwtEmailFromToken(nextBundle.idToken) || '',
+            tokenBundle: nextBundle,
+            previousFingerprint: hashTokenFingerprint(refreshToken),
+            rotatedAt
+          });
+        } catch {}
+      }
+      return nextBundle;
     } catch (err) {
       if (clientType === primaryType && /unauthorized_client|invalid_client/i.test(String(err.oauthError))) {
         continue;
@@ -1012,7 +1324,7 @@ function normalizeTierLabel(loadResp) {
   const current = loadResp?.currentTier;
   const ineligible = Array.isArray(loadResp?.ineligibleTiers) && loadResp.ineligibleTiers.length > 0;
   const defaultAllowed = Array.isArray(loadResp?.allowedTiers)
-    ? loadResp.allowedTiers.find((t) => t && t.is_default)
+    ? loadResp.allowedTiers.find((t) => t && (t.isDefault || t.is_default))
     : null;
 
   const candidates = [paid, !ineligible ? current : null, defaultAllowed].filter(Boolean);
@@ -1021,17 +1333,51 @@ function normalizeTierLabel(loadResp) {
     if (raw.includes('ultra')) {
       return { tier: 'ULTRA', tierName: item.name || 'Google AI Ultra' };
     }
+    if (
+      raw.includes('gcp_ge_paygo_tier') ||
+      raw.includes('paygo') ||
+      raw.includes('pay-as-you-go') ||
+      raw.includes('pay_as_you_go')
+    ) {
+      return { tier: 'PAYGO', tierName: item.name || 'Pay-as-you-go' };
+    }
     if (raw.includes('enterprise') || raw.includes('business')) {
       return { tier: 'ENTERPRISE', tierName: item.name || 'Enterprise' };
     }
     if (raw.includes('pro')) {
       return { tier: 'PRO', tierName: item.name || 'Google AI Pro' };
     }
+    if (raw.includes('g1-plus-tier') || /(?:^|[\s_-])plus(?:$|[\s_-])/.test(raw)) {
+      return { tier: 'PLUS', tierName: item.name || 'Google AI Plus' };
+    }
   }
   return {
     tier: 'FREE',
     tierName: current?.name || defaultAllowed?.name || 'Free'
   };
+}
+
+function normalizeThinkingLevelValue(raw) {
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return '';
+    if (raw === 100) return 'xhigh';
+    if (raw === 0) return 'none';
+    return String(raw);
+  }
+  if (typeof raw === 'string') {
+    const clean = raw.trim().toLowerCase();
+    if (!clean) return '';
+    if (clean === '100' || clean === 'xhigh' || clean === 'thinking_level_xhigh') return 'xhigh';
+    if (clean.startsWith('thinking_level_')) return clean.slice('thinking_level_'.length);
+    return clean;
+  }
+  if (typeof raw === 'object') {
+    if (raw.level !== undefined) return normalizeThinkingLevelValue(raw.level);
+    if (raw.value !== undefined) return normalizeThinkingLevelValue(raw.value);
+    if (raw.name !== undefined) return normalizeThinkingLevelValue(raw.name);
+  }
+  return '';
 }
 
 function sanitizeHttpsAppealUrl(rawUrl) {
@@ -1062,6 +1408,7 @@ function isLikelyAppealOrValidationUrl(rawUrl) {
       return false;
     }
     if (
+      host === 'forms.gle' ||
       host === 'accounts.google.com' ||
       host === 'myaccount.google.com' ||
       (host === 'support.google.com' &&
@@ -1163,10 +1510,44 @@ function classifyUpstreamForbiddenError(errJson, statusCode = 403) {
     .map((s) => String(s).trim());
 
   const combinedText = `${reasonTokens.join(' ')} ${rawMessage}`;
+  const isUnsupportedLocation =
+    /\bUNSUPPORTED_LOCATION\b|\bLOCATION_NOT_SUPPORTED\b|\bREGION_NOT_SUPPORTED\b|\bGEO_RESTRICTED\b|not\s+available\s+in\s+your\s+(?:country|region|location)|unsupported\s+(?:country|region|location)/i.test(
+      combinedText
+    );
+  const isSecurityPolicyViolated =
+    /\bSECURITY_POLICY_VIOLATED\b|\bVPC_SC\b|\bACCESS_CONTEXT_MANAGER\b|security\s+policy\s+violated|blocked\s+by\s+(?:your\s+)?organization(?:'s)?\s+security\s+policy/i.test(
+      combinedText
+    );
   const isSubscriptionOrLicenseError =
     /\bSUBSCRIPTION_REQUIRED\b|\bLICENSE_REQUIRED\b|\bNO_VALID_LICENSE\b|valid\s+license\s+of\s+this\s+product|#3501/i.test(
       combinedText
     );
+
+  if (statusCode === 403 && isUnsupportedLocation) {
+    const statusMessage = !rawMessage.toUpperCase().includes('UNSUPPORTED_LOCATION')
+      ? `UNSUPPORTED_LOCATION: ${rawMessage}`
+      : rawMessage;
+    return {
+      isTosDisabled: false,
+      healthStatus: 'location_ineligible',
+      reason: 'UNSUPPORTED_LOCATION',
+      appealUrl: '',
+      statusMessage
+    };
+  }
+
+  if (statusCode === 403 && isSecurityPolicyViolated) {
+    const statusMessage = !rawMessage.toUpperCase().includes('SECURITY_POLICY_VIOLATED')
+      ? `SECURITY_POLICY_VIOLATED: ${rawMessage}`
+      : rawMessage;
+    return {
+      isTosDisabled: false,
+      healthStatus: 'security_policy_violated',
+      reason: 'SECURITY_POLICY_VIOLATED',
+      appealUrl: '',
+      statusMessage
+    };
+  }
 
   let matchedCode = '';
   if (/TOS_VIOLATION|TERMS_OF_SERVICE|violat(?:ed|ion).*terms/i.test(combinedText)) {
@@ -1201,7 +1582,7 @@ function classifyUpstreamForbiddenError(errJson, statusCode = 403) {
       ? 'APPEAL_REQUIRED'
       : 'PERMISSION_DENIED');
   const appealUrl = isTosDisabled
-    ? urlInfo.appealUrl || urlInfo.validationUrl
+    ? urlInfo.appealUrl || urlInfo.validationUrl || DEFAULT_TOS_APPEAL_URL
     : isValidationBlocked
     ? urlInfo.validationUrl || urlInfo.appealUrl
     : '';
@@ -1232,21 +1613,132 @@ function parseCloudResetMs(resetVal) {
   return 0;
 }
 
+function mergePoolBucketCandidate(existing, incoming) {
+  if (!existing) return incoming;
+  if (!incoming) return existing;
+
+  // If primary (non-Argon) Gemini bucket and retired Argon bucket disagree on disabled state, primary wins.
+  if (existing._fromArgon !== incoming._fromArgon && existing.disabled !== incoming.disabled) {
+    return existing._fromArgon ? incoming : existing;
+  }
+
+  const nextDisabled =
+    existing.disabled === incoming.disabled
+      ? existing.disabled
+      : existing.disabled && incoming.disabled;
+  const pickLowerPct =
+    incoming.pct < existing.pct ||
+    (incoming.pct === existing.pct && incoming.resetMs > 0 && (!existing.resetMs || incoming.resetMs < existing.resetMs));
+  const chosen = pickLowerPct ? incoming : existing;
+  const activeResetCandidates = [existing.resetMs, incoming.resetMs].filter((r) => Number(r) > 0);
+  const resetMs = activeResetCandidates.length > 0 ? Math.min(...activeResetCandidates) : 0;
+
+  return {
+    bucketId: chosen.bucketId || existing.bucketId,
+    window: existing.window,
+    isFiveHour: existing.isFiveHour,
+    pct: Math.min(existing.pct, incoming.pct),
+    resetMs,
+    hasActiveReset: Boolean(existing.hasActiveReset || incoming.hasActiveReset),
+    disabled: Boolean(nextDisabled),
+    _fromArgon: Boolean(existing._fromArgon && incoming._fromArgon)
+  };
+}
+
+function finalizeNormalizedQuotaGroup(id, displayName, rawBuckets) {
+  const buckets = rawBuckets.map((b) => ({
+    bucketId: b.bucketId,
+    window: b.window,
+    isFiveHour: Boolean(b.isFiveHour),
+    pct: b.pct,
+    resetMs: Number(b.resetMs) || 0,
+    hasActiveReset: Boolean(b.hasActiveReset),
+    disabled: Boolean(b.disabled)
+  }));
+
+  const b5h = buckets.find((b) => b.isFiveHour) || null;
+  const bWeek = buckets.find((b) => !b.isFiveHour) || null;
+  const fiveHourDisabled = Boolean(b5h && b5h.disabled);
+
+  // Display priority: active buckets first; when 5h is disabled and weekly exists, weekly leads.
+  buckets.sort((a, b) => {
+    if (a.disabled !== b.disabled) return a.disabled ? 1 : -1;
+    if (a.isFiveHour !== b.isFiveHour) return a.isFiveHour ? -1 : 1;
+    return 0;
+  });
+
+  let effectivePct = 0;
+  if (fiveHourDisabled && bWeek) {
+    effectivePct = bWeek.pct <= 2 ? 0 : bWeek.pct;
+  } else if (fiveHourDisabled && !bWeek) {
+    effectivePct = 0;
+  } else if (bWeek && bWeek.pct <= 2) {
+    effectivePct = 0;
+  } else if (buckets.length > 0) {
+    const activeBuckets = buckets.filter((b) => !b.disabled);
+    const pool = activeBuckets.length > 0 ? activeBuckets : buckets;
+    effectivePct = Math.min(...pool.map((b) => b.pct));
+  }
+
+  const primaryWindow =
+    fiveHourDisabled && bWeek
+      ? 'weekly'
+      : b5h
+      ? '5h'
+      : bWeek
+      ? 'weekly'
+      : '';
+
+  return {
+    id,
+    displayName: displayName || (id === 'gemini' ? 'Gemini' : 'Claude / GPT'),
+    effectivePct,
+    fiveHourPct: b5h ? b5h.pct : null,
+    fiveHourResetMs: b5h ? b5h.resetMs : 0,
+    fiveHourDisabled,
+    weeklyPct: bWeek ? bWeek.pct : null,
+    weeklyResetMs: bWeek ? bWeek.resetMs : 0,
+    primaryWindow,
+    buckets
+  };
+}
+
 function normalizeCloudQuotaSummary(summaryJson, modelsJson, nowMs = Date.now()) {
   const groups = [];
   const rawGroups = Array.isArray(summaryJson?.groups) ? summaryJson.groups : [];
   const fiveHourThresholdMs = (5 * 3600 + 600) * 1000;
 
   if (rawGroups.length > 0) {
+    const mergedById = new Map();
+    const order = [];
+
     for (const g of rawGroups) {
       const displayName = String(g?.displayName || '').trim();
       const lower = displayName.toLowerCase();
-      const id = lower.includes('argon')
-        ? 'argon'
-        : lower.includes('gemini')
-        ? 'gemini'
-        : 'third-party';
-      const buckets = (Array.isArray(g?.buckets) ? g.buckets : []).map((b) => {
+      const isArgonGroup = lower.includes('argon');
+      // Retired Argon pool is consolidated into the unified gemini pool
+      const id = lower.includes('gemini') || isArgonGroup ? 'gemini' : 'third-party';
+
+      let accGroup = mergedById.get(id);
+      if (!accGroup) {
+        accGroup = {
+          id,
+          displayName: '',
+          byWindow: new Map()
+        };
+        mergedById.set(id, accGroup);
+        order.push(id);
+      }
+
+      if (id === 'gemini') {
+        if (!isArgonGroup && displayName && !accGroup.displayName) {
+          accGroup.displayName = displayName;
+        }
+      } else if (displayName && !accGroup.displayName) {
+        accGroup.displayName = displayName;
+      }
+
+      for (const b of Array.isArray(g?.buckets) ? g.buckets : []) {
         // Proto3 omits remainingFraction when exhausted (0.0); ConnectRPC wraps remaining.value
         const frac =
           typeof b?.remainingFraction === 'number'
@@ -1257,44 +1749,62 @@ function normalizeCloudQuotaSummary(summaryJson, modelsJson, nowMs = Date.now())
         const pct = Math.max(0, Math.min(100, Math.round(frac * 10000) / 100));
         const win = String(b?.window || '').toLowerCase();
         const isFiveHour = win === '5h' || /5h|five/i.test(String(b?.bucketId || b?.displayName || ''));
+        const windowKey = isFiveHour ? '5h' : 'weekly';
         const rawResetMs = parseCloudResetMs(b?.resetTime);
         // Official Antigravity Rpa(a) suppresses reset timers on unused 100% rolling windows where description === ""
         const hasActiveReset = Boolean((b?.description && String(b.description).trim()) || pct < 100);
         const resetMs = hasActiveReset && rawResetMs > nowMs ? rawResetMs : 0;
-        return {
-          bucketId: String(b?.bucketId || win),
-          window: isFiveHour ? '5h' : 'weekly',
+        const disabled = Boolean(b?.disabled);
+
+        const parsedBucket = {
+          bucketId: String(b?.bucketId || win || windowKey),
+          window: windowKey,
           isFiveHour,
           pct,
           resetMs,
-          hasActiveReset
+          hasActiveReset,
+          disabled,
+          _fromArgon: isArgonGroup
         };
-      });
-      buckets.sort((a, b) => (a.isFiveHour === b.isFiveHour ? 0 : a.isFiveHour ? -1 : 1));
-      const b5h = buckets.find((b) => b.isFiveHour) || null;
-      const bWeek = buckets.find((b) => !b.isFiveHour) || null;
-      const effectivePct =
-        bWeek && bWeek.pct <= 2
-          ? 0
-          : buckets.length > 0
-          ? Math.min(...buckets.map((b) => b.pct))
-          : 0;
 
-      groups.push({
-        id,
-        displayName: displayName || (id === 'gemini' ? 'Gemini' : 'Claude / GPT'),
-        effectivePct,
-        fiveHourPct: b5h ? b5h.pct : null,
-        fiveHourResetMs: b5h ? b5h.resetMs : 0,
-        weeklyPct: bWeek ? bWeek.pct : null,
-        weeklyResetMs: bWeek ? bWeek.resetMs : 0,
-        buckets
-      });
+        const prevBucket = accGroup.byWindow.get(windowKey) || null;
+        accGroup.byWindow.set(windowKey, mergePoolBucketCandidate(prevBucket, parsedBucket));
+      }
     }
-  } else if (modelsJson && modelsJson.models && typeof modelsJson.models === 'object') {
-    const entries = Object.values(modelsJson.models);
-    const geminiModel = entries.find((m) => /gemini/i.test(m?.displayName || '') && m?.quotaInfo);
-    const claudeModel = entries.find((m) => /claude|gpt/i.test(m?.displayName || '') && m?.quotaInfo);
+
+    for (const id of order) {
+      const accGroup = mergedById.get(id);
+      const displayName =
+        accGroup.displayName || (id === 'gemini' ? 'Gemini' : 'Claude / GPT');
+      groups.push(
+        finalizeNormalizedQuotaGroup(id, displayName, Array.from(accGroup.byWindow.values()))
+      );
+    }
+  } else if (modelsJson && typeof modelsJson === 'object') {
+    const rawModelsSource = Array.isArray(modelsJson.models)
+      ? modelsJson.models
+      : modelsJson.models && typeof modelsJson.models === 'object'
+      ? Object.values(modelsJson.models)
+      : Array.isArray(modelsJson.clientModelConfigs)
+      ? modelsJson.clientModelConfigs
+      : [];
+    const entries = rawModelsSource.filter((m) => m && typeof m === 'object');
+
+    // Safely normalize server model thinkingLevel fields (e.g. integer 100 or string 'xhigh') without throwing.
+    for (const m of entries) {
+      if (m.thinkingLevel !== undefined) normalizeThinkingLevelValue(m.thinkingLevel);
+      if (m.defaultThinkingLevel !== undefined) normalizeThinkingLevelValue(m.defaultThinkingLevel);
+      if (Array.isArray(m.supportedThinkingLevels)) {
+        for (const lvl of m.supportedThinkingLevels) normalizeThinkingLevelValue(lvl);
+      }
+    }
+
+    const getModelLabel = (m) =>
+      String(m?.displayName || m?.label || m?.model || m?.modelOrAlias?.model || '').trim();
+    const geminiModel =
+      entries.find((m) => /gemini/i.test(getModelLabel(m)) && !/argon/i.test(getModelLabel(m)) && m?.quotaInfo) ||
+      entries.find((m) => /gemini|argon/i.test(getModelLabel(m)) && m?.quotaInfo);
+    const claudeModel = entries.find((m) => /claude|gpt/i.test(getModelLabel(m)) && m?.quotaInfo);
     for (const [id, m, title] of [
       ['gemini', geminiModel, 'Gemini'],
       ['third-party', claudeModel, 'Claude / GPT']
@@ -1305,29 +1815,27 @@ function normalizeCloudQuotaSummary(summaryJson, modelsJson, nowMs = Date.now())
       const rawResetMs = parseCloudResetMs(m.quotaInfo.resetTime);
       const isWeeklyFallback = rawResetMs > nowMs + fiveHourThresholdMs;
       const resetMs = pct < 100 && rawResetMs > nowMs ? rawResetMs : 0;
-      groups.push({
-        id,
-        displayName: title,
-        effectivePct: pct,
-        fiveHourPct: isWeeklyFallback ? null : pct,
-        fiveHourResetMs: isWeeklyFallback ? 0 : resetMs,
-        weeklyPct: isWeeklyFallback ? pct : null,
-        weeklyResetMs: isWeeklyFallback ? resetMs : 0,
-        buckets: [
+      const disabled = Boolean(m.quotaInfo.disabled);
+      groups.push(
+        finalizeNormalizedQuotaGroup(id, title, [
           {
             bucketId: `${id}-${isWeeklyFallback ? 'weekly' : '5h'}`,
             window: isWeeklyFallback ? 'weekly' : '5h',
             isFiveHour: !isWeeklyFallback,
             pct,
-            resetMs
+            resetMs,
+            hasActiveReset: pct < 100 && resetMs > 0,
+            disabled
           }
-        ]
-      });
+        ])
+      );
     }
   }
 
   const gem = groups.find((g) => g.id === 'gemini') || null;
   const third = groups.find((g) => g.id === 'third-party') || null;
+  const geminiFiveHourDisabled = Boolean(gem?.fiveHourDisabled);
+  const claudeFiveHourDisabled = Boolean(third?.fiveHourDisabled);
   return {
     updatedAt: nowMs,
     status: 'ok',
@@ -1335,14 +1843,17 @@ function normalizeCloudQuotaSummary(summaryJson, modelsJson, nowMs = Date.now())
     appealUrl: '',
     gemini5hPct: gem ? gem.fiveHourPct : null,
     gemini5hResetMs: gem ? gem.fiveHourResetMs : 0,
+    geminiFiveHourDisabled,
     geminiWeekPct: gem ? gem.weeklyPct : null,
     geminiWeekResetMs: gem ? gem.weeklyResetMs : 0,
     geminiEffectivePct: gem ? gem.effectivePct : null,
     claude5hPct: third ? third.fiveHourPct : null,
     claude5hResetMs: third ? third.fiveHourResetMs : 0,
+    claudeFiveHourDisabled,
     claudeWeekPct: third ? third.weeklyPct : null,
     claudeWeekResetMs: third ? third.weeklyResetMs : 0,
     claudeEffectivePct: third ? third.effectivePct : null,
+    fiveHourDisabled: Boolean(geminiFiveHourDisabled || claudeFiveHourDisabled),
     groups
   };
 }
@@ -1353,9 +1864,17 @@ function applyQuotaWindowRollover(quota, nowMs = Date.now()) {
   }
   let rolled = false;
   let cleanedUnused = false;
+  let weeklyRolled = false;
+  let maxExpiredWeeklyResetMs = Number(quota.lastExpiredWeeklyResetMs) || 0;
   const next = { ...quota };
 
-  const rollPair = (pctKey, resetKey) => {
+  const gemGroupOrig = Array.isArray(quota.groups) ? quota.groups.find((g) => g && g.id === 'gemini') : null;
+  const cldGroupOrig = Array.isArray(quota.groups) ? quota.groups.find((g) => g && g.id === 'third-party') : null;
+  const gem5hDisabled = Boolean(quota.geminiFiveHourDisabled || gemGroupOrig?.fiveHourDisabled);
+  const cld5hDisabled = Boolean(quota.claudeFiveHourDisabled || cldGroupOrig?.fiveHourDisabled);
+
+  const rollPair = (pctKey, resetKey, isWeekly = false, isDisabled = false) => {
+    if (isDisabled) return;
     const p = next[pctKey];
     const r = Number(next[resetKey]) || 0;
     if (typeof p !== 'number' || Number.isNaN(p)) return;
@@ -1363,16 +1882,20 @@ function applyQuotaWindowRollover(quota, nowMs = Date.now()) {
       next[pctKey] = 100;
       next[resetKey] = 0;
       rolled = true;
+      if (isWeekly) {
+        weeklyRolled = true;
+        maxExpiredWeeklyResetMs = Math.max(maxExpiredWeeklyResetMs, r);
+      }
     } else if (p >= 100 && r > 0) {
       next[resetKey] = 0;
       cleanedUnused = true;
     }
   };
 
-  rollPair('gemini5hPct', 'gemini5hResetMs');
-  rollPair('geminiWeekPct', 'geminiWeekResetMs');
-  rollPair('claude5hPct', 'claude5hResetMs');
-  rollPair('claudeWeekPct', 'claudeWeekResetMs');
+  rollPair('gemini5hPct', 'gemini5hResetMs', false, gem5hDisabled);
+  rollPair('geminiWeekPct', 'geminiWeekResetMs', true, false);
+  rollPair('claude5hPct', 'claude5hResetMs', false, cld5hDisabled);
+  rollPair('claudeWeekPct', 'claudeWeekResetMs', true, false);
 
   if (Array.isArray(next.groups)) {
     next.groups = next.groups.map((grp) => {
@@ -1381,9 +1904,14 @@ function applyQuotaWindowRollover(quota, nowMs = Date.now()) {
       if (Array.isArray(gCopy.buckets)) {
         gCopy.buckets = gCopy.buckets.map((b) => {
           if (!b || typeof b !== 'object' || typeof b.pct !== 'number') return b;
+          if (b.disabled) return b;
           const r = Number(b.resetMs) || 0;
           if (r > 0 && nowMs >= r) {
             rolled = true;
+            if (!b.isFiveHour) {
+              weeklyRolled = true;
+              maxExpiredWeeklyResetMs = Math.max(maxExpiredWeeklyResetMs, r);
+            }
             return { ...b, pct: 100, resetMs: 0 };
           }
           if (b.pct >= 100 && r > 0 && !b.hasActiveReset) {
@@ -1417,17 +1945,35 @@ function applyQuotaWindowRollover(quota, nowMs = Date.now()) {
   }
 
   if (rolled) {
-    const computeEff = (p5, pw) => {
+    const computeEff = (p5, pw, p5Disabled) => {
+      if (p5Disabled) {
+        if (typeof pw === 'number' && !Number.isNaN(pw)) {
+          return pw <= 2 ? 0 : pw;
+        }
+        return 0;
+      }
       const vals = [p5, pw].filter((v) => typeof v === 'number' && !Number.isNaN(v));
       if (vals.length === 0) return null;
       if (typeof pw === 'number' && pw <= 2) return 0;
       return Math.min(...vals);
     };
-    const gemEff = computeEff(next.gemini5hPct, next.geminiWeekPct);
+    const gemEff = computeEff(next.gemini5hPct, next.geminiWeekPct, gem5hDisabled);
     if (gemEff !== null) next.geminiEffectivePct = gemEff;
-    const cldEff = computeEff(next.claude5hPct, next.claudeWeekPct);
+    const cldEff = computeEff(next.claude5hPct, next.claudeWeekPct, cld5hDisabled);
     if (cldEff !== null) next.claudeEffectivePct = cldEff;
+    if (Array.isArray(next.groups)) {
+      next.groups = next.groups.map((grp) => {
+        if (!grp || typeof grp !== 'object') return grp;
+        if (grp.id === 'gemini' && gemEff !== null) return { ...grp, effectivePct: gemEff };
+        if (grp.id === 'third-party' && cldEff !== null) return { ...grp, effectivePct: cldEff };
+        return grp;
+      });
+    }
     next.expiredWindowRolledOver = true;
+    if (weeklyRolled) {
+      next.weeklyCatchupDue = true;
+      next.lastExpiredWeeklyResetMs = maxExpiredWeeklyResetMs;
+    }
   }
 
   return rolled || cleanedUnused ? next : quota;
@@ -1442,10 +1988,13 @@ async function callCloudCodeEndpoint(verb, accessToken, bodyObj) {
     'Content-Length': Buffer.byteLength(bodyStr, 'utf8')
   };
 
+  const isAssistVerb = verb === 'loadCodeAssist' || verb === 'onboardUser';
+  const hostPool = resolveCloudCodeHostsForVerb(verb);
+  const preferred = isAssistVerb ? preferredAssistHost : preferredQuotaHost;
   const hostsToTry =
-    preferredCloudCodeHost && CLOUD_CODE_HOSTS.includes(preferredCloudCodeHost)
-      ? [preferredCloudCodeHost, ...CLOUD_CODE_HOSTS.filter((h) => h !== preferredCloudCodeHost)]
-      : CLOUD_CODE_HOSTS;
+    preferred && hostPool.includes(preferred)
+      ? [preferred, ...hostPool.filter((h) => h !== preferred)]
+      : hostPool;
 
   let lastRes = null;
   for (const host of hostsToTry) {
@@ -1458,7 +2007,11 @@ async function callCloudCodeEndpoint(verb, accessToken, bodyObj) {
       });
       lastRes = res;
       if (res.statusCode >= 200 && res.statusCode < 300) {
-        preferredCloudCodeHost = host;
+        if (isAssistVerb) {
+          preferredAssistHost = host;
+        } else {
+          preferredQuotaHost = host;
+        }
         return { ok: true, statusCode: res.statusCode, data: JSON.parse(res.body || '{}') };
       }
       if (res.statusCode === 403 || res.statusCode === 401) {
@@ -1578,13 +2131,21 @@ async function pollSingleAccountRemoteState(
   const knownTierInfo = { tier: knownTier || '', tierName: knownTierName || '' };
   let summaryRes = null;
 
+  const isImmediateForbiddenOutcome = (cls) =>
+    Boolean(
+      cls &&
+        (cls.isTosDisabled ||
+          cls.healthStatus === 'location_ineligible' ||
+          cls.healthStatus === 'security_policy_violated')
+    );
+
   if (cleanKnownProjectId && skipLoadCodeAssist === true) {
     summaryRes = await callCloudCodeEndpoint('retrieveUserQuotaSummary', accessToken, {
       project: cleanKnownProjectId
     });
     if (!summaryRes.ok && summaryRes.statusCode === 403) {
       const sumCls = classifyUpstreamForbiddenError(summaryRes.errorJson, 403);
-      if (sumCls.isTosDisabled) {
+      if (isImmediateForbiddenOutcome(sumCls)) {
         return buildRemoteForbiddenOutcome(cleanKnownProjectId, knownTierInfo, sumCls, 403, false);
       }
     }
@@ -1635,7 +2196,7 @@ async function pollSingleAccountRemoteState(
     );
     if (!summaryRes.ok && summaryRes.statusCode === 403) {
       const sumCls = classifyUpstreamForbiddenError(summaryRes.errorJson, 403);
-      if (sumCls.isTosDisabled) {
+      if (isImmediateForbiddenOutcome(sumCls)) {
         return buildRemoteForbiddenOutcome(projectId, tierInfo, sumCls, 403, loadCodeAssistRan);
       }
       if (projectId) {
@@ -1644,7 +2205,7 @@ async function pollSingleAccountRemoteState(
           summaryRes = retrySummaryRes;
         } else if (retrySummaryRes.statusCode === 403) {
           const retryCls = classifyUpstreamForbiddenError(retrySummaryRes.errorJson, 403);
-          if (retryCls.isTosDisabled) {
+          if (isImmediateForbiddenOutcome(retryCls)) {
             return buildRemoteForbiddenOutcome(projectId, tierInfo, retryCls, 403, loadCodeAssistRan);
           }
         }
@@ -1662,7 +2223,7 @@ async function pollSingleAccountRemoteState(
     );
     if (!modRes.ok && modRes.statusCode === 403) {
       const modCls = classifyUpstreamForbiddenError(modRes.errorJson, 403);
-      if (modCls.isTosDisabled) {
+      if (isImmediateForbiddenOutcome(modCls)) {
         return buildRemoteForbiddenOutcome(projectId, tierInfo, modCls, 403, loadCodeAssistRan);
       }
       if (projectId) {
@@ -1671,7 +2232,7 @@ async function pollSingleAccountRemoteState(
           modRes = retryModRes;
         } else if (retryModRes.statusCode === 403) {
           const retryModCls = classifyUpstreamForbiddenError(retryModRes.errorJson, 403);
-          if (retryModCls.isTosDisabled) {
+          if (isImmediateForbiddenOutcome(retryModCls)) {
             return buildRemoteForbiddenOutcome(projectId, tierInfo, retryModCls, 403, loadCodeAssistRan);
           }
         }
@@ -1754,16 +2315,65 @@ function isAccountTosDisabled(acc) {
   );
 }
 
+function computeSharedProjectHash(projectId) {
+  const clean = String(projectId || '').trim();
+  if (!clean) return '';
+  return crypto.createHash('sha256').update(clean, 'utf8').digest('hex').slice(0, 8);
+}
+
+function buildSharedProjectContext(accounts) {
+  const byHash = new Map();
+  for (const acc of Array.isArray(accounts) ? accounts : []) {
+    if (!acc || typeof acc !== 'object') continue;
+    const hash = computeSharedProjectHash(acc.projectId) || String(acc.sharedProjectHash || '').trim();
+    if (!hash) continue;
+    let bucket = byHash.get(hash);
+    if (!bucket) {
+      bucket = [];
+      byHash.set(hash, bucket);
+    }
+    bucket.push(acc);
+  }
+  const sharedProjectGroups = [];
+  for (const [sharedProjectHash, members] of byHash.entries()) {
+    if (members.length > 1) {
+      sharedProjectGroups.push({
+        sharedProjectHash,
+        count: members.length,
+        accountIds: members.map((m) => m.id),
+        emails: members.map((m) => m.email || m.name || m.id)
+      });
+    }
+  }
+  return { byHash, sharedProjectGroups };
+}
+
+function isAccountQuotaStatusBlocked(q, acc) {
+  const blocked = new Set([
+    'tos_disabled',
+    'forbidden',
+    'validation_blocked',
+    'expired',
+    'security_policy_violated',
+    'location_ineligible'
+  ]);
+  if (q && blocked.has(q.status)) return true;
+  if (acc && blocked.has(acc.healthStatus)) return true;
+  return false;
+}
+
+function computeTierScoreBonus(tierRaw) {
+  const tier = String(tierRaw || '').toUpperCase();
+  if (tier === 'ULTRA') return 120;
+  if (tier === 'PRO' || tier === 'ENTERPRISE' || tier === 'PAYGO') return 70;
+  if (tier === 'PLUS') return 45;
+  return 0;
+}
+
 function scoreAccountCandidate(acc) {
   if (!acc || acc.disabled || isAccountTosDisabled(acc)) return -1;
   const q = applyQuotaWindowRollover(acc.quota);
-  if (
-    q &&
-    (q.status === 'tos_disabled' ||
-      q.status === 'forbidden' ||
-      q.status === 'validation_blocked' ||
-      q.status === 'expired')
-  ) {
+  if (isAccountQuotaStatusBlocked(q, acc)) {
     return -1;
   }
 
@@ -1774,10 +2384,7 @@ function scoreAccountCandidate(acc) {
     return 0;
   }
 
-  let score = blended;
-  const tier = String(acc.tier || '').toUpperCase();
-  if (tier === 'ULTRA') score += 120;
-  else if (tier === 'PRO' || tier === 'ENTERPRISE') score += 70;
+  let score = blended + computeTierScoreBonus(acc.tier);
 
   // Prefer burning quota whose weekly or 5h reset window expires soonest while still healthy
   const now = Date.now();
@@ -1788,7 +2395,10 @@ function scoreAccountCandidate(acc) {
       score += 180 + Math.max(0, 24 - nearestWeekHrs) * 2;
     }
   }
-  const fiveResets = [q?.gemini5hResetMs, q?.claude5hResetMs].filter((t) => t && t > now);
+  const fiveResets = [
+    q?.geminiFiveHourDisabled ? 0 : q?.gemini5hResetMs,
+    q?.claudeFiveHourDisabled ? 0 : q?.claude5hResetMs
+  ].filter((t) => t && t > now);
   if (fiveResets.length > 0 && blended >= 15) {
     const nearest5hMins = Math.min(...fiveResets.map((t) => (t - now) / 60000));
     if (nearest5hMins <= 90) {
@@ -1796,6 +2406,189 @@ function scoreAccountCandidate(acc) {
     }
   }
   return Math.round(score * 10) / 10;
+}
+
+function scoreAccountForPool(acc, pool = 'gemini', nowMs = Date.now()) {
+  if (!acc || acc.disabled || isAccountTosDisabled(acc)) {
+    return { score: -1, effectivePct: null };
+  }
+  const q = applyQuotaWindowRollover(acc.quota, nowMs);
+  if (isAccountQuotaStatusBlocked(q, acc)) {
+    return { score: -1, effectivePct: null };
+  }
+
+  const isClaude = pool === 'claude' || pool === 'third-party';
+  const hasGem = typeof q?.geminiEffectivePct === 'number' && !Number.isNaN(q.geminiEffectivePct);
+  const hasClaude = typeof q?.claudeEffectivePct === 'number' && !Number.isNaN(q.claudeEffectivePct);
+
+  let eff;
+  if (isClaude) {
+    eff = hasClaude ? q.claudeEffectivePct : hasGem ? 0 : 50;
+  } else {
+    eff = hasGem ? q.geminiEffectivePct : hasClaude ? 0 : 50;
+  }
+
+  if (q && eff <= 2) {
+    return { score: 0, effectivePct: eff };
+  }
+
+  let score = eff + computeTierScoreBonus(acc.tier);
+  const weekReset = isClaude ? q?.claudeWeekResetMs : q?.geminiWeekResetMs;
+  if (weekReset && weekReset > nowMs && eff >= 15) {
+    const hrs = (weekReset - nowMs) / 3600000;
+    if (hrs <= 24) {
+      score += 180 + Math.max(0, 24 - hrs) * 2;
+    }
+  }
+  const fiveDisabled = isClaude ? Boolean(q?.claudeFiveHourDisabled) : Boolean(q?.geminiFiveHourDisabled);
+  const fiveReset = fiveDisabled ? 0 : isClaude ? q?.claude5hResetMs : q?.gemini5hResetMs;
+  if (fiveReset && fiveReset > nowMs && eff >= 15) {
+    const mins = (fiveReset - nowMs) / 60000;
+    if (mins <= 90) {
+      score += 45;
+    }
+  }
+
+  return {
+    score: Math.round(score * 10) / 10,
+    effectivePct: eff
+  };
+}
+
+function recommendBestAccountsByPool(accounts, { nowMs = Date.now() } = {}) {
+  const list = Array.isArray(accounts) ? accounts : [];
+  const geminiRanked = [];
+  const claudeRanked = [];
+
+  for (const acc of list) {
+    if (!acc || !acc.id) continue;
+    const gRes = scoreAccountForPool(acc, 'gemini', nowMs);
+    if (gRes.score >= 10) {
+      geminiRanked.push({ acc, score: gRes.score, effectivePct: gRes.effectivePct });
+    }
+    const cRes = scoreAccountForPool(acc, 'claude', nowMs);
+    if (cRes.score >= 10) {
+      claudeRanked.push({ acc, score: cRes.score, effectivePct: cRes.effectivePct });
+    }
+  }
+
+  geminiRanked.sort((a, b) => b.score - a.score);
+  claudeRanked.sort((a, b) => b.score - a.score);
+
+  let geminiPick = geminiRanked[0] || null;
+  let claudePick = claudeRanked[0] || null;
+  let deconflicted = false;
+
+  if (geminiPick && claudePick && geminiPick.acc.id === claudePick.acc.id) {
+    const gAlt = geminiRanked.find((item) => item.acc.id !== geminiPick.acc.id) || null;
+    const cAlt = claudeRanked.find((item) => item.acc.id !== claudePick.acc.id) || null;
+    if (gAlt && cAlt) {
+      const keepGemTotal = geminiPick.score + cAlt.score;
+      const keepClaudeTotal = gAlt.score + claudePick.score;
+      if (keepGemTotal >= keepClaudeTotal) {
+        claudePick = cAlt;
+      } else {
+        geminiPick = gAlt;
+      }
+      deconflicted = true;
+    } else if (cAlt) {
+      claudePick = cAlt;
+      deconflicted = true;
+    } else if (gAlt) {
+      geminiPick = gAlt;
+      deconflicted = true;
+    }
+  }
+
+  const formatPick = (entry) =>
+    entry
+      ? {
+          accountId: entry.acc.id,
+          email: entry.acc.email || '',
+          name: entry.acc.name || entry.acc.email || 'Account',
+          tier: entry.acc.tier || '',
+          effectivePct: entry.effectivePct,
+          score: entry.score
+        }
+      : null;
+
+  return {
+    geminiAccountId: geminiPick ? geminiPick.acc.id : '',
+    claudeAccountId: claudePick ? claudePick.acc.id : '',
+    gemini: formatPick(geminiPick),
+    claude: formatPick(claudePick),
+    deconflicted
+  };
+}
+
+function getAccountsDueWeeklyCatchup(accounts, nowMs = Date.now()) {
+  const tsNow = Number(nowMs) > 0 ? Number(nowMs) : Date.now();
+  const due = [];
+
+  for (const acc of Array.isArray(accounts) ? accounts : []) {
+    if (!acc || !acc.id || acc.disabled || isAccountTosDisabled(acc)) continue;
+    const q = acc.quota;
+    if (!q || typeof q !== 'object') continue;
+    if (isAccountQuotaStatusBlocked(q, acc)) continue;
+
+    const updatedAt = Number(q.updatedAt) || 0;
+    const duePools = [];
+    const dueResetTimes = [];
+
+    const checkReset = (poolName, resetMs) => {
+      const r = Number(resetMs) || 0;
+      if (r > 0 && r <= tsNow && updatedAt < r) {
+        if (!duePools.includes(poolName)) duePools.push(poolName);
+        dueResetTimes.push(r);
+      }
+    };
+
+    checkReset('gemini', q.geminiWeekResetMs);
+    checkReset('claude', q.claudeWeekResetMs);
+
+    if (Array.isArray(q.groups)) {
+      for (const grp of q.groups) {
+        if (!grp || typeof grp !== 'object') continue;
+        const poolName = grp.id === 'third-party' ? 'claude' : 'gemini';
+        checkReset(poolName, grp.weeklyResetMs);
+        for (const b of Array.isArray(grp.buckets) ? grp.buckets : []) {
+          if (b && !b.isFiveHour) {
+            checkReset(poolName, b.resetMs);
+          }
+        }
+      }
+    }
+
+    // Also support accounts whose in-memory quota was already processed by applyQuotaWindowRollover
+    if (
+      dueResetTimes.length === 0 &&
+      q.weeklyCatchupDue === true &&
+      Number(q.lastExpiredWeeklyResetMs) > 0 &&
+      Number(q.lastExpiredWeeklyResetMs) <= tsNow &&
+      updatedAt < Number(q.lastExpiredWeeklyResetMs)
+    ) {
+      duePools.push('weekly');
+      dueResetTimes.push(Number(q.lastExpiredWeeklyResetMs));
+    }
+
+    if (dueResetTimes.length > 0) {
+      const earliestResetMs = Math.min(...dueResetTimes);
+      const latestResetMs = Math.max(...dueResetTimes);
+      due.push({
+        id: acc.id,
+        accountId: acc.id,
+        email: acc.email || '',
+        pools: duePools,
+        earliestResetMs,
+        latestResetMs,
+        overdueMs: Math.max(0, tsNow - earliestResetMs),
+        lastUpdatedAt: updatedAt
+      });
+    }
+  }
+
+  due.sort((a, b) => a.earliestResetMs - b.earliestResetMs);
+  return due;
 }
 
 function computeSmartRecommendation(accounts, activeDesktopId) {
@@ -1821,13 +2614,15 @@ function computeSmartRecommendation(accounts, activeDesktopId) {
     }
   }
 
+  const dualPoolRecommendation = recommendBestAccountsByPool(accounts);
   const target = bestSwitchAlt || best;
   if (!target) {
-    return { recommendedAccountId: '', switchCandidateId: '' };
+    return { recommendedAccountId: '', switchCandidateId: '', dualPoolRecommendation };
   }
   return {
     recommendedAccountId: best ? best.id : '',
-    switchCandidateId: bestSwitchAlt ? bestSwitchAlt.id : ''
+    switchCandidateId: bestSwitchAlt ? bestSwitchAlt.id : '',
+    dualPoolRecommendation
   };
 }
 
@@ -1843,22 +2638,32 @@ function resolveAccountHealthFields(record) {
     return { healthStatus: 'forbidden', appealUrl: '', statusMessage };
   }
   if (isAccountTosDisabled(record)) {
-    return { healthStatus: 'tos_disabled', appealUrl, statusMessage };
+    return {
+      healthStatus: 'tos_disabled',
+      appealUrl: appealUrl || DEFAULT_TOS_APPEAL_URL,
+      statusMessage
+    };
   }
   if (record.disabled) {
     return { healthStatus: 'disabled', appealUrl, statusMessage };
   }
-  if (q?.status === 'expired') {
+  if (q?.status === 'expired' || record.healthStatus === 'expired') {
     return { healthStatus: 'expired', appealUrl, statusMessage };
   }
-  if (q?.status === 'forbidden' || q?.status === 'validation_blocked') {
+  const statusCandidate = q?.status || record.healthStatus || '';
+  if (
+    statusCandidate === 'forbidden' ||
+    statusCandidate === 'validation_blocked' ||
+    statusCandidate === 'location_ineligible' ||
+    statusCandidate === 'security_policy_violated'
+  ) {
     return {
-      healthStatus: q.status,
-      appealUrl: q.status === 'validation_blocked' ? appealUrl : '',
+      healthStatus: statusCandidate,
+      appealUrl: statusCandidate === 'validation_blocked' ? appealUrl : '',
       statusMessage
     };
   }
-  if (q?.status === 'error') {
+  if (q?.status === 'error' || record.healthStatus === 'error') {
     return { healthStatus: 'error', appealUrl, statusMessage };
   }
   return { healthStatus: 'healthy', appealUrl: '', statusMessage: '' };
@@ -1890,7 +2695,8 @@ function upsertVaultAccount({
   const now = Date.now();
   const prev = idx >= 0 ? vault.accounts[idx] : null;
   const id = prev?.id || crypto.randomBytes(8).toString('hex');
-  const mergedQuota = quota || prev?.quota || null;
+  const prevConfirmedTos = Boolean(prev && isAccountTosDisabled(prev));
+  let mergedQuota = quota || prev?.quota || null;
 
   let nextHealthStatus = prev?.healthStatus || 'healthy';
   let nextAppealUrl = prev?.appealUrl || '';
@@ -1899,8 +2705,24 @@ function upsertVaultAccount({
   if (quota) {
     if (quota.status === 'tos_disabled' || quota.healthStatus === 'tos_disabled') {
       nextHealthStatus = 'tos_disabled';
-      nextAppealUrl = sanitizeHttpsAppealUrl(quota.appealUrl);
+      nextAppealUrl = sanitizeHttpsAppealUrl(quota.appealUrl) || DEFAULT_TOS_APPEAL_URL;
       nextStatusMessage = String(quota.statusMessage || '').trim();
+    } else if (prevConfirmedTos) {
+      // Control-plane 200 OK (or transient errors) must NEVER auto-clear confirmed tos_disabled.
+      // Only explicit clearAccountTosDisabled(id) can remove a confirmed ban state.
+      nextHealthStatus = 'tos_disabled';
+      nextAppealUrl =
+        sanitizeHttpsAppealUrl(prev?.appealUrl || prev?.quota?.appealUrl) || DEFAULT_TOS_APPEAL_URL;
+      nextStatusMessage = String(prev?.statusMessage || prev?.quota?.statusMessage || '').trim();
+      mergedQuota = {
+        ...(prev?.quota || {}),
+        updatedAt: Number(quota.updatedAt) || now,
+        status: 'tos_disabled',
+        healthStatus: 'tos_disabled',
+        reason: prev?.quota?.reason || 'TOS_VIOLATION',
+        appealUrl: nextAppealUrl,
+        statusMessage: nextStatusMessage
+      };
     } else if (quota.status === 'ok') {
       nextHealthStatus = 'healthy';
       nextAppealUrl = '';
@@ -1910,7 +2732,17 @@ function upsertVaultAccount({
       nextAppealUrl = sanitizeHttpsAppealUrl(quota.appealUrl);
       nextStatusMessage = String(quota.statusMessage || '').trim();
     }
+  } else if (prevConfirmedTos) {
+    nextHealthStatus = 'tos_disabled';
+    nextAppealUrl =
+      sanitizeHttpsAppealUrl(prev?.appealUrl || prev?.quota?.appealUrl) || DEFAULT_TOS_APPEAL_URL;
+    nextStatusMessage = String(prev?.statusMessage || prev?.quota?.statusMessage || '').trim();
   }
+
+  const resolvedProjectId = String(projectId || prev?.projectId || '').trim();
+  const resolvedSharedProjectHash =
+    computeSharedProjectHash(resolvedProjectId) || String(prev?.sharedProjectHash || '').trim();
+  const tokenChanged = Boolean(fp && prev?.tokenFingerprint && fp !== prev.tokenFingerprint);
 
   const record = {
     id,
@@ -1923,11 +2755,13 @@ function upsertVaultAccount({
     appealUrl: sanitizeHttpsAppealUrl(nextAppealUrl),
     statusMessage: nextStatusMessage,
     authMethod: 'consumer',
-    projectId: String(projectId || prev?.projectId || '').trim(),
+    projectId: resolvedProjectId,
+    sharedProjectHash: resolvedSharedProjectHash,
     tier: String(tier || prev?.tier || '').trim(),
     tierName: String(tierName || prev?.tierName || '').trim(),
     tierCheckedAt: Number(tierCheckedAt) || Number(prev?.tierCheckedAt || 0),
     tokenFingerprint: fp || prev?.tokenFingerprint || '',
+    tokenRotatedAt: Number(tokenBundle?.rotatedAt) || (tokenChanged ? now : Number(prev?.tokenRotatedAt || 0)),
     encryptedTokens: encryptTokenBundle(tokenBundle),
     quota: mergedQuota,
     consent: consent || prev?.consent || null,
@@ -1976,7 +2810,10 @@ async function syncActiveSystemAccountIntoVault({ enrichRemote = false } = {}) {
       if (!profile.email || enrichRemote) {
         try {
           if (!tokenBundle.accessToken || tokenBundle.expiryMs < Date.now() + 120000) {
-            tokenBundle = await refreshAccountAccessToken(tokenBundle);
+            tokenBundle = await refreshAccountAccessToken(tokenBundle, {
+              accountId: existing?.id || '',
+              email: profile.email || ''
+            });
           }
           profile = await fetchGoogleUserProfile(tokenBundle.accessToken);
           if (enrichRemote) {
@@ -2063,6 +2900,23 @@ function toPublicAccountView(record, activeState = {}) {
     };
   }
 
+  const sharedProjectHash =
+    computeSharedProjectHash(record.projectId) || String(record.sharedProjectHash || '').trim();
+  const sharedMembers =
+    sharedProjectHash && activeState.sharedProjectMap instanceof Map
+      ? activeState.sharedProjectMap.get(sharedProjectHash) || []
+      : null;
+  const sharedProjectCount = sharedProjectHash
+    ? sharedMembers
+      ? sharedMembers.length
+      : 1
+    : 0;
+  const sharedProjectPeers = sharedMembers
+    ? sharedMembers
+        .filter((m) => m && m.id !== record.id)
+        .map((m) => m.email || m.name || m.id)
+    : [];
+
   return {
     id: record.id,
     email: record.email || '',
@@ -2076,6 +2930,9 @@ function toPublicAccountView(record, activeState = {}) {
     tier: record.tier || '',
     tierName: record.tierName || '',
     projectId: record.projectId || '',
+    sharedProjectHash,
+    sharedProjectCount,
+    sharedProjectPeers,
     activeInDesktop: isDesktop,
     activeInCli: isCli,
     hasDedicatedCliToken: Boolean(activeState.dedicatedCliFile),
@@ -2107,6 +2964,7 @@ async function listVaultAccounts({ syncCurrent = true, activeDesktopEmail = '' }
     ? vault.accounts.some((a) => a.email && a.email.toLowerCase() === liveDesktopEmail)
     : false;
 
+  const sharedProjectCtx = buildSharedProjectContext(vault.accounts);
   const activeState = {
     desktopSignedOut,
     liveDesktopEmail: hasLiveMatchInVault ? liveDesktopEmail : '',
@@ -2114,11 +2972,13 @@ async function listVaultAccounts({ syncCurrent = true, activeDesktopEmail = '' }
     desktopEmail: sysCred?.email || '',
     cliFp: cliCred?.fingerprint || '',
     cliEmail: cliCred?.email || '',
-    dedicatedCliFile: Boolean(cliCred?.dedicatedCliFile)
+    dedicatedCliFile: Boolean(cliCred?.dedicatedCliFile),
+    sharedProjectMap: sharedProjectCtx.byHash
   };
 
   const activeDesktopAcc = vault.accounts.find((a) => isRecordActiveInDesktop(a, activeState));
   const recommendation = computeSmartRecommendation(vault.accounts, activeDesktopAcc?.id || '');
+  const weeklyCatchupDue = getAccountsDueWeeklyCatchup(vault.accounts);
   const accounts = vault.accounts.map((r) => toPublicAccountView(r, activeState));
 
   // Keep active desktop account first, healthy accounts ahead of disabled/quarantined, then highest score
@@ -2134,6 +2994,9 @@ async function listVaultAccounts({ syncCurrent = true, activeDesktopEmail = '' }
     accounts,
     recommendedAccountId: recommendation.recommendedAccountId,
     switchCandidateId: recommendation.switchCandidateId,
+    dualPoolRecommendation: recommendation.dualPoolRecommendation,
+    sharedProjectGroups: sharedProjectCtx.sharedProjectGroups,
+    weeklyCatchupDue,
     runningCliProcesses: listRunningAgyCliProcesses()
   };
 }
@@ -2142,10 +3005,13 @@ async function enrollAccountFromRefreshToken(rawRefreshToken, hints = {}) {
   const refreshToken = String(rawRefreshToken || '').trim();
   if (!refreshToken) throw new Error('Refresh token is empty');
 
-  const refreshed = await refreshAccountAccessToken({
-    refreshToken,
-    clientType: hints.clientType || 'consumer'
-  });
+  const refreshed = await refreshAccountAccessToken(
+    {
+      refreshToken,
+      clientType: hints.clientType || 'consumer'
+    },
+    { email: hints.email || '' }
+  );
   const profile = await fetchGoogleUserProfile(refreshed.accessToken);
   const remote = await pollSingleAccountRemoteState(refreshed.accessToken, hints.projectId || '');
 
@@ -2585,7 +3451,10 @@ async function refreshAccountsQuotaImpl({
       let refreshedEncrypted = '';
       let refreshedFingerprint = '';
       if (!activeBundle.accessToken || Number(activeBundle.expiryMs || 0) < Date.now() + 180000) {
-        activeBundle = await refreshAccountAccessToken(activeBundle);
+        activeBundle = await refreshAccountAccessToken(activeBundle, {
+          accountId: accSnapshot.id,
+          email: accSnapshot.email || ''
+        });
         refreshedEncrypted = encryptTokenBundle(activeBundle);
         refreshedFingerprint = hashTokenFingerprint(activeBundle.refreshToken);
       }
@@ -2613,33 +3482,60 @@ async function refreshAccountsQuotaImpl({
       );
 
       casUpdateVaultAccount(targetId, expectedState, (curAcc) => {
+        const wasConfirmedTos = isAccountTosDisabled(curAcc);
         if (refreshedEncrypted) {
           curAcc.encryptedTokens = refreshedEncrypted;
           curAcc.tokenFingerprint = refreshedFingerprint;
+          if (activeBundle.rotatedAt) {
+            curAcc.tokenRotatedAt = activeBundle.rotatedAt;
+          }
         }
         if (fetchedProfile) {
           if (fetchedProfile.email) curAcc.email = fetchedProfile.email;
           if (fetchedProfile.name) curAcc.name = fetchedProfile.name;
           if (fetchedProfile.picture) curAcc.picture = fetchedProfile.picture;
         }
-        if (remote.projectId) curAcc.projectId = remote.projectId;
+        if (remote.projectId) {
+          curAcc.projectId = remote.projectId;
+          curAcc.sharedProjectHash = computeSharedProjectHash(remote.projectId);
+        }
         if (remote.tier) curAcc.tier = remote.tier;
         if (remote.tierName) curAcc.tierName = remote.tierName;
         if (remote.loadCodeAssistRan) {
           curAcc.tierCheckedAt = Date.now();
         }
-        curAcc.quota = remote.quota;
         if (remote.healthStatus === 'tos_disabled' || remote.quota?.status === 'tos_disabled') {
+          curAcc.quota = remote.quota;
           curAcc.healthStatus = 'tos_disabled';
-          curAcc.appealUrl = sanitizeHttpsAppealUrl(remote.appealUrl || remote.quota?.appealUrl);
+          curAcc.appealUrl =
+            sanitizeHttpsAppealUrl(remote.appealUrl || remote.quota?.appealUrl) || DEFAULT_TOS_APPEAL_URL;
           curAcc.statusMessage = String(
             remote.statusMessage || remote.quota?.statusMessage || ''
           ).trim();
+        } else if (wasConfirmedTos) {
+          // Control-plane 200 OK (or transient errors) must NEVER auto-clear confirmed tos_disabled.
+          const preservedAppeal =
+            sanitizeHttpsAppealUrl(curAcc.appealUrl || curAcc.quota?.appealUrl) || DEFAULT_TOS_APPEAL_URL;
+          const preservedMessage = String(curAcc.statusMessage || curAcc.quota?.statusMessage || '').trim();
+          curAcc.healthStatus = 'tos_disabled';
+          curAcc.appealUrl = preservedAppeal;
+          curAcc.statusMessage = preservedMessage;
+          curAcc.quota = {
+            ...(curAcc.quota || {}),
+            updatedAt: Number(remote.quota?.updatedAt) || Date.now(),
+            status: 'tos_disabled',
+            healthStatus: 'tos_disabled',
+            reason: curAcc.quota?.reason || 'TOS_VIOLATION',
+            appealUrl: preservedAppeal,
+            statusMessage: preservedMessage
+          };
         } else if (remote.quota?.status === 'ok') {
+          curAcc.quota = remote.quota;
           curAcc.healthStatus = 'healthy';
           curAcc.appealUrl = '';
           curAcc.statusMessage = '';
         } else {
+          curAcc.quota = remote.quota;
           curAcc.healthStatus = String(remote.healthStatus || remote.quota?.status || 'error');
           curAcc.appealUrl = sanitizeHttpsAppealUrl(remote.appealUrl || remote.quota?.appealUrl);
           curAcc.statusMessage = String(
@@ -2652,6 +3548,9 @@ async function refreshAccountsQuotaImpl({
       const errStatus = isInvalidGrant ? 'expired' : 'error';
       const errMessage = err.message || String(err);
       casUpdateVaultAccount(targetId, expectedState, (curAcc) => {
+        if (isAccountTosDisabled(curAcc)) {
+          return;
+        }
         curAcc.healthStatus = errStatus;
         curAcc.statusMessage = errMessage;
         curAcc.quota = {
@@ -2714,32 +3613,50 @@ function convertLiveRendererQuotaToVaultQuota(liveQuota, prevQuota = null) {
   if (!liveQuota || !Array.isArray(liveQuota.groups) || liveQuota.groups.length === 0) {
     return null;
   }
-  const gem = liveQuota.groups.find(
-    (g) => g.id === 'gemini' || /gemini/i.test(g.zhTitle || g.enTitle || g.displayName || '')
-  );
+  const gem =
+    liveQuota.groups.find(
+      (g) => g.id === 'gemini' || (/gemini/i.test(g.zhTitle || g.enTitle || g.displayName || '') && !/argon/i.test(g.displayName || ''))
+    ) ||
+    liveQuota.groups.find(
+      (g) => /gemini|argon/i.test(g.zhTitle || g.enTitle || g.displayName || '')
+    );
   const cld = liveQuota.groups.find(
     (g) =>
       g.id === 'third-party' || /claude|gpt/i.test(g.zhTitle || g.enTitle || g.displayName || '')
   );
   const pick = (grp) => {
     if (!grp || !Array.isArray(grp.buckets)) {
-      return { p5: null, r5: 0, pw: null, rw: 0, eff: null };
+      return { p5: null, r5: 0, pw: null, rw: 0, eff: null, fiveHourDisabled: false };
     }
     const b5 = grp.buckets.find((b) => b.isFiveHour) || null;
     const bw = grp.buckets.find((b) => !b.isFiveHour) || null;
     const p5 = b5 && typeof b5.pct === 'number' ? b5.pct : null;
     const pw = bw && typeof bw.pct === 'number' ? bw.pct : null;
-    const vals = [p5, pw].filter((v) => typeof v === 'number');
+    const fiveHourDisabled = Boolean((b5 && b5.disabled) || grp.fiveHourDisabled);
+    let eff = null;
+    if (fiveHourDisabled && pw !== null) {
+      eff = pw <= 2 ? 0 : pw;
+    } else if (fiveHourDisabled && pw === null) {
+      eff = 0;
+    } else if (pw !== null && pw <= 2) {
+      eff = 0;
+    } else {
+      const vals = [p5, pw].filter((v) => typeof v === 'number');
+      eff = vals.length > 0 ? Math.min(...vals) : null;
+    }
     return {
       p5,
       r5: b5 ? Number(b5.resetMs) || 0 : 0,
       pw,
       rw: bw ? Number(bw.resetMs) || 0 : 0,
-      eff: vals.length > 0 ? Math.min(...vals) : null
+      eff,
+      fiveHourDisabled
     };
   };
   const g = pick(gem);
   const c = pick(cld);
+  const geminiFiveHourDisabled = gem ? g.fiveHourDisabled : Boolean(prevQuota?.geminiFiveHourDisabled);
+  const claudeFiveHourDisabled = cld ? c.fiveHourDisabled : Boolean(prevQuota?.claudeFiveHourDisabled);
   return applyQuotaWindowRollover({
     ...(prevQuota || {}),
     updatedAt: Number(liveQuota.updatedAt) || Date.now(),
@@ -2748,14 +3665,17 @@ function convertLiveRendererQuotaToVaultQuota(liveQuota, prevQuota = null) {
     appealUrl: '',
     gemini5hPct: g.p5 !== null ? g.p5 : (prevQuota?.gemini5hPct ?? null),
     gemini5hResetMs: g.p5 !== null ? g.r5 : (prevQuota?.gemini5hResetMs || 0),
+    geminiFiveHourDisabled,
     geminiWeekPct: g.pw !== null ? g.pw : (prevQuota?.geminiWeekPct ?? null),
     geminiWeekResetMs: g.pw !== null ? g.rw : (prevQuota?.geminiWeekResetMs || 0),
     geminiEffectivePct: g.eff !== null ? g.eff : (prevQuota?.geminiEffectivePct ?? null),
     claude5hPct: c.p5 !== null ? c.p5 : (prevQuota?.claude5hPct ?? null),
     claude5hResetMs: c.p5 !== null ? c.r5 : (prevQuota?.claude5hResetMs || 0),
+    claudeFiveHourDisabled,
     claudeWeekPct: c.pw !== null ? c.pw : (prevQuota?.claudeWeekPct ?? null),
     claudeWeekResetMs: c.pw !== null ? c.rw : (prevQuota?.claudeWeekResetMs || 0),
-    claudeEffectivePct: c.eff !== null ? c.eff : (prevQuota?.claudeEffectivePct ?? null)
+    claudeEffectivePct: c.eff !== null ? c.eff : (prevQuota?.claudeEffectivePct ?? null),
+    fiveHourDisabled: Boolean(geminiFiveHourDisabled || claudeFiveHourDisabled)
   });
 }
 
@@ -2767,6 +3687,9 @@ async function syncLiveDesktopQuota({ activeEmail = '', liveQuota = null } = {})
     const acc = vault.accounts.find((a) => a.email && a.email.toLowerCase() === emailLower);
     if (acc) {
       casUpdateVaultAccount(acc.id, null, (curAcc) => {
+        if (isAccountTosDisabled(curAcc)) {
+          return;
+        }
         const merged = convertLiveRendererQuotaToVaultQuota(liveQuota, curAcc.quota);
         if (merged) {
           curAcc.quota = merged;
@@ -2842,7 +3765,10 @@ async function switchActiveAccount(
   let refreshedSwitchEncrypted = '';
   let refreshedSwitchFp = '';
   if (!freshBundle.accessToken || Number(freshBundle.expiryMs || 0) < Date.now() + 300000) {
-    freshBundle = await refreshAccountAccessToken(freshBundle);
+    freshBundle = await refreshAccountAccessToken(freshBundle, {
+      accountId: acc.id,
+      email: acc.email || ''
+    });
     refreshedSwitchEncrypted = encryptTokenBundle(freshBundle);
     refreshedSwitchFp = hashTokenFingerprint(freshBundle.refreshToken);
   }
@@ -2871,6 +3797,9 @@ async function switchActiveAccount(
     if (refreshedSwitchEncrypted) {
       curAcc.encryptedTokens = refreshedSwitchEncrypted;
       curAcc.tokenFingerprint = refreshedSwitchFp;
+      if (freshBundle.rotatedAt) {
+        curAcc.tokenRotatedAt = freshBundle.rotatedAt;
+      }
     }
     if (switchFetchedProf) {
       if (switchFetchedProf.email) curAcc.email = switchFetchedProf.email;
@@ -2878,7 +3807,10 @@ async function switchActiveAccount(
       if (switchFetchedProf.picture && !curAcc.picture) curAcc.picture = switchFetchedProf.picture;
     }
     if (switchOnboardedRemote) {
-      if (switchOnboardedRemote.projectId) curAcc.projectId = switchOnboardedRemote.projectId;
+      if (switchOnboardedRemote.projectId) {
+        curAcc.projectId = switchOnboardedRemote.projectId;
+        curAcc.sharedProjectHash = computeSharedProjectHash(switchOnboardedRemote.projectId);
+      }
       if (switchOnboardedRemote.tier && !curAcc.tier) curAcc.tier = switchOnboardedRemote.tier;
       if (switchOnboardedRemote.tierName && !curAcc.tierName) {
         curAcc.tierName = switchOnboardedRemote.tierName;
@@ -2886,7 +3818,9 @@ async function switchActiveAccount(
       if (switchOnboardedRemote.loadCodeAssistRan) {
         curAcc.tierCheckedAt = Date.now();
       }
-      if (switchOnboardedRemote.quota?.status === 'ok') curAcc.quota = switchOnboardedRemote.quota;
+      if (switchOnboardedRemote.quota?.status === 'ok' && !isAccountTosDisabled(curAcc)) {
+        curAcc.quota = switchOnboardedRemote.quota;
+      }
     }
     curAcc.lastSwitchedAt = Date.now();
   });
@@ -2937,7 +3871,7 @@ async function switchActiveAccount(
           touched = true;
         }
       }
-      if (switchRes.liveQuota) {
+      if (switchRes.liveQuota && !isAccountTosDisabled(postAcc)) {
         const mergedTarget = convertLiveRendererQuotaToVaultQuota(switchRes.liveQuota, postAcc.quota);
         if (mergedTarget) {
           postAcc.quota = mergedTarget;
@@ -2959,6 +3893,66 @@ async function switchActiveAccount(
     closedCliCount,
     ...view
   };
+}
+
+async function clearAccountTosDisabled(accountId, options = {}) {
+  const cleanId = String(accountId || '').trim();
+  if (!cleanId) {
+    throw new Error('Account ID is required');
+  }
+
+  const vault = readRawVault();
+  const acc = vault.accounts.find((a) => a.id === cleanId);
+  if (!acc) {
+    throw new Error('Account not found');
+  }
+
+  const hasTosMarker = Boolean(
+    acc.healthStatus === 'tos_disabled' ||
+      acc.quota?.status === 'tos_disabled' ||
+      acc.quota?.healthStatus === 'tos_disabled'
+  );
+
+  if (hasTosMarker) {
+    casUpdateVaultAccount(cleanId, null, (curAcc) => {
+      curAcc.healthStatus = 'healthy';
+      curAcc.appealUrl = '';
+      curAcc.statusMessage = '';
+      curAcc.tosClearedAt = Date.now();
+      if (curAcc.quota && typeof curAcc.quota === 'object') {
+        const hasValidGroups = Array.isArray(curAcc.quota.groups) && curAcc.quota.groups.length > 0;
+        if (
+          curAcc.quota.status === 'tos_disabled' ||
+          curAcc.quota.healthStatus === 'tos_disabled'
+        ) {
+          curAcc.quota = hasValidGroups
+            ? {
+                ...curAcc.quota,
+                status: 'ok',
+                healthStatus: 'healthy',
+                reason: '',
+                appealUrl: '',
+                statusMessage: ''
+              }
+            : null;
+        }
+      }
+    });
+  }
+
+  if (options?.refreshAfter === true) {
+    const refreshed = await refreshAccountsQuota({
+      accountId: cleanId,
+      activeDesktopEmail: options?.activeDesktopEmail || ''
+    });
+    return { cleared: hasTosMarker, wasTosDisabled: hasTosMarker, accountId: cleanId, ...refreshed };
+  }
+
+  const view = await listVaultAccounts({
+    syncCurrent: false,
+    activeDesktopEmail: options?.activeDesktopEmail || ''
+  });
+  return { cleared: hasTosMarker, wasTosDisabled: hasTosMarker, accountId: cleanId, ...view };
 }
 
 function updateAccountMetadata(accountId, patch = {}, options = {}) {
@@ -2983,10 +3977,13 @@ function updateAccountMetadata(accountId, patch = {}, options = {}) {
 
 function deleteVaultAccount(accountId, options = {}) {
   const vault = readRawVault();
+  const targetId = String(accountId || '');
+  const removedAcc = vault.accounts.find((a) => a.id === targetId) || null;
   const before = vault.accounts.length;
-  vault.accounts = vault.accounts.filter((a) => a.id !== String(accountId || ''));
+  vault.accounts = vault.accounts.filter((a) => a.id !== targetId);
   if (vault.accounts.length !== before) {
     writeRawVault(vault);
+    removeOAuthRecoveryEntry({ accountId: targetId, email: removedAcc?.email || '' });
   }
   return listVaultAccounts({
     syncCurrent: false,
@@ -3025,9 +4022,18 @@ function exportVaultBackup({ includeTokens = false } = {}) {
 
 module.exports = {
   VAULT_FILE,
+  OAUTH_RECOVERY_FILE,
+  DEFAULT_TOS_APPEAL_URL,
+  CLOUD_CODE_HOSTS,
+  CLOUD_CODE_QUOTA_HOSTS,
+  CLOUD_CODE_ASSIST_HOSTS,
+  resolveCloudCodeHostsForVerb,
   readRawVault,
   writeRawVault,
   backupCorruptVaultSync,
+  readOAuthRecoveryLog,
+  recordOAuthRecoveryEntry,
+  replayOAuthRecoveryLog,
   resolveOAuthClient,
   DEFAULT_HOST_VERSION_FALLBACK,
   resolveDefaultHostVersionFallback,
@@ -3036,15 +4042,22 @@ module.exports = {
   clearProxyKeepAlivePool,
   getProxyPoolStats,
   pollSingleAccountRemoteState,
+  normalizeTierLabel,
+  normalizeThinkingLevelValue,
   sanitizeHttpsAppealUrl,
   isLikelyAppealOrValidationUrl,
   classifyUpstreamForbiddenError,
   isLegacyMisclassifiedTosRecord,
   isAccountTosDisabled,
+  clearAccountTosDisabled,
+  computeSharedProjectHash,
   casUpdateVaultAccount,
   encryptTokenBundle,
   decryptTokenBundle,
   scoreAccountCandidate,
+  scoreAccountForPool,
+  recommendBestAccountsByPool,
+  getAccountsDueWeeklyCatchup,
   computeSmartRecommendation,
   normalizeCloudQuotaSummary,
   applyQuotaWindowRollover,

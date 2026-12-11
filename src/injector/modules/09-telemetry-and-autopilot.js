@@ -17,12 +17,19 @@ if (typeof window !== 'undefined') {
   if (typeof window.removeEventListener === 'function') {
     for (const key of [
       '__AGYPLUS_TPOP_ESC_HANDLER__',
-      '__AGYPLUS_SNIPPETS_ESC_HANDLER__'
+      '__AGYPLUS_SNIPPETS_ESC_HANDLER__',
+      '__AGYPLUS_TPL_KEYDOWN_HANDLER__'
     ]) {
       if (window[key]) {
         window.removeEventListener('keydown', window[key], true);
         delete window[key];
       }
+    }
+    if (window.__AGYPLUS_TPL_SUBMIT_CLICK_HANDLER__) {
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('click', window.__AGYPLUS_TPL_SUBMIT_CLICK_HANDLER__, true);
+      }
+      delete window.__AGYPLUS_TPL_SUBMIT_CLICK_HANDLER__;
     }
     if (window.__AGYPLUS_TM_RESIZE_HANDLER__) {
       window.removeEventListener('resize', window.__AGYPLUS_TM_RESIZE_HANDLER__);
@@ -148,6 +155,24 @@ const TM_SVG_FLASK = (size = 13, stroke = 'currentColor') =>
   tmSvg('<path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/>', size, stroke);
 const TM_SVG_PACKAGE = (size = 13, stroke = 'currentColor') =>
   tmSvg('<path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>', size, stroke);
+const TM_SVG_BRANCH = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>', size, stroke);
+const TM_SVG_FILE_CODE = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/>', size, stroke);
+const TM_SVG_WRENCH = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>', size, stroke);
+const TM_SVG_CALENDAR = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>', size, stroke);
+const TM_SVG_CHEVRON_LEFT = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<polyline points="15 18 9 12 15 6"/>', size, stroke);
+const TM_SVG_CHEVRON_RIGHT = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<polyline points="9 18 15 12 9 6"/>', size, stroke);
+const TM_SVG_COPY = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', size, stroke);
+const TM_SVG_LOCK = (size = 11, stroke = 'currentColor') =>
+  tmSvg('<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>', size, stroke);
+const TM_SVG_FLOW = (size = 12, stroke = 'currentColor') =>
+  tmSvg('<path d="M4 6h4c3 0 3 6 6 6h6"/><path d="M4 18h4c3 0 3-6 6-6h6"/><circle cx="4" cy="6" r="1.5"/><circle cx="4" cy="18" r="1.5"/><circle cx="20" cy="12" r="1.5"/>', size, stroke);
 
 function getSnippetsBoltSvg() {
   const stroke = isColorModeActive() ? TM_COLOR_WARNING : 'currentColor';
@@ -279,6 +304,16 @@ const BUILTIN_SNIPPETS = [
       '请执行提交前完整自检：运行项目语法与测试检查脚本，核对 git status 与 git diff 确保无调试残留或无关改动，并简明总结本次变更要点。',
     enPrompt:
       'Run a full pre-commit check: execute syntax and test scripts, inspect git status and diff for unintended edits or leftover debug code, and summarize the changes concisely.'
+  },
+  {
+    id: 'fix',
+    icon: 'debug',
+    zhTitle: '定向修复（参数模板）',
+    enTitle: 'Targeted Fix (Param)',
+    zhPrompt:
+      '请排查并修复模块 $TARGET 中的问题：$SYMPTOM。先说明根因与影响范围，再给出最小改动修复并执行回归校验。补充说明：$ARGUMENTS',
+    enPrompt:
+      'Investigate and fix the issue in $TARGET: $SYMPTOM. Explain root cause and blast radius first, apply a minimal fix, and verify with tests. Extra context: $ARGUMENTS'
   }
 ];
 
@@ -660,6 +695,22 @@ const streamSpeedTracker = {
 const MAX_LIVE_RUN_TRACKERS = 40;
 const liveRunTrackerMap = new Map();
 const lastValidContextMap = new Map();
+const sqliteTelemetryCacheMap = new Map();
+const MAX_SQLITE_TELEM_CACHE = 40;
+const subagentMonitorState = {
+  fetchedAt: 0,
+  inFlight: null,
+  rawSummaries: null,
+  activeConvoId: '',
+  activeRootId: '',
+  subagents: [],
+  parallel: [],
+  totalCount: 0
+};
+const webhookDedupeMap = new Map();
+const webhookLastEventTypeMs = new Map();
+const webhookConvoRunState = new Map();
+let webhookBgSeeded = false;
 let activeUsageChartTab = '14d';
 const bridgeLedgerCache = {
   data: null,
@@ -667,6 +718,594 @@ const bridgeLedgerCache = {
   inFlight: null,
   lastSyncedSig: ''
 };
+
+function isDesktopBridgeReady() {
+  return Boolean(
+    ctx.hostMode !== 'web' &&
+      !window.__AGYPLUS_GATEWAY_ACTIVE__ &&
+      ctx.state &&
+      ctx.state.bridgePort &&
+      typeof ctx.bridgeFetch === 'function'
+  );
+}
+
+function getConversationTitleFallback(convoId) {
+  try {
+    const hs = typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : null;
+    const st = hs?.store?.getState?.();
+    const sum = convoId && st?.trajectorySummaries?.summaries?.[convoId];
+    if (sum && sum.summary) return String(sum.summary).trim();
+  } catch {}
+  try {
+    const dt = String(document.title || '')
+      .replace(/\s*[-|]\s*Antigravity.*$/i, '')
+      .trim();
+    if (dt) return dt;
+  } catch {}
+  return convoId ? convoId.slice(0, 8) : 'Antigravity';
+}
+
+function resolveActiveWorkspacePath(convoId) {
+  try {
+    const hs = typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : null;
+    const st = hs?.store?.getState?.();
+    const summaries = st?.trajectorySummaries?.summaries || {};
+    const targetSum =
+      (convoId && summaries[convoId]) ||
+      (st?.conversation?.convoState?.cascadeId &&
+        summaries[st.conversation.convoState.cascadeId]) ||
+      null;
+    const rawUri =
+      targetSum?.workspaces?.[0]?.workspaceFolderAbsoluteUri ||
+      targetSum?.trajectoryMetadata?.workspaceUri ||
+      '';
+    if (rawUri) {
+      let decoded = String(rawUri).trim();
+      if (/^file:\/\//i.test(decoded)) {
+        decoded = decodeURIComponent(decoded.replace(/^file:\/\//i, ''));
+        if (/^\/[A-Za-z]:\//.test(decoded)) decoded = decoded.slice(1);
+      }
+      return decoded;
+    }
+    const projects = st?.sidebarProjects?.projects || [];
+    const pid = targetSum?.trajectoryMetadata?.projectId;
+    if (pid) {
+      const proj = projects.find((p) => p && p.id === pid);
+      if (proj && (proj.folderPath || proj.path)) return String(proj.folderPath || proj.path);
+    }
+  } catch {}
+  return '';
+}
+
+function dispatchWebhookEvent(eventType, details = {}) {
+  if (!isDesktopBridgeReady()) return false;
+  if (!ctx.state || !ctx.state.webhookEnabled || !ctx.state.webhookUrl) return false;
+  const evCfg = ctx.state.webhookEvents || {};
+  if (evCfg[eventType] === false) return false;
+
+  const now = Date.now();
+  const convoId = String(details.conversationId || '').trim();
+  const dedupeKey = `${eventType}:${convoId || 'global'}:${String(details.dedupeKey || '').slice(0, 80)}`;
+  const prevSame = webhookDedupeMap.get(dedupeKey) || 0;
+  if (now - prevSame < 15000) return false;
+  const prevType = webhookLastEventTypeMs.get(eventType) || 0;
+  if (now - prevType < 2000) return false;
+
+  if (webhookDedupeMap.size >= 120) {
+    const oldest = webhookDedupeMap.keys().next().value;
+    if (oldest) webhookDedupeMap.delete(oldest);
+  }
+  webhookDedupeMap.set(dedupeKey, now);
+  webhookLastEventTypeMs.set(eventType, now);
+
+  const payload = {
+    eventType,
+    conversationId: convoId,
+    title: String(details.title || getConversationTitleFallback(convoId)).slice(0, 160),
+    summary: String(details.summary || '').slice(0, 480),
+    timestamp: now
+  };
+
+  ctx
+    .bridgeFetch('/api/webhook/notify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+    .catch(() => {});
+  return true;
+}
+
+ctx.dispatchWebhookEvent = dispatchWebhookEvent;
+
+function checkWebhookCompletionEvents(liveTelem) {
+  if (!isDesktopBridgeReady() || !ctx.state?.webhookEnabled || !ctx.state?.webhookUrl) {
+    return;
+  }
+  const now = Date.now();
+  const evCfg = ctx.state.webhookEvents || {};
+  if (evCfg.complete === false) return;
+
+  // 1. Track active conversation busy -> idle transition (>= 6s without tail error)
+  if (liveTelem && liveTelem.conversationId) {
+    const cid = liveTelem.conversationId;
+    const prev = webhookConvoRunState.get(cid);
+    const hasErr = Boolean(liveTelem.tailErrorInfo && liveTelem.tailErrorInfo.category !== 'none');
+    if (liveTelem.isBusy) {
+      if (!prev || !prev.wasBusy) {
+        webhookConvoRunState.set(cid, {
+          wasBusy: true,
+          busySinceMs: now - Math.round((Number(liveTelem.liveBusySec) || 0) * 1000),
+          turnCount: Number(liveTelem.turnCount) || 0
+        });
+      } else {
+        prev.turnCount = Math.max(prev.turnCount, Number(liveTelem.turnCount) || 0);
+      }
+    } else if (prev && prev.wasBusy) {
+      const elapsedSec = Math.max(
+        Number(liveTelem.lastTurnDurationSec) || 0,
+        (now - (prev.busySinceMs || now)) / 1000
+      );
+      prev.wasBusy = false;
+      if (!hasErr && elapsedSec >= 6) {
+        const durText = formatDurationHuman(elapsedSec, false);
+        const outTok = Number(liveTelem.lastTurn?.outputTokens || liveTelem.lastOutputTokens || 0);
+        const modelTag = liveTelem.responseModel || liveTelem.modelName || '';
+        const summary = tmT(
+          `回合已完成 · 耗时 ${durText}${outTok > 0 ? ` · 输出 ${formatCompactTokens(outTok)}` : ''}${modelTag ? ` · ${modelTag}` : ''}`,
+          `Turn finished · ${durText}${outTok > 0 ? ` · Out ${formatCompactTokens(outTok)}` : ''}${modelTag ? ` · ${modelTag}` : ''}`
+        );
+        dispatchWebhookEvent('complete', {
+          conversationId: cid,
+          title: getConversationTitleFallback(cid),
+          summary,
+          dedupeKey: `turn_${liveTelem.turnCount || prev.turnCount || 0}`
+        });
+      }
+    }
+  }
+
+  // 2. Track background conversations via Redux trajectorySummaries
+  try {
+    const hs = typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : null;
+    const summaries = hs?.store?.getState?.()?.trajectorySummaries?.summaries;
+    if (summaries && typeof summaries === 'object') {
+      const activeCid = liveTelem?.conversationId || '';
+      for (const [cid, sum] of Object.entries(summaries)) {
+        if (!cid || cid === activeCid || !sum) continue;
+        const meta = sum.trajectoryMetadata || {};
+        const isRunning = Boolean(
+          meta.running ||
+            sum.running ||
+            sum.notFullyIdle ||
+            String(sum.status || '').toUpperCase().includes('RUNNING')
+        );
+        const prev = webhookConvoRunState.get(cid);
+        if (!webhookBgSeeded) {
+          if (isRunning) {
+            webhookConvoRunState.set(cid, {
+              wasBusy: true,
+              busySinceMs: now,
+              stepCount: Number(sum.stepCount || 0)
+            });
+          }
+          continue;
+        }
+        if (isRunning) {
+          if (!prev || !prev.wasBusy) {
+            webhookConvoRunState.set(cid, {
+              wasBusy: true,
+              busySinceMs: now,
+              stepCount: Number(sum.stepCount || 0)
+            });
+          } else {
+            prev.stepCount = Math.max(prev.stepCount || 0, Number(sum.stepCount || 0));
+          }
+        } else if (prev && prev.wasBusy) {
+          const elapsedSec = (now - (prev.busySinceMs || now)) / 1000;
+          prev.wasBusy = false;
+          if (!meta.killed && elapsedSec >= 6) {
+            dispatchWebhookEvent('complete', {
+              conversationId: cid,
+              title: String(sum.summary || cid.slice(0, 8)),
+              summary: tmT(
+                `后台会话任务已完成 · 耗时 ${formatDurationHuman(elapsedSec, false)}`,
+                `Background task finished · ${formatDurationHuman(elapsedSec, false)}`
+              ),
+              dedupeKey: `bg_${Number(sum.stepCount || prev.stepCount || 0)}`
+            });
+          }
+        }
+      }
+      webhookBgSeeded = true;
+    }
+  } catch {}
+}
+
+async function fetchSqliteTelemetryFallback(convoId, force = false) {
+  if (!convoId || !isDesktopBridgeReady()) return null;
+  const now = Date.now();
+  let rec = sqliteTelemetryCacheMap.get(convoId);
+  if (rec) {
+    if (!force && rec.data && now - rec.fetchedAt < 5000) return rec.data;
+    if (!force && rec.failedAt && now - rec.failedAt < 8000) return rec.data || null;
+    if (rec.inFlight) return rec.inFlight;
+  } else {
+    if (sqliteTelemetryCacheMap.size >= MAX_SQLITE_TELEM_CACHE) {
+      const oldest = sqliteTelemetryCacheMap.keys().next().value;
+      if (oldest) sqliteTelemetryCacheMap.delete(oldest);
+    }
+    rec = { data: null, fetchedAt: 0, failedAt: 0, inFlight: null };
+    sqliteTelemetryCacheMap.set(convoId, rec);
+  }
+
+  rec.inFlight = (async () => {
+    try {
+      const resp = await ctx.bridgeFetch(
+        `/api/telemetry/sqlite?conversationId=${encodeURIComponent(convoId)}`,
+        { method: 'GET' }
+      );
+      if (resp && resp.ok) {
+        const parsed = await resp.json().catch(() => null);
+        if (parsed && parsed.ok) {
+          rec.data = parsed;
+          rec.fetchedAt = Date.now();
+          rec.failedAt = 0;
+          const activeId = resolveActiveConvoId(findCascadeAgentState());
+          if (activeId === convoId) {
+            if (typeof ctx.syncComposerTelemetryPill === 'function') ctx.syncComposerTelemetryPill();
+            if (typeof ctx.syncTelemetryMonitorModal === 'function') ctx.syncTelemetryMonitorModal();
+          }
+          return rec.data;
+        }
+      }
+      rec.failedAt = Date.now();
+    } catch {
+      rec.failedAt = Date.now();
+    } finally {
+      rec.inFlight = null;
+    }
+    return rec.data || null;
+  })();
+
+  return rec.inFlight;
+}
+
+function parseTrajectoryTimestampMs(ts) {
+  if (!ts) return 0;
+  if (typeof ts === 'number') return ts > 1e12 ? ts : ts * 1000;
+  if (typeof ts === 'string') {
+    const parsed = Date.parse(ts);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  if (typeof ts === 'object' && ts.seconds != null) {
+    return Number(ts.seconds) * 1000 + Math.round(Number(ts.nanos || 0) / 1e6);
+  }
+  return 0;
+}
+
+function classifyTrajectoriesForMonitor(rawMap, activeCid) {
+  const entries = [];
+  if (rawMap && typeof rawMap === 'object') {
+    for (const [cid, sum] of Object.entries(rawMap)) {
+      if (!cid || !sum || typeof sum !== 'object') continue;
+      if (sum.annotations && sum.annotations.deleted) continue;
+      const meta = sum.trajectoryMetadata || {};
+      const parentConversationId = String(
+        meta.parentConversationId || sum.parentConversationId || sum.forkParentConversationId || ''
+      ).trim();
+      const rootConversationId = String(
+        meta.rootConversationId || sum.rootConversationId || ''
+      ).trim();
+      const subSpec = meta.subagentSpec || sum.subagentSpec || null;
+      const subagentRole = String(subSpec?.role || meta.subagentRole || '').trim();
+      const subagentTypeName = String(subSpec?.typeName || meta.subagentTypeName || '').trim();
+      const nestingDepth = Math.max(
+        0,
+        Number(meta.nestingDepth ?? (parentConversationId ? 1 : 0)) || 0
+      );
+      const killed = Boolean(meta.killed || sum.killed);
+      const running = Boolean(
+        !killed &&
+          (meta.running ||
+            sum.running ||
+            sum.notFullyIdle ||
+            String(sum.status || '').toUpperCase().includes('RUNNING'))
+      );
+      const stepCount = Number(sum.stepCount || meta.stepCount || 0);
+      const lastModifiedMs = parseTrajectoryTimestampMs(sum.lastModifiedTime || meta.lastModifiedTime);
+      const sqlRec = sqliteTelemetryCacheMap.get(cid)?.data || null;
+      const lastValid = lastValidContextMap.get(cid) || null;
+      const rawEstCtx = Number(
+        sum.contextWindowUsage?.estimatedTokensUsed ||
+          meta.estimatedTokensUsed ||
+          lastValid?.contextTokens ||
+          sqlRec?.contextWindow?.estimatedTokensUsed ||
+          0
+      );
+      const maxCtx =
+        Number(
+          sum.contextWindowUsage?.maxContextTokens ||
+            lastValid?.maxContextTokens ||
+            sqlRec?.contextWindow?.maxContextTokens ||
+            0
+        ) || DEFAULT_CONTEXT_WINDOW_CAP;
+      const title =
+        String(sum.summary || meta.title || subagentRole || subagentTypeName || cid.slice(0, 8))
+          .replace(/\s+/g, ' ')
+          .trim();
+
+      entries.push({
+        cascadeId: cid,
+        title,
+        parentConversationId,
+        rootConversationId,
+        subagentRole,
+        subagentTypeName,
+        nestingDepth,
+        killed,
+        running,
+        stepCount,
+        lastModifiedMs,
+        contextTokens: rawEstCtx,
+        maxContextTokens: maxCtx,
+        isSubagent: Boolean(parentConversationId || subagentRole || subagentTypeName || nestingDepth > 0)
+      });
+    }
+  }
+
+  const activeEntry = entries.find((e) => e.cascadeId === activeCid) || null;
+  const activeRootId = activeEntry?.rootConversationId || activeCid || '';
+  const now = Date.now();
+  const recentCutoff = now - 24 * 3600 * 1000;
+
+  const subagents = [];
+  const parallel = [];
+
+  for (const item of entries) {
+    if (item.cascadeId === activeCid) continue;
+    const belongsToActiveTree = Boolean(
+      activeCid &&
+        (item.parentConversationId === activeCid ||
+          (activeRootId &&
+            (item.rootConversationId === activeRootId ||
+              item.parentConversationId === activeRootId)))
+    );
+    if (belongsToActiveTree) {
+      if (item.running || item.lastModifiedMs >= recentCutoff || item.stepCount > 0) {
+        subagents.push(item);
+      }
+    } else if (item.running) {
+      parallel.push(item);
+    }
+  }
+
+  subagents.sort(
+    (a, b) =>
+      Number(b.running) - Number(a.running) ||
+      a.nestingDepth - b.nestingDepth ||
+      b.lastModifiedMs - a.lastModifiedMs
+  );
+  parallel.sort((a, b) => b.lastModifiedMs - a.lastModifiedMs);
+
+  subagentMonitorState.activeConvoId = activeCid || '';
+  subagentMonitorState.activeRootId = activeRootId;
+  subagentMonitorState.subagents = subagents.slice(0, 14);
+  subagentMonitorState.parallel = parallel.slice(0, 10);
+  subagentMonitorState.totalCount = entries.length;
+  return subagentMonitorState;
+}
+
+function getLiveSubagentSnapshot(activeCid) {
+  if (!subagentMonitorState.rawSummaries) {
+    try {
+      const hs = typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : null;
+      const reduxSummaries = hs?.store?.getState?.()?.trajectorySummaries?.summaries;
+      if (reduxSummaries && typeof reduxSummaries === 'object') {
+        subagentMonitorState.rawSummaries = reduxSummaries;
+      }
+    } catch {}
+  }
+  return classifyTrajectoriesForMonitor(subagentMonitorState.rawSummaries, activeCid);
+}
+
+async function fetchAllTrajectoriesSnapshot(force = false) {
+  const now = Date.now();
+  const activeCid = resolveActiveConvoId(findCascadeAgentState());
+  if (!force && subagentMonitorState.fetchedAt > 0 && now - subagentMonitorState.fetchedAt < 4000) {
+    return getLiveSubagentSnapshot(activeCid);
+  }
+  if (subagentMonitorState.inFlight) return subagentMonitorState.inFlight;
+
+  subagentMonitorState.inFlight = (async () => {
+    let rawMap = null;
+    try {
+      const svc = resolveCascadeAgentService();
+      if (svc && typeof svc.getAllCascadeTrajectories === 'function') {
+        const resp = await svc.getAllCascadeTrajectories({});
+        rawMap = resp?.trajectorySummaries || resp?.summaries || null;
+      }
+    } catch {}
+
+    if (!rawMap && typeof fetch === 'function') {
+      try {
+        const rawCsrf = window.__APP_CONFIG__ && window.__APP_CONFIG__.csrfToken;
+        const csrf = typeof rawCsrf === 'string' ? rawCsrf.trim() : '';
+        const headers = {
+          'content-type': 'application/json',
+          'connect-protocol-version': '1'
+        };
+        if (csrf) headers['x-codeium-csrf-token'] = csrf;
+        const r = await fetch(
+          '/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories',
+          {
+            method: 'POST',
+            headers,
+            credentials: 'same-origin',
+            body: '{}'
+          }
+        );
+        if (r && r.ok) {
+          const json = await r.json().catch(() => null);
+          rawMap = json?.trajectorySummaries || json?.summaries || null;
+        }
+      } catch {}
+    }
+
+    if (!rawMap) {
+      try {
+        const hs = typeof ctx.getHostServices === 'function' ? ctx.getHostServices() : null;
+        rawMap = hs?.store?.getState?.()?.trajectorySummaries?.summaries || null;
+      } catch {}
+    }
+
+    if (rawMap && typeof rawMap === 'object') {
+      subagentMonitorState.rawSummaries = rawMap;
+      subagentMonitorState.fetchedAt = Date.now();
+    }
+
+    const snap = classifyTrajectoriesForMonitor(subagentMonitorState.rawSummaries, activeCid);
+
+    // Lazily enrich active subagents / parallel sessions missing context tokens via SQLite fallback
+    if (isDesktopBridgeReady()) {
+      const needCtx = [...snap.subagents, ...snap.parallel]
+        .filter((it) => it.contextTokens === 0 && (it.running || it.stepCount > 0))
+        .slice(0, 5);
+      for (const item of needCtx) {
+        fetchSqliteTelemetryFallback(item.cascadeId, false)
+          .then((sqlRes) => {
+            if (sqlRes && sqlRes.contextWindow?.estimatedTokensUsed > 0) {
+              classifyTrajectoriesForMonitor(subagentMonitorState.rawSummaries, activeCid);
+              if (typeof ctx.syncTelemetryMonitorModal === 'function') {
+                ctx.syncTelemetryMonitorModal();
+              }
+            }
+          })
+          .catch(() => {});
+      }
+    }
+
+    subagentMonitorState.inFlight = null;
+    if (typeof ctx.syncTelemetryMonitorModal === 'function') {
+      ctx.syncTelemetryMonitorModal();
+    }
+    return snap;
+  })();
+
+  return subagentMonitorState.inFlight;
+}
+
+function estimateSemanticContextBlocks(
+  steps,
+  systemPromptTokens,
+  toolsTokens,
+  contextTokens,
+  maxContextTokens
+) {
+  const sysTok = Math.max(0, Math.round(Number(systemPromptTokens) || 0));
+  const toolDefTok = Math.max(0, Math.round(Number(toolsTokens) || 0));
+  const totalCtx = Math.max(0, Math.round(Number(contextTokens) || 0));
+  const maxCap = Math.max(totalCtx, Math.round(Number(maxContextTokens) || DEFAULT_CONTEXT_WINDOW_CAP));
+  const msgBudget = Math.max(0, totalCtx - sysTok - toolDefTok);
+
+  let rawUser = 0;
+  let rawAssist = 0;
+  let rawToolCall = 0;
+  let rawToolResult = 0;
+  let rawOther = 0;
+
+  if (Array.isArray(steps) && steps.length > 0) {
+    for (const s of steps) {
+      const sc = String(s?.step?.case || '');
+      const val = s?.step?.value;
+      if (!sc) continue;
+      if (sc === 'userInput') {
+        const txt = extractUserInputPromptText(val);
+        rawUser += Math.max(12, estimateDomTextTokens(txt || safeJsonStringifyForTokenEstimate(val)));
+      } else if (sc === 'plannerResponse') {
+        const muOut = Number(s?.metadata?.modelUsage?.outputTokens || 0);
+        const est =
+          muOut > 0
+            ? muOut
+            : estimateDomTextTokens(
+                String(val?.modifiedResponse || val?.response || '') +
+                  String(val?.thinking || '')
+              );
+        rawAssist += Math.max(16, est);
+        if (Array.isArray(val?.toolCalls) && val.toolCalls.length > 0) {
+          rawToolCall += Math.max(
+            12,
+            Math.round(safeJsonStringifyForTokenEstimate(val.toolCalls).length / 3.6)
+          );
+        }
+      } else if (sc === 'systemMessage' || sc === 'checkpoint' || sc === 'errorMessage') {
+        rawOther += Math.max(8, Math.round(safeJsonStringifyForTokenEstimate(val).length / 3.8));
+      } else {
+        // Built-in & MCP tool steps: separate call args from tool output/result
+        let callBytes = 0;
+        let resBytes = 0;
+        if (val && typeof val === 'object') {
+          for (const [k, v] of Object.entries(val)) {
+            if (v == null) continue;
+            const len = safeJsonStringifyForTokenEstimate(v).length;
+            if (
+              /result|output|stdout|stderr|content|response|matches|files|lines|diff|body|summary|entries|items/i.test(
+                k
+              )
+            ) {
+              resBytes += len;
+            } else {
+              callBytes += len;
+            }
+          }
+        }
+        rawToolCall += Math.max(10, Math.round(callBytes / 3.6));
+        rawToolResult += Math.max(16, Math.round(resBytes / 3.6));
+      }
+    }
+  }
+
+  let userTok = 0;
+  let assistTok = 0;
+  let toolCallTok = 0;
+  let toolResultTok = 0;
+  let otherTok = 0;
+
+  const rawSum = rawUser + rawAssist + rawToolCall + rawToolResult + rawOther;
+  if (msgBudget > 0 && rawSum > 0) {
+    const ratio = msgBudget / rawSum;
+    userTok = Math.round(rawUser * ratio);
+    assistTok = Math.round(rawAssist * ratio);
+    toolCallTok = Math.round(rawToolCall * ratio);
+    toolResultTok = Math.round(rawToolResult * ratio);
+    otherTok = Math.max(0, msgBudget - userTok - assistTok - toolCallTok - toolResultTok);
+  } else if (msgBudget > 0) {
+    userTok = Math.round(msgBudget * 0.22);
+    assistTok = Math.round(msgBudget * 0.38);
+    toolCallTok = Math.round(msgBudget * 0.12);
+    toolResultTok = Math.round(msgBudget * 0.22);
+    otherTok = Math.max(0, msgBudget - userTok - assistTok - toolCallTok - toolResultTok);
+  }
+
+  const usedTotal = sysTok + toolDefTok + userTok + assistTok + toolCallTok + toolResultTok + otherTok;
+  const freeTok = Math.max(0, maxCap - usedTotal);
+
+  return {
+    maxCap,
+    usedTotal,
+    free: freeTok,
+    blocks: [
+      { id: 'system', zh: '系统指令', en: 'System Prompt', tokens: sysTok },
+      { id: 'tools', zh: '工具定义', en: 'Tool Defs', tokens: toolDefTok },
+      { id: 'user', zh: '用户消息', en: 'User Msgs', tokens: userTok },
+      { id: 'assistant', zh: '助手回复', en: 'Assistant', tokens: assistTok },
+      { id: 'toolCall', zh: '工具调用', en: 'Tool Calls', tokens: toolCallTok },
+      { id: 'toolResult', zh: '工具结果', en: 'Tool Results', tokens: toolResultTok },
+      { id: 'other', zh: '其他开销', en: 'Other', tokens: otherTok },
+      { id: 'free', zh: '剩余空间', en: 'Free Space', tokens: freeTok }
+    ]
+  };
+}
 
 async function syncBridgeUsageLedger(liveTelem = null, force = false) {
   if (ctx.hostMode === 'web' || !ctx.state || !ctx.state.bridgePort || typeof ctx.bridgeFetch !== 'function') {
@@ -755,7 +1394,8 @@ function getOrCreateTrajectoryCacheEntry(convoId) {
     turns: [],
     genTiming: null,
     attachmentSig: '',
-    attachmentSummary: null
+    attachmentSummary: null,
+    stepSemanticWeights: null
   };
   fullTrajectoryCacheMap.set(convoId, entry);
   return entry;
@@ -1291,6 +1931,7 @@ ctx.fetchFullConversationTurns = async function fetchFullConversationTurns(force
 
   const svc = resolveCascadeAgentService();
   if (!svc || typeof svc.getCascadeTrajectory !== 'function') {
+    fetchSqliteTelemetryFallback(convoId, force).catch(() => {});
     return cacheEntry.turns;
   }
 
@@ -1337,10 +1978,14 @@ ctx.fetchFullConversationTurns = async function fetchFullConversationTurns(force
         cacheEntry.totalSteps = allSteps.length;
         cacheEntry.fetchedAt = Date.now();
         cacheEntry.turns = parsed;
+        cacheEntry.stepSemanticWeights = estimateSemanticContextBlocks(allSteps, 0, 0, 10000, 10000);
         cacheEntry.responseModel =
           extractServedResponseModel(allSteps, genMetaList, resp?.trajectory?.metadata) ||
           cacheEntry.responseModel ||
           '';
+        if (!cacheEntry.responseModel || !cacheEntry.genTiming?.latest?.ttftSec) {
+          fetchSqliteTelemetryFallback(convoId, false).catch(() => {});
+        }
         recordDailyUsageTurns(convoId, parsed);
 
         if (ctx.hostMode !== 'web' && ctx.state?.bridgePort && typeof ctx.bridgeFetch === 'function') {
@@ -1389,6 +2034,7 @@ ctx.fetchFullConversationTurns = async function fetchFullConversationTurns(force
       }
       return cacheEntry.turns;
     } catch {
+      fetchSqliteTelemetryFallback(convoId, false).catch(() => {});
       return cacheEntry.turns;
     } finally {
       cacheEntry.inFlight = null;
@@ -1557,13 +2203,41 @@ ctx.extractConversationTelemetry = function extractConversationTelemetry() {
   );
 
   const promptSideTokens = inputTokens + cacheWriteTokens + cacheReadTokens;
+  const inputPlusCacheRead = inputTokens + cacheReadTokens;
   const cwu = st.contextWindowUsage;
   const officialEstimated = Number(cwu?.estimatedTokensUsed || 0);
   let maxContextTokens = Number(cwu?.maxContextTokens || 0) || DEFAULT_CONTEXT_WINDOW_CAP;
-  let contextTokens =
-    officialEstimated > 0 ? officialEstimated : promptSideTokens + lastResponseTokens;
+  let contextTokens = Math.max(
+    officialEstimated > 0 ? officialEstimated : promptSideTokens + lastResponseTokens,
+    inputPlusCacheRead
+  );
   let cacheHitPct =
     promptSideTokens > 0 ? Math.round((cacheReadTokens / promptSideTokens) * 1000) / 10 : 0;
+
+  const sqliteData = convoId ? sqliteTelemetryCacheMap.get(convoId)?.data || null : null;
+  if (sqliteData && sqliteData.ok) {
+    const sqlCw = sqliteData.contextWindow || {};
+    const sqlLatestChat = sqliteData.latest?.chatModel || {};
+    const sqlUsage = sqlLatestChat.usage || {};
+    const sqlInPlusCache =
+      (Number(sqlUsage.inputTokens) || 0) + (Number(sqlUsage.cacheReadTokens) || 0);
+    const sqlEstCtx = Math.max(Number(sqlCw.estimatedTokensUsed) || 0, sqlInPlusCache);
+    if (sqlEstCtx > contextTokens) {
+      contextTokens = sqlEstCtx;
+    }
+    if (!Number(cwu?.maxContextTokens) && Number(sqlCw.maxContextTokens) > 0) {
+      maxContextTokens = Number(sqlCw.maxContextTokens);
+    }
+    if (cacheHitPct === 0) {
+      const sqlPrompt =
+        (Number(sqlUsage.inputTokens) || 0) +
+        (Number(sqlUsage.cacheWriteTokens) || 0) +
+        (Number(sqlUsage.cacheReadTokens) || 0);
+      if (sqlPrompt > 0) {
+        cacheHitPct = Math.round(((Number(sqlUsage.cacheReadTokens) || 0) / sqlPrompt) * 1000) / 10;
+      }
+    }
+  }
 
   const tailStepObj = steps.length > 0 ? steps[steps.length - 1] : null;
   let tailErrorRaw = '';
@@ -1817,8 +2491,89 @@ ctx.extractConversationTelemetry = function extractConversationTelemetry() {
     : '';
   const uiModelName =
     domModelLabel && domModelLabel.length <= 64 ? domModelLabel : lastGenModel;
-  const responseModel =
+  let responseModel =
     extractServedResponseModel(steps, genList, ts.metadata) || cacheEntry?.responseModel || '';
+  if (!responseModel && sqliteData && sqliteData.ok) {
+    const sqlModel = sqliteData.responseModel || sqliteData.modelDisplayName || '';
+    if (isMeaningfulServedModelId(sqlModel)) {
+      responseModel = String(sqlModel).trim();
+    }
+  }
+
+  let resolvedTtftSec =
+    Math.round((serverTtftSec || lastTurn?.lastStepTtftSec || 0) * 100) / 100;
+  let resolvedStreamSec = Math.round((serverStreamSec || 0) * 100) / 100;
+  if (sqliteData && sqliteData.ok) {
+    const sqlLatestChat = sqliteData.latest?.chatModel || {};
+    const sqlUsage = sqlLatestChat.usage || {};
+    const sqlTtft =
+      Number(sqlLatestChat.timeToFirstTokenSec) || Number(sqliteData.totals?.avgTtftSec) || 0;
+    const sqlStream =
+      Number(sqlLatestChat.streamingDurationSec) || Number(sqliteData.totals?.avgStreamingSec) || 0;
+    if (resolvedTtftSec <= 0 && sqlTtft > 0) {
+      resolvedTtftSec = Math.round(sqlTtft * 100) / 100;
+    }
+    if (resolvedStreamSec <= 0 && sqlStream > 0) {
+      resolvedStreamSec = Math.round(sqlStream * 100) / 100;
+    }
+    if (tokPerSec <= 0 && sqlStream > 0.08) {
+      const sqlOut =
+        Number(sqlUsage.outputTokens) ||
+        (Number(sqliteData.totals?.callCount) > 0
+          ? Number(sqliteData.totals?.outputTokens || 0) / Number(sqliteData.totals.callCount)
+          : 0);
+      if (sqlOut > 0) {
+        tokPerSec = Math.round((sqlOut / sqlStream) * 10) / 10;
+      }
+    }
+  }
+
+  if (
+    convoId &&
+    (contextTokens === 0 ||
+      resolvedTtftSec <= 0 ||
+      tokPerSec <= 0 ||
+      !responseModel ||
+      !Number(cwu?.maxContextTokens))
+  ) {
+    fetchSqliteTelemetryFallback(convoId, false).catch(() => {});
+  }
+
+  const semanticBlocks = estimateSemanticContextBlocks(
+    steps,
+    systemPromptTokens,
+    toolsTokens,
+    contextTokens,
+    maxContextTokens
+  );
+  if (
+    steps.length < totalSteps &&
+    cacheEntry?.stepSemanticWeights &&
+    cacheEntry.stepSemanticWeights.blocks
+  ) {
+    // Re-proportion message sub-blocks using full-trajectory weights when stepsInSlice is truncated
+    const msgBudget = Math.max(0, contextTokens - systemPromptTokens - toolsTokens);
+    const wBlocks = cacheEntry.stepSemanticWeights.blocks;
+    const wMap = {};
+    let wSum = 0;
+    for (const b of wBlocks) {
+      if (['user', 'assistant', 'toolCall', 'toolResult', 'other'].includes(b.id)) {
+        wMap[b.id] = b.tokens;
+        wSum += b.tokens;
+      }
+    }
+    if (wSum > 0 && msgBudget > 0) {
+      let assigned = 0;
+      for (const blk of semanticBlocks.blocks) {
+        if (['user', 'assistant', 'toolCall', 'toolResult'].includes(blk.id)) {
+          blk.tokens = Math.round((wMap[blk.id] / wSum) * msgBudget);
+          assigned += blk.tokens;
+        }
+      }
+      const otherBlk = semanticBlocks.blocks.find((b) => b.id === 'other');
+      if (otherBlk) otherBlk.tokens = Math.max(0, msgBudget - assigned);
+    }
+  }
 
   if (convoId && (sliceStart === 0 || (cacheEntry && cacheEntry.turns.length > 0))) {
     recordDailyUsageTurns(convoId, mergedTurns);
@@ -1837,10 +2592,6 @@ ctx.extractConversationTelemetry = function extractConversationTelemetry() {
   const latestEndSec = lastTurn?.endSec || endSec || 0;
   const sessionWallSpanSec =
     createdSec > 0 && latestEndSec >= createdSec ? Math.round(latestEndSec - createdSec) : 0;
-
-  const resolvedTtftSec =
-    Math.round((serverTtftSec || lastTurn?.lastStepTtftSec || 0) * 100) / 100;
-  const resolvedStreamSec = Math.round((serverStreamSec || 0) * 100) / 100;
 
   cachedTelemetry = {
     conversationId: convoId,
@@ -1889,6 +2640,8 @@ ctx.extractConversationTelemetry = function extractConversationTelemetry() {
     modelName: uiModelName,
     responseModel,
     tailErrorInfo,
+    semanticBlocks,
+    sqliteSource: sqliteData?.source || '',
     attachmentSummary: cacheEntry?.attachmentSummary || null
   };
 
@@ -2419,8 +3172,15 @@ function build14DayUsageTrendHtml() {
             `${c.date} · Total ${formatCompactTokens(c.total)}${splitPart}${costPart}`
           )
         );
-        const ring = isToday ? 'box-shadow:0 0 0 1px var(--foreground);' : '';
-        return `<div title="${tip}" style="width:100%;height:8px;border-radius:2px;background:${bg};${ring}"></div>`;
+        const isSelectedDate = Boolean(tmV2State.sankeyDate && tmV2State.sankeyDate === c.date);
+        const ring = isSelectedDate
+          ? `box-shadow:0 0 0 1.5px ${accentTone.fg};`
+          : isToday
+          ? 'box-shadow:0 0 0 1px var(--foreground);'
+          : '';
+        return `<div data-agyplus-heatmap-date="${tmEsc(
+          c.date
+        )}" title="${tip}" style="width:100%;height:8px;border-radius:2px;background:${bg};cursor:pointer;${ring}"></div>`;
       })
       .join('');
 
@@ -2436,7 +3196,10 @@ function build14DayUsageTrendHtml() {
 
     const legendHtml = `<div style="display:flex;align-items:center;justify-content:space-between;font-size:10px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;"><span>${tmEsc(
       cells[0]?.date || ''
-    )} — ${tmEsc(cells[cells.length - 1]?.date || '')}</span><span style="display:inline-flex;align-items:center;gap:3px;"><span>${tmT(
+    )} — ${tmEsc(cells[cells.length - 1]?.date || '')} · ${tmT(
+      '点击任意日期块下钻流向桑基图',
+      'Click any day to drill down into Sankey flow'
+    )}</span><span style="display:inline-flex;align-items:center;gap:3px;"><span>${tmT(
       '少',
       'Less'
     )}</span>${levelPalette
@@ -2538,7 +3301,7 @@ function build14DayUsageTrendHtml() {
               outH > 0 ? '0 0 3px 3px' : '3px'
             };"></div>`
           : `<div style="width:100%;height:2px;background:color-mix(in srgb, var(--foreground) 16%, transparent);border-radius:2px;"></div>`;
-      return `<div title="${tip}" style="display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0;"><div style="width:100%;height:52px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;padding:0 2px;">${barInner}</div><span style="font-size:9.5px;line-height:1;color:${
+      return `<div data-agyplus-heatmap-date="${tmEsc(r.key)}" title="${tip}" style="display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0;cursor:pointer;"><div style="width:100%;height:52px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;padding:0 2px;">${barInner}</div><span style="font-size:9.5px;line-height:1;color:${
         isToday ? accentTone.fg : 'var(--muted-foreground)'
       };font-weight:${isToday ? '600' : '400'};font-variant-numeric:tabular-nums;white-space:nowrap;">${
         showTick ? tmEsc(r.shortLabel) : '·'
@@ -2562,29 +3325,1700 @@ function build14DayUsageTrendHtml() {
   )} ${formatCompactTokens(sumOut)}</span></div></div><div style="display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:4px;align-items:end;">${barsHtml}</div></div>`;
 }
 
+// === Telemetry Monitor Modal v2 State, Data Fetchers & Visual Builders (P1-2 / P2-1 / P2-2 / P2-7) ===
+const tmV2State = (window.__AGYPLUS_TM_V2_CACHE__ = window.__AGYPLUS_TM_V2_CACHE__ || {
+  activeTab: 'overview', // 'overview' | 'context' | 'tools'
+  anatomyMode: 'treemap', // 'treemap' | 'waffle'
+  sankeyDate: '', // '' for all-time, or 'YYYY-MM-DD'
+  sankeyVisible: false,
+  sankeyData: null,
+  sankeyKey: '',
+  sankeyLoading: false,
+  sankeyError: '',
+  quotaZoom: '7d', // '24h' | '7d' | '14d'
+  quotaOffsetMs: 0,
+  quotaPool: 'all', // 'all' | 'gemini' | 'third-party'
+  toolsDays: 14,
+  toolsFilter: 'all', // 'all' | 'builtin' | 'mcp' | 'servers'
+  toolsData: null,
+  compactionData: null,
+  toolsFetchedAt: 0,
+  toolsFetchedDays: 0,
+  toolsLoading: false,
+  toolsError: '',
+  contextData: null,
+  contextWorkspace: '',
+  contextFetchedAt: 0,
+  contextLoading: false,
+  contextError: '',
+  contextSearch: '',
+  contextSelectedId: '',
+  contextReadCache: {},
+  contextReadLoading: false,
+  contextReadError: ''
+});
+
+function formatMsHuman(msRaw) {
+  const ms = Number(msRaw) || 0;
+  if (ms <= 0) return '--';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(ms >= 10000 ? 1 : 2)}s`;
+}
+
+function formatBytesHuman(bytesRaw) {
+  const b = Math.max(0, Number(bytesRaw) || 0);
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function fetchToolsAndCompactionData(days = tmV2State.toolsDays, force = false) {
+  if (!isDesktopBridgeReady()) return null;
+  const now = Date.now();
+  if (
+    !force &&
+    tmV2State.toolsData &&
+    tmV2State.toolsFetchedDays === days &&
+    now - tmV2State.toolsFetchedAt < 20000
+  ) {
+    return { tools: tmV2State.toolsData, compaction: tmV2State.compactionData };
+  }
+  if (tmV2State.toolsLoading) return null;
+  tmV2State.toolsLoading = true;
+  tmV2State.toolsError = '';
+  try {
+    const resp = await ctx.bridgeFetch(`/api/telemetry/tools?days=${encodeURIComponent(days)}`, {
+      method: 'GET'
+    });
+    const json = resp && resp.ok ? await resp.json().catch(() => null) : null;
+    if (json && json.ok !== false) {
+      tmV2State.toolsData = json.tools || null;
+      tmV2State.compactionData = json.compaction || null;
+      tmV2State.toolsFetchedAt = Date.now();
+      tmV2State.toolsFetchedDays = days;
+      tmV2State.toolsError = '';
+    } else {
+      tmV2State.toolsError = (json && json.error) || tmT('暂无法获取工具统计数据', 'Tools analytics unavailable');
+    }
+  } catch {
+    tmV2State.toolsError = tmT('桥接服务不可用', 'Bridge unavailable');
+  } finally {
+    tmV2State.toolsLoading = false;
+    if (typeof ctx.syncTelemetryMonitorModal === 'function') {
+      ctx.syncTelemetryMonitorModal(true);
+    }
+  }
+  return { tools: tmV2State.toolsData, compaction: tmV2State.compactionData };
+}
+
+async function fetchSankeyBreakdownData(dateStr = tmV2State.sankeyDate, force = false) {
+  const cleanDate = String(dateStr || '').trim();
+  const key = cleanDate || 'all';
+  if (!force && tmV2State.sankeyData && tmV2State.sankeyKey === key) {
+    return tmV2State.sankeyData;
+  }
+  if (!isDesktopBridgeReady()) {
+    if (!cleanDate && bridgeLedgerCache.data?.sankey) {
+      tmV2State.sankeyData = bridgeLedgerCache.data.sankey;
+      tmV2State.sankeyKey = key;
+      tmV2State.sankeyError = '';
+      return tmV2State.sankeyData;
+    }
+    tmV2State.sankeyError = tmT('仅桌面端支持桑基流向分析', 'Sankey breakdown requires desktop bridge');
+    return null;
+  }
+  tmV2State.sankeyLoading = true;
+  tmV2State.sankeyError = '';
+  if (typeof ctx.syncTelemetryMonitorModal === 'function') ctx.syncTelemetryMonitorModal(true);
+  try {
+    const q = cleanDate ? `?date=${encodeURIComponent(cleanDate)}` : '';
+    const resp = await ctx.bridgeFetch(`/api/ledger/sankey${q}`, { method: 'GET' });
+    const json = resp && resp.ok ? await resp.json().catch(() => null) : null;
+    if (json && json.ok !== false) {
+      tmV2State.sankeyData = json;
+      tmV2State.sankeyKey = key;
+      tmV2State.sankeyError = '';
+    } else if (!cleanDate && bridgeLedgerCache.data?.sankey) {
+      tmV2State.sankeyData = bridgeLedgerCache.data.sankey;
+      tmV2State.sankeyKey = key;
+      tmV2State.sankeyError = '';
+    } else {
+      tmV2State.sankeyError = (json && json.error) || tmT('暂无流向账本数据', 'No Sankey ledger data');
+    }
+  } catch {
+    if (!cleanDate && bridgeLedgerCache.data?.sankey) {
+      tmV2State.sankeyData = bridgeLedgerCache.data.sankey;
+      tmV2State.sankeyKey = key;
+      tmV2State.sankeyError = '';
+    } else {
+      tmV2State.sankeyError = tmT('拉取流向数据失败', 'Failed to load Sankey data');
+    }
+  } finally {
+    tmV2State.sankeyLoading = false;
+    if (typeof ctx.syncTelemetryMonitorModal === 'function') ctx.syncTelemetryMonitorModal(true);
+  }
+  return tmV2State.sankeyData;
+}
+
+async function fetchContextInspectData(force = false) {
+  const convoId = cachedTelemetry?.conversationId || resolveActiveConvoId(findCascadeAgentState());
+  const ws = resolveActiveWorkspacePath(convoId);
+  const now = Date.now();
+  if (
+    !force &&
+    tmV2State.contextData &&
+    tmV2State.contextWorkspace === ws &&
+    now - tmV2State.contextFetchedAt < 20000
+  ) {
+    return tmV2State.contextData;
+  }
+  if (!isDesktopBridgeReady()) {
+    tmV2State.contextError = tmT('仅桌面端支持本地上下文规则检查', 'Context inspector requires desktop bridge');
+    return null;
+  }
+  if (tmV2State.contextLoading) return null;
+  tmV2State.contextLoading = true;
+  tmV2State.contextError = '';
+  try {
+    const q = ws ? `?workspace=${encodeURIComponent(ws)}` : '';
+    const resp = await ctx.bridgeFetch(`/api/context/inspect${q}`, { method: 'GET' });
+    const json = resp && resp.ok ? await resp.json().catch(() => null) : null;
+    if (json && json.ok !== false) {
+      tmV2State.contextData = json;
+      tmV2State.contextWorkspace = ws;
+      tmV2State.contextFetchedAt = Date.now();
+      tmV2State.contextError = '';
+      tmV2State.contextReadCache = {};
+      const allItems = [
+        ...(Array.isArray(json.rules) ? json.rules : json.groups?.rules || []),
+        ...(Array.isArray(json.skills) ? json.skills : json.groups?.skills || []),
+        ...(Array.isArray(json.mcp) ? json.mcp : json.groups?.mcp || [])
+      ];
+      if (!allItems.some((x) => x && x.itemId === tmV2State.contextSelectedId)) {
+        tmV2State.contextSelectedId = allItems[0]?.itemId || '';
+      }
+      if (tmV2State.contextSelectedId) {
+        fetchContextItemContent(tmV2State.contextSelectedId).catch(() => {});
+      }
+    } else {
+      tmV2State.contextError = (json && json.error) || tmT('上下文检查失败', 'Context inspection failed');
+    }
+  } catch {
+    tmV2State.contextError = tmT('桥接服务不可用', 'Bridge unavailable');
+  } finally {
+    tmV2State.contextLoading = false;
+    if (typeof ctx.syncTelemetryMonitorModal === 'function') ctx.syncTelemetryMonitorModal(true);
+  }
+  return tmV2State.contextData;
+}
+
+async function fetchContextItemContent(itemId) {
+  const cleanId = String(itemId || '').trim();
+  if (!cleanId || !isDesktopBridgeReady()) return null;
+  if (tmV2State.contextReadCache && tmV2State.contextReadCache[cleanId]) {
+    return tmV2State.contextReadCache[cleanId];
+  }
+  tmV2State.contextReadLoading = true;
+  tmV2State.contextReadError = '';
+  if (typeof ctx.syncTelemetryMonitorModal === 'function') ctx.syncTelemetryMonitorModal(true);
+  try {
+    const resp = await ctx.bridgeFetch(
+      `/api/context/read?itemId=${encodeURIComponent(cleanId)}`,
+      { method: 'GET' }
+    );
+    const json = resp && resp.ok ? await resp.json().catch(() => null) : null;
+    if (json && json.ok) {
+      tmV2State.contextReadCache = tmV2State.contextReadCache || {};
+      tmV2State.contextReadCache[cleanId] = json;
+      tmV2State.contextReadError = '';
+      return json;
+    }
+    tmV2State.contextReadError =
+      (json && json.error) || tmT('读取失败或条目已过期，请刷新列表', 'Read failed or expired; refresh list');
+  } catch {
+    tmV2State.contextReadError = tmT('读取上下文内容失败', 'Failed to read context item');
+  } finally {
+    tmV2State.contextReadLoading = false;
+    if (typeof ctx.syncTelemetryMonitorModal === 'function') ctx.syncTelemetryMonitorModal(true);
+  }
+  return null;
+}
+
+function buildModalSubagentsHtml(snap) {
+  const subs = Array.isArray(snap?.subagents) ? snap.subagents : [];
+  const pars = Array.isArray(snap?.parallel) ? snap.parallel : [];
+  const accentTone = tmTone('accent');
+  const successTone = tmTone('success', true);
+  const dangerTone = tmTone('danger', true);
+
+  if (subs.length === 0 && pars.length === 0) {
+    return `<div style="padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--muted-foreground);"><span style="display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--foreground);">${TM_SVG_BRANCH(
+      12
+    )}<span>${tmT('子代理与并行会话', 'Subagents & Parallel Sessions')}</span></span><span>${tmT(
+      '当前无活跃子代理或并行运行会话',
+      'No active subagents or parallel sessions'
+    )}</span></div>`;
+  }
+
+  const renderItemRow = (item, isParallel) => {
+    const indentPx = isParallel ? 0 : Math.min(3, Math.max(0, Number(item.nestingDepth) || 0)) * 12;
+    const statusLabel = item.running
+      ? tmT('运行中', 'Running')
+      : item.killed
+      ? tmT('已终止', 'Stopped')
+      : tmT('已完成', 'Idle');
+    const statusBg = item.running ? successTone.bg : item.killed ? dangerTone.bg : TM_BG_SUBTLE;
+    const statusFg = item.running
+      ? successTone.fg
+      : item.killed
+      ? dangerTone.fg
+      : 'var(--muted-foreground)';
+    const statusBd = item.running ? successTone.bd : item.killed ? dangerTone.bd : 'var(--border)';
+    const roleLabel =
+      item.subagentRole ||
+      item.subagentTypeName ||
+      (isParallel ? tmT('并行会话', 'Parallel') : tmT('子代理', 'Subagent'));
+    const cap = item.maxContextTokens || DEFAULT_CONTEXT_WINDOW_CAP;
+    const pct =
+      item.contextTokens > 0 ? Math.min(100, Math.round((item.contextTokens / cap) * 1000) / 10) : 0;
+    const barColor =
+      item.contextTokens > 0 ? getContextPressureColor(item.contextTokens, cap) : 'var(--border)';
+    const ctxText =
+      item.contextTokens > 0
+        ? `${formatCompactTokens(item.contextTokens)} / ${formatCompactTokens(cap)} (${pct}%)`
+        : item.stepCount > 0
+        ? `${item.stepCount} ${tmT('步', 'steps')}`
+        : '--';
+
+    return `<button type="button" data-agyplus-jump-cid="${tmEsc(
+      item.cascadeId
+    )}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:5px 8px 5px ${
+      8 + indentPx
+    }px;border-radius:7px;border:1px solid var(--border);background:var(--background);color:var(--foreground);cursor:pointer;text-align:left;outline:none;font-size:11.5px;"><span style="display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;"><span style="width:6px;height:6px;border-radius:9999px;background:${statusFg};flex-shrink:0;"></span><span style="font-size:10px;padding:1px 5px;border-radius:4px;background:${accentTone.bg};color:${accentTone.fg};border:1px solid ${accentTone.bd};flex-shrink:0;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${tmEsc(
+      roleLabel
+    )}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;">${tmEsc(
+      item.title
+    )}</span></span><span style="display:inline-flex;align-items:center;gap:8px;flex-shrink:0;font-variant-numeric:tabular-nums;"><span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:46px;height:4px;border-radius:9999px;background:color-mix(in srgb, var(--foreground) 12%, transparent);overflow:hidden;display:inline-block;"><span style="display:block;height:100%;width:${
+      item.contextTokens > 0 ? Math.max(4, Math.round(pct)) : 0
+    }%;background:${barColor};"></span></span><span style="font-size:10.5px;color:var(--muted-foreground);min-width:66px;text-align:right;">${tmEsc(
+      ctxText
+    )}</span></span><span style="font-size:10px;padding:1px 5px;border-radius:4px;background:${statusBg};color:${statusFg};border:1px solid ${statusBd};font-weight:600;">${tmEsc(
+      statusLabel
+    )}</span></span></button>`;
+  };
+
+  const parts = [];
+  if (subs.length > 0) {
+    parts.push(
+      `<div style="display:flex;flex-direction:column;gap:4px;"><div style="font-size:10.5px;color:var(--muted-foreground);font-weight:600;">${tmT(
+        `当前会话子代理 (${subs.length})`,
+        `Active & Recent Subagents (${subs.length})`
+      )}</div>${subs.slice(0, 8).map((s) => renderItemRow(s, false)).join('')}</div>`
+    );
+  }
+  if (pars.length > 0) {
+    parts.push(
+      `<div style="display:flex;flex-direction:column;gap:4px;"><div style="font-size:10.5px;color:var(--muted-foreground);font-weight:600;">${tmT(
+        `并行运行会话 (${pars.length})`,
+        `Parallel Running Sessions (${pars.length})`
+      )}</div>${pars.slice(0, 6).map((p) => renderItemRow(p, true)).join('')}</div>`
+    );
+  }
+
+  return `<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;flex-direction:column;gap:8px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--foreground);">${TM_SVG_BRANCH(
+    13
+  )}<span>${tmT('子代理与并行会话', 'Subagents & Parallel Sessions')}</span></span><span style="font-size:11px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;">${tmT(
+    `子代理 ${subs.length} · 并行 ${pars.length} · 点击跳转`,
+    `${subs.length} Subagents · ${pars.length} Parallel · Click to switch`
+  )}</span></div><div style="display:flex;flex-direction:column;gap:7px;max-height:164px;overflow-y:auto;">${parts.join(
+    ''
+  )}</div></div>`;
+}
+
+function resolveCompactionForecast(data, compaction) {
+  if (!data || !compaction || !compaction.ok) return null;
+  const overall = compaction.overall || null;
+  const byModel = compaction.byModel || {};
+  const modelCand = String(data.responseModel || data.modelName || '').toLowerCase();
+  let matchedStats = null;
+  if (modelCand && byModel && typeof byModel === 'object') {
+    for (const [k, st] of Object.entries(byModel)) {
+      const kl = String(k || '').toLowerCase();
+      if (kl && (modelCand.includes(kl) || kl.includes(modelCand))) {
+        matchedStats = st;
+        break;
+      }
+    }
+  }
+  const ref = matchedStats && matchedStats.sampleCount > 0 ? matchedStats : overall;
+  const medianTokens = Number(ref?.medianTokens) || 0;
+  const sampleCount = Number(ref?.sampleCount) || 0;
+  if (medianTokens <= 0 || sampleCount <= 0) return null;
+
+  // Estimate average per-turn context growth from live turns or learned medianTokensPerTurn
+  let avgGrowth = 0;
+  const turns = Array.isArray(data.turns) ? data.turns : [];
+  if (turns.length >= 2) {
+    const deltas = [];
+    for (let i = 1; i < turns.length; i += 1) {
+      const prevC = Number(turns[i - 1]?.endContextTokens || 0);
+      const curC = Number(turns[i]?.endContextTokens || 0);
+      if (prevC > 0 && curC > prevC) deltas.push(curC - prevC);
+    }
+    if (deltas.length > 0) {
+      const recent = deltas.slice(-6);
+      avgGrowth = recent.reduce((a, b) => a + b, 0) / recent.length;
+    }
+  }
+  if (avgGrowth <= 0) {
+    avgGrowth =
+      Number(ref?.medianTokensPerTurn) ||
+      Number(overall?.medianTokensPerTurn) ||
+      (data.turnCount > 0 ? Math.max(1500, data.contextTokens / data.turnCount) : 0);
+  }
+
+  const remainingTokens = Math.max(0, medianTokens - (Number(data.contextTokens) || 0));
+  const estRemainingTurns =
+    remainingTokens <= 0 ? 0 : avgGrowth > 0 ? Math.max(1, Math.round(remainingTokens / avgGrowth)) : null;
+
+  return {
+    medianTokens,
+    sampleCount,
+    avgGrowth: Math.round(avgGrowth),
+    remainingTokens,
+    estRemainingTurns
+  };
+}
+
+function buildContextAnatomyHtml(data, compaction) {
+  const blocksObj = data?.semanticBlocks;
+  if (!data || !blocksObj || !Array.isArray(blocksObj.blocks) || data.contextTokens <= 0) {
+    return '';
+  }
+
+  const colorful = isColorModeActive();
+  const accentTone = tmTone('accent');
+  const warningTone = tmTone('warning', true);
+  const successTone = tmTone('success', true);
+  const mode = tmV2State.anatomyMode === 'waffle' ? 'waffle' : 'treemap';
+
+  const palette = colorful
+    ? {
+        system: 'var(--agyplus-accent, #2563eb)',
+        tools: 'var(--agyplus-warning, #d97706)',
+        user: 'var(--agyplus-success, #059669)',
+        assistant: 'var(--agyplus-purple, #7c3aed)',
+        toolCall: 'var(--agyplus-info, #0284c7)',
+        toolResult: 'var(--agyplus-pink, #db2777)',
+        other: 'color-mix(in srgb, var(--foreground) 50%, transparent)',
+        free: 'color-mix(in srgb, var(--foreground) 9%, transparent)'
+      }
+    : {
+        system: 'color-mix(in srgb, var(--foreground) 84%, transparent)',
+        tools: 'color-mix(in srgb, var(--foreground) 68%, transparent)',
+        user: 'color-mix(in srgb, var(--foreground) 56%, transparent)',
+        assistant: 'color-mix(in srgb, var(--foreground) 44%, transparent)',
+        toolCall: 'color-mix(in srgb, var(--foreground) 34%, transparent)',
+        toolResult: 'color-mix(in srgb, var(--foreground) 25%, transparent)',
+        other: 'color-mix(in srgb, var(--foreground) 18%, transparent)',
+        free: 'color-mix(in srgb, var(--foreground) 7%, transparent)'
+      };
+
+  const maxCap = Math.max(1, Number(blocksObj.maxCap) || DEFAULT_CONTEXT_WINDOW_CAP);
+  const blocks = blocksObj.blocks;
+  const forecast = resolveCompactionForecast(data, compaction);
+  const compactPct =
+    forecast && forecast.medianTokens > 0 && forecast.medianTokens < maxCap
+      ? Math.min(99, Math.max(4, Math.round((forecast.medianTokens / maxCap) * 100)))
+      : 0;
+
+  const modeBtnStyle = (active) =>
+    `display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:${
+      active ? '600' : '500'
+    };border:1px solid ${active ? accentTone.bd : 'transparent'};background:${
+      active ? accentTone.bg : 'transparent'
+    };color:${active ? accentTone.fg : 'var(--muted-foreground)'};cursor:pointer;line-height:1.35;outline:none;`;
+
+  const forecastBadge = forecast
+    ? `<span title="${tmEsc(
+        tmT(
+          `基于近 ${forecast.sampleCount} 次压缩样本学习 · 压缩中位线 ${formatCompactTokens(
+            forecast.medianTokens
+          )} · 均增 ${formatCompactTokens(forecast.avgGrowth)}/轮`,
+          `Learned from ${forecast.sampleCount} checkpoints · Median ${formatCompactTokens(
+            forecast.medianTokens
+          )} · Avg +${formatCompactTokens(forecast.avgGrowth)}/turn`
+        )
+      )}" style="display:inline-flex;align-items:center;gap:4px;font-size:10.5px;padding:1px 7px;border-radius:9999px;background:${
+        forecast.estRemainingTurns === 0 || (forecast.estRemainingTurns != null && forecast.estRemainingTurns <= 3)
+          ? warningTone.bg
+          : TM_BG_SUBTLE
+      };color:${
+        forecast.estRemainingTurns === 0 || (forecast.estRemainingTurns != null && forecast.estRemainingTurns <= 3)
+          ? warningTone.fg
+          : 'var(--muted-foreground)'
+      };border:1px solid ${
+        forecast.estRemainingTurns === 0 || (forecast.estRemainingTurns != null && forecast.estRemainingTurns <= 3)
+          ? warningTone.bd
+          : 'var(--border)'
+      };font-variant-numeric:tabular-nums;cursor:help;">${TM_SVG_COMPRESS(10)}<span>${
+        forecast.estRemainingTurns === 0
+          ? tmT('已达历史压缩中位线，随时可能触发压缩', 'At median compaction threshold')
+          : forecast.estRemainingTurns != null
+          ? tmT(
+              `预计约 ${forecast.estRemainingTurns} 轮后触发自动压缩`,
+              `Est. ~${forecast.estRemainingTurns} turns until auto-compaction`
+            )
+          : tmT(
+              `历史压缩线 ${formatCompactTokens(forecast.medianTokens)}`,
+              `Compaction median ${formatCompactTokens(forecast.medianTokens)}`
+            )
+      }</span></span>`
+    : '';
+
+  let vizHtml = '';
+  if (mode === 'waffle') {
+    // 100-cell (20x5) Waffle Grid representing 100% of context window
+    const cellSlots = [];
+    let allocated = 0;
+    const usedBlocks = blocks.filter((b) => b.id !== 'free' && b.tokens > 0);
+    for (const blk of usedBlocks) {
+      const exact = (blk.tokens / maxCap) * 100;
+      const count = exact >= 0.35 ? Math.max(1, Math.round(exact)) : 0;
+      for (let k = 0; k < count && allocated < 100; k += 1) {
+        cellSlots.push(blk);
+        allocated += 1;
+      }
+    }
+    const freeBlk = blocks.find((b) => b.id === 'free') || {
+      id: 'free',
+      zh: '剩余空间',
+      en: 'Free Space',
+      tokens: Math.max(0, maxCap - data.contextTokens)
+    };
+    while (cellSlots.length < 100) {
+      cellSlots.push(freeBlk);
+    }
+    const cellsHtml = cellSlots
+      .map((blk, idx) => {
+        const pct = Math.round((blk.tokens / maxCap) * 1000) / 10;
+        const tip = tmEsc(
+          `${tmT(blk.zh, blk.en)}: ${formatCompactTokens(blk.tokens)} (${pct}%)`
+        );
+        const isCompMark = compactPct > 0 && idx + 1 === compactPct;
+        const markStyle = isCompMark
+          ? `box-shadow:0 0 0 1.5px ${warningTone.fg};`
+          : '';
+        return `<div title="${tip}" style="height:12px;border-radius:2.5px;background:${
+          palette[blk.id] || palette.other
+        };${markStyle}"></div>`;
+      })
+      .join('');
+    vizHtml = `<div data-agyplus-role="tm-anatomy-waffle" style="display:grid;grid-template-columns:repeat(20,minmax(0,1fr));gap:3px;">${cellsHtml}</div>`;
+  } else {
+    // Squarified 2-band Treemap proportional to maxCap
+    const nonZero = blocks.filter((b) => b.tokens > 0);
+    const usedItems = nonZero.filter((b) => b.id !== 'free').sort((a, b) => b.tokens - a.tokens);
+    const freeItem = nonZero.find((b) => b.id === 'free') || null;
+    const usedSum = usedItems.reduce((s, b) => s + b.tokens, 0);
+    const usedPct = Math.min(100, Math.max(4, Math.round((usedSum / maxCap) * 1000) / 10));
+    const freePct = Math.max(0, Math.round((100 - usedPct) * 10) / 10);
+
+    // Split usedItems into 2 balanced rows for crisp rectangular treemap cells
+    const rowA = [];
+    const rowB = [];
+    let sumA = 0;
+    let sumB = 0;
+    for (const item of usedItems) {
+      if (sumA <= sumB) {
+        rowA.push(item);
+        sumA += item.tokens;
+      } else {
+        rowB.push(item);
+        sumB += item.tokens;
+      }
+    }
+    const renderBand = (items, bandSum) => {
+      if (items.length === 0 || bandSum <= 0) return '';
+      return items
+        .map((blk) => {
+          const wPct = Math.max(4, Math.round((blk.tokens / bandSum) * 1000) / 10);
+          const totalPct = Math.round((blk.tokens / maxCap) * 1000) / 10;
+          const label = tmT(blk.zh, blk.en);
+          const tip = tmEsc(`${label}: ${blk.tokens.toLocaleString()} (${totalPct}%)`);
+          const showLabel = wPct >= 18;
+          return `<div title="${tip}" style="flex:${Math.max(
+            1,
+            blk.tokens
+          )} 1 0%;min-width:6px;height:100%;background:${
+            palette[blk.id] || palette.other
+          };border-radius:4px;padding:0 5px;display:flex;align-items:center;justify-content:center;overflow:hidden;color:#fff;font-size:10px;font-weight:600;text-shadow:0 1px 2px rgba(0,0,0,0.45);white-space:nowrap;">${
+            showLabel ? tmEsc(`${label} ${formatCompactTokens(blk.tokens)}`) : ''
+          }</div>`;
+        })
+        .join('');
+    };
+
+    const rowAH = sumA + sumB > 0 ? Math.max(36, Math.min(64, Math.round((sumA / (sumA + sumB)) * 100))) : 50;
+    const compLineHtml =
+      compactPct > 0
+        ? `<div title="${tmEsc(
+            tmT(
+              `历史压缩中位线 ${formatCompactTokens(forecast.medianTokens)} (${compactPct}%)`,
+              `Compaction median ${formatCompactTokens(forecast.medianTokens)} (${compactPct}%)`
+            )
+          )}" style="position:absolute;top:-2px;bottom:-2px;left:${compactPct}%;width:2px;background:${
+            warningTone.fg
+          };z-index:2;pointer-events:auto;"></div>`
+        : '';
+
+    const freeBlockHtml =
+      freeItem && freePct >= 2
+        ? `<div title="${tmEsc(
+            `${tmT(freeItem.zh, freeItem.en)}: ${freeItem.tokens.toLocaleString()} (${freePct}%)`
+          )}" style="width:${freePct}%;min-width:14px;height:100%;border-radius:5px;border:1px dashed var(--border);background:${
+            palette.free
+          };display:flex;align-items:center;justify-content:center;font-size:10.5px;color:var(--muted-foreground);overflow:hidden;white-space:nowrap;padding:0 6px;">${
+            freePct >= 14 ? tmEsc(`${tmT('剩余', 'Free')} ${formatCompactTokens(freeItem.tokens)}`) : ''
+          }</div>`
+        : '';
+
+    vizHtml = `<div data-agyplus-role="tm-anatomy-treemap" style="position:relative;display:flex;gap:3px;height:66px;width:100%;"><div style="width:${
+      freeBlockHtml ? `${usedPct}%` : '100%'
+    };min-width:24px;height:100%;display:flex;flex-direction:column;gap:3px;">${
+      rowA.length > 0
+        ? `<div style="display:flex;gap:3px;height:${rowB.length > 0 ? `${rowAH}%` : '100%'};min-height:20px;">${renderBand(
+            rowA,
+            sumA
+          )}</div>`
+        : ''
+    }${
+      rowB.length > 0
+        ? `<div style="display:flex;gap:3px;flex:1;min-height:20px;">${renderBand(rowB, sumB)}</div>`
+        : ''
+    }</div>${freeBlockHtml}${compLineHtml}</div>`;
+  }
+
+  // Prompt Cache hit rate progress bar
+  const cachePct = Math.max(0, Math.min(100, Number(data.cacheHitPct) || 0));
+  const cacheBarHtml = `<div style="display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;"><span style="white-space:nowrap;font-weight:500;">${tmT(
+    '缓存命中率',
+    'Prompt Cache Hit'
+  )}</span><div style="flex:1;height:5px;border-radius:9999px;background:color-mix(in srgb, var(--foreground) 11%, transparent);overflow:hidden;"><div style="width:${cachePct}%;height:100%;border-radius:9999px;background:${
+    colorful ? successTone.fg : 'var(--foreground)'
+  };"></div></div><span style="font-weight:600;color:${
+    cachePct >= 50 ? successTone.fg : 'var(--foreground)'
+  };min-width:42px;text-align:right;">${cachePct}%</span></div>`;
+
+  const legendItemsHtml = blocks
+    .map((b) => {
+      const pct = Math.round((b.tokens / maxCap) * 1000) / 10;
+      return `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;"><span style="width:7px;height:7px;border-radius:2px;background:${
+        palette[b.id] || palette.other
+      };${b.id === 'free' ? 'border:1px solid var(--border);' : ''}flex-shrink:0;"></span><span>${tmEsc(
+        tmT(b.zh, b.en)
+      )}</span><strong style="color:var(--foreground);font-weight:600;">${formatCompactTokens(
+        b.tokens
+      )}</strong><span style="opacity:0.75;">(${pct}%)</span></span>`;
+    })
+    .join('');
+
+  return `<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;flex-direction:column;gap:8px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;"><span style="font-size:12px;font-weight:600;color:var(--foreground);">${tmT(
+    '上下文 7 语义块解剖',
+    '7-Block Context Anatomy'
+  )}</span>${forecastBadge}</div><div style="display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;background:${TM_BG_SUBTLE};border:1px solid var(--border);"><button type="button" data-agyplus-anatomy-mode="treemap" style="${modeBtnStyle(
+    mode === 'treemap'
+  )}">${tmT('矩形树图', 'Treemap')}</button><button type="button" data-agyplus-anatomy-mode="waffle" style="${modeBtnStyle(
+    mode === 'waffle'
+  )}">${tmT('百格华夫图', 'Waffle 100')}</button></div></div>${vizHtml}${cacheBarHtml}<div style="display:flex;flex-wrap:wrap;gap:5px 10px;">${legendItemsHtml}</div></div>`;
+}
+
+function buildSankeySvgHtml(sankeyRes, selectedDate, loading, errorMsg) {
+  const accentTone = tmTone('accent');
+  const successTone = tmTone('success', true);
+  const colorful = isColorModeActive();
+  const titleDateLabel = selectedDate
+    ? tmT(`日期下钻：${selectedDate}`, `Date: ${selectedDate}`)
+    : tmT('全周期聚合流向', 'All-Time Flow');
+
+  const headerHtml = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--foreground);">${TM_SVG_FLOW(
+    13
+  )}<span>${tmT('Token 消耗流向桑基图（项目 → 模型 → 来源）', 'Token Flow Sankey (Project → Model → Source)')}</span><span style="font-size:10.5px;padding:1px 6px;border-radius:9999px;background:${accentTone.bg};color:${accentTone.fg};border:1px solid ${accentTone.bd};font-weight:600;">${tmEsc(
+    titleDateLabel
+  )}</span></span><div style="display:inline-flex;align-items:center;gap:5px;">${
+    selectedDate
+      ? `<button type="button" data-agyplus-sankey-reset="true" style="padding:2px 7px;border-radius:6px;border:1px solid var(--border);background:${TM_BG_SUBTLE};color:var(--foreground);font-size:11px;cursor:pointer;outline:none;">${tmT(
+          '查看全周期',
+          'All-Time'
+        )}</button>`
+      : ''
+  }<button type="button" data-agyplus-sankey-close="true" aria-label="${tmT(
+    '收起',
+    'Hide'
+  )}" style="width:22px;height:22px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;outline:none;">${TM_SVG_CLOSE(
+    11
+  )}</button></div></div>`;
+
+  if (loading) {
+    return `<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;flex-direction:column;gap:8px;">${headerHtml}<div style="padding:18px;text-align:center;font-size:11.5px;color:var(--muted-foreground);">${tmT(
+      '正在计算流向分布…',
+      'Computing token flow…'
+    )}</div></div>`;
+  }
+
+  const rawNodes = Array.isArray(sankeyRes?.nodes) ? sankeyRes.nodes : [];
+  const rawLinks = Array.isArray(sankeyRes?.links) ? sankeyRes.links : [];
+  if (errorMsg || rawNodes.length === 0 || rawLinks.length === 0) {
+    return `<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;flex-direction:column;gap:8px;">${headerHtml}<div style="padding:16px;text-align:center;font-size:11.5px;color:var(--muted-foreground);">${tmEsc(
+      errorMsg || tmT('该时间范围暂无可展示的 Token 流向记录', 'No token flow records for this date range')
+    )}</div></div>`;
+  }
+
+  const W = 680;
+  const H = 208;
+  const topPad = 24;
+  const botPad = 12;
+  const usableH = H - topPad - botPad;
+  const nodeW = 10;
+  const colX = [10, 290, 560];
+  const colColors = colorful
+    ? ['var(--agyplus-accent, #2563eb)', 'var(--agyplus-purple, #7c3aed)', 'var(--agyplus-success, #059669)']
+    : [
+        'color-mix(in srgb, var(--foreground) 78%, transparent)',
+        'color-mix(in srgb, var(--foreground) 58%, transparent)',
+        'color-mix(in srgb, var(--foreground) 42%, transparent)'
+      ];
+
+  const byCol = [[], [], []];
+  const nodeMap = new Map();
+  for (const n of rawNodes) {
+    const col = Number(n.column ?? n.col ?? (n.type === 'project' ? 0 : n.type === 'model' ? 1 : 2));
+    const idx = Math.max(0, Math.min(2, col));
+    const val = Math.max(0, Number(n.tokens ?? n.value) || 0);
+    if (val <= 0) continue;
+    const item = {
+      id: String(n.id),
+      label: String(n.label || n.name || n.id),
+      col: idx,
+      tokens: val,
+      costUsd: Number(n.costUsd) || 0,
+      x: colX[idx],
+      y: 0,
+      h: 0,
+      outOffset: 0,
+      inOffset: 0
+    };
+    byCol[idx].push(item);
+    nodeMap.set(item.id, item);
+  }
+
+  const colGap = 6;
+  for (let c = 0; c < 3; c += 1) {
+    const list = byCol[c].sort((a, b) => b.tokens - a.tokens).slice(0, 8);
+    byCol[c] = list;
+    const sumTok = Math.max(1, list.reduce((s, x) => s + x.tokens, 0));
+    const availH = Math.max(24, usableH - colGap * Math.max(0, list.length - 1));
+    let curY = topPad;
+    for (const node of list) {
+      const h = Math.max(8, (node.tokens / sumTok) * availH);
+      node.y = curY;
+      node.h = h;
+      curY += h + colGap;
+    }
+    // Scale down cleanly if min-height pushed past bottom
+    const overflow = curY - colGap - (topPad + usableH);
+    if (overflow > 0 && list.length > 0) {
+      const scale = usableH / (curY - colGap - topPad);
+      let ny = topPad;
+      for (const node of list) {
+        node.y = ny;
+        node.h = Math.max(5, node.h * scale);
+        ny += node.h + colGap * scale;
+      }
+    }
+  }
+
+  const visibleIds = new Set([...byCol[0], ...byCol[1], ...byCol[2]].map((n) => n.id));
+  const validLinks = rawLinks
+    .map((l) => ({
+      source: String(l.source),
+      target: String(l.target),
+      tokens: Math.max(0, Number(l.tokens ?? l.value) || 0),
+      costUsd: Number(l.costUsd) || 0
+    }))
+    .filter((l) => l.tokens > 0 && visibleIds.has(l.source) && visibleIds.has(l.target))
+    .sort((a, b) => b.tokens - a.tokens);
+
+  const linkPaths = [];
+  for (const link of validLinks) {
+    const src = nodeMap.get(link.source);
+    const dst = nodeMap.get(link.target);
+    if (!src || !dst) continue;
+    const sh = Math.max(1.5, (link.tokens / Math.max(1, src.tokens)) * src.h);
+    const dh = Math.max(1.5, (link.tokens / Math.max(1, dst.tokens)) * dst.h);
+    const y0 = src.y + Math.min(src.h - sh, src.outOffset);
+    const y1 = dst.y + Math.min(dst.h - dh, dst.inOffset);
+    src.outOffset += sh;
+    dst.inOffset += dh;
+    const x0 = src.x + nodeW;
+    const x1 = dst.x;
+    const cx = (x0 + x1) / 2;
+    const dPath = `M ${x0.toFixed(1)} ${y0.toFixed(1)} C ${cx.toFixed(1)} ${y0.toFixed(
+      1
+    )}, ${cx.toFixed(1)} ${y1.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(
+      1
+    )} L ${x1.toFixed(1)} ${(y1 + dh).toFixed(1)} C ${cx.toFixed(1)} ${(y1 + dh).toFixed(
+      1
+    )}, ${cx.toFixed(1)} ${(y0 + sh).toFixed(1)}, ${x0.toFixed(1)} ${(y0 + sh).toFixed(1)} Z`;
+    const costTxt = link.costUsd > 0 ? ` · $${link.costUsd.toFixed(2)}` : '';
+    const tipTxt = `${src.label} → ${dst.label}: ${formatCompactTokens(link.tokens)}${costTxt}`;
+    const strokeFill = colColors[src.col] || colColors[0];
+    linkPaths.push(
+      `<path d="${dPath}" fill="${strokeFill}" fill-opacity="0.24" data-agyplus-sankey-tip="${tmEsc(
+        tipTxt
+      )}" style="transition:fill-opacity 120ms ease;cursor:pointer;"><title>${tmEsc(tipTxt)}</title></path>`
+    );
+  }
+
+  const nodeRects = [];
+  for (let c = 0; c < 3; c += 1) {
+    const fill = colColors[c];
+    for (const n of byCol[c]) {
+      const costTxt = n.costUsd > 0 ? ` · $${n.costUsd.toFixed(2)}` : '';
+      const tipTxt = `${n.label}: ${formatCompactTokens(n.tokens)}${costTxt}`;
+      const shortLbl = n.label.length > 18 ? `${n.label.slice(0, 17)}…` : n.label;
+      const textX = c === 2 ? n.x + nodeW + 6 : n.x + nodeW + 6;
+      const midY = n.y + n.h / 2 + 3.5;
+      nodeRects.push(
+        `<g data-agyplus-sankey-tip="${tmEsc(tipTxt)}" style="cursor:pointer;"><rect x="${n.x}" y="${n.y.toFixed(
+          1
+        )}" width="${nodeW}" height="${n.h.toFixed(1)}" rx="2.5" fill="${fill}"><title>${tmEsc(
+          tipTxt
+        )}</title></rect><text x="${textX}" y="${midY.toFixed(
+          1
+        )}" font-size="10" fill="var(--foreground)" style="pointer-events:none;">${tmEsc(
+          shortLbl
+        )}</text><text x="${textX}" y="${(midY + 11).toFixed(
+          1
+        )}" font-size="9" fill="var(--muted-foreground)" style="pointer-events:none;${
+          n.h < 22 ? 'display:none;' : ''
+        }">${tmEsc(formatCompactTokens(n.tokens))}</text></g>`
+      );
+    }
+  }
+
+  const colHeaders = [
+    `<text x="${colX[0]}" y="13" font-size="10.5" font-weight="600" fill="var(--muted-foreground)">${tmEsc(
+      tmT('项目', 'Project')
+    )}</text>`,
+    `<text x="${colX[1]}" y="13" font-size="10.5" font-weight="600" fill="var(--muted-foreground)">${tmEsc(
+      tmT('模型', 'Model')
+    )}</text>`,
+    `<text x="${colX[2]}" y="13" font-size="10.5" font-weight="600" fill="var(--muted-foreground)">${tmEsc(
+      tmT('来源', 'Source')
+    )}</text>`
+  ].join('');
+
+  const totalTok = Number(sankeyRes.totalTokens) || 0;
+  const totalUsd = Number(sankeyRes.totalCostUsd) || 0;
+  const defaultReadout = tmT(
+    `悬停流带查看详情 · 合计 ${formatCompactTokens(totalTok)}${
+      totalUsd > 0 ? ` · 折算 $${totalUsd.toFixed(2)}` : ''
+    }`,
+    `Hover ribbon for details · Total ${formatCompactTokens(totalTok)}${
+      totalUsd > 0 ? ` · $${totalUsd.toFixed(2)}` : ''
+    }`
+  );
+
+  return `<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;flex-direction:column;gap:6px;">${headerHtml}<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" style="display:block;overflow:visible;" role="img" aria-label="${tmEsc(
+    tmT('Token 消耗流向桑基图', 'Token Flow Sankey')
+  )}">${colHeaders}${linkPaths.join('')}${nodeRects.join('')}</svg><div data-agyplus-role="tm-sankey-readout" data-agyplus-default="${tmEsc(
+    defaultReadout
+  )}" style="font-size:11px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;display:flex;align-items:center;justify-content:space-between;"><span>${tmEsc(
+    defaultReadout
+  )}</span>${
+    totalUsd > 0
+      ? `<strong style="color:${successTone.fg};">$${totalUsd.toFixed(2)}</strong>`
+      : ''
+  }</div></div>`;
+}
+
+function readLocalQuotaHistorySamples() {
+  try {
+    const raw = localStorage.getItem('agyplus_quota_history_v1');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function buildQuotaCalendarHtml() {
+  const byokActive = typeof ctx.isPersonalApiKeyActive === 'function' && ctx.isPersonalApiKeyActive();
+  const qData = typeof ctx.getCachedQuotaData === 'function' ? ctx.getCachedQuotaData() : null;
+  const groups = Array.isArray(qData?.groups) ? qData.groups : [];
+  const accentTone = tmTone('accent');
+  const warningTone = tmTone('warning', true);
+  const successTone = tmTone('success', true);
+  const colorful = isColorModeActive();
+
+  const zoom = ['24h', '7d', '14d'].includes(tmV2State.quotaZoom) ? tmV2State.quotaZoom : '7d';
+  const spanMs =
+    zoom === '24h' ? 24 * 3600 * 1000 : zoom === '14d' ? 14 * 86400 * 1000 : 7 * 86400 * 1000;
+  const nowMs = Date.now();
+  const centerMs = nowMs + (Number(tmV2State.quotaOffsetMs) || 0);
+  const viewStartMs = centerMs - spanMs * 0.35;
+  const viewEndMs = viewStartMs + spanMs;
+
+  const btnStyle = (active) =>
+    `display:inline-flex;align-items:center;justify-content:center;gap:3px;height:22px;padding:0 7px;border-radius:6px;font-size:10.5px;font-weight:${
+      active ? '600' : '500'
+    };border:1px solid ${active ? accentTone.bd : 'var(--border)'};background:${
+      active ? accentTone.bg : TM_BG_SUBTLE
+    };color:${active ? accentTone.fg : 'var(--muted-foreground)'};cursor:pointer;outline:none;`;
+
+  const controlsHtml = `<div style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;"><button type="button" data-agyplus-qcal-pan="-1" title="${tmT(
+    '向前翻页',
+    'Pan earlier'
+  )}" style="${btnStyle(false)}">${TM_SVG_CHEVRON_LEFT(11)}</button><button type="button" data-agyplus-qcal-pan="0" style="${btnStyle(
+    Number(tmV2State.quotaOffsetMs) === 0
+  )}">${tmT('当前', 'Now')}</button><button type="button" data-agyplus-qcal-pan="1" title="${tmT(
+    '向后翻页',
+    'Pan later'
+  )}" style="${btnStyle(false)}">${TM_SVG_CHEVRON_RIGHT(11)}</button><span style="width:4px;"></span>${[
+    '24h',
+    '7d',
+    '14d'
+  ]
+    .map(
+      (z) =>
+        `<button type="button" data-agyplus-qcal-zoom="${z}" style="${btnStyle(
+          zoom === z
+        )}">${z}</button>`
+    )
+    .join('')}</div>`;
+
+  const headerHtml = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--foreground);">${TM_SVG_CALENDAR(
+    13
+  )}<span>${tmT('配额窗口时间轴', 'Quota Window Calendar')}</span></span>${controlsHtml}</div>`;
+
+  if (byokActive) {
+    return `<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;flex-direction:column;gap:6px;">${headerHtml}<div style="font-size:11.5px;color:var(--muted-foreground);padding:4px 0;">${tmT(
+      '当前使用个人 API Key 通道，不占用订阅配额窗口',
+      'Personal API Key active; subscription quota windows are not consumed'
+    )}</div></div>`;
+  }
+
+  if (groups.length === 0) {
+    return `<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;flex-direction:column;gap:6px;">${headerHtml}<div style="font-size:11.5px;color:var(--muted-foreground);padding:6px 0;">${tmT(
+      '正在同步账号配额窗口信息…',
+      'Loading quota window schedule…'
+    )}</div></div>`;
+  }
+
+  const histStore = readLocalQuotaHistorySamples();
+  const accKey = String(qData?.accountEmail || 'local').trim().toLowerCase() || 'local';
+  const toPctX = (tsMs) => ((tsMs - viewStartMs) / spanMs) * 100;
+  const nowPctX = toPctX(nowMs);
+  const fmtTick = (ms) => {
+    const d = new Date(ms);
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    return zoom === '24h' ? `${mm}-${dd} ${hh}:00` : `${mm}-${dd}`;
+  };
+
+  const rowsHtml = groups
+    .map((g) => {
+      const buckets = Array.isArray(g.buckets) ? g.buckets : [];
+      const b5h = buckets.find((b) => b.isFiveHour || b.window === '5h') || null;
+      const bWk = buckets.find((b) => !b.isFiveHour || b.window === 'weekly') || null;
+      const is5hDisabled = Boolean(g.fiveHourDisabled || (b5h && b5h.disabled));
+      const activeBucket = !is5hDisabled && b5h ? b5h : bWk || b5h || null;
+      const isWeekly = !activeBucket || !activeBucket.isFiveHour || is5hDisabled;
+      const winDurMs = isWeekly ? 7 * 86400 * 1000 : 5 * 3600 * 1000;
+      const pctLeft = activeBucket ? Math.max(0, Math.min(100, Number(activeBucket.pct) || 0)) : 0;
+      const resetMs = Number(activeBucket?.resetMs) || 0;
+      const curWinEnd = resetMs > nowMs ? resetMs : nowMs + winDurMs;
+      const curWinStart = curWinEnd - winDurMs;
+
+      const slotsHtml = [];
+      // 1. Historical recorded window segments from localStorage samples
+      const poolSamples = Array.isArray(histStore[`${accKey}::${g.id}`])
+        ? histStore[`${accKey}::${g.id}`]
+        : [];
+      if (poolSamples.length > 0) {
+        const firstT = Number(poolSamples[0].t) || 0;
+        const lastT = Number(poolSamples[poolSamples.length - 1].t) || 0;
+        if (firstT > 0 && lastT >= firstT && lastT < curWinEnd) {
+          const histStart = Math.max(viewStartMs, firstT);
+          const histEnd = Math.min(viewEndMs, Math.min(lastT + 300000, curWinStart));
+          if (histEnd > histStart) {
+            const left = Math.max(0, toPctX(histStart));
+            const width = Math.max(1.2, Math.min(100 - left, toPctX(histEnd) - left));
+            slotsHtml.push(
+              `<div title="${tmEsc(
+                tmT(
+                  `已记录历史窗口 (${poolSamples.length} 个采样点)`,
+                  `Recorded history (${poolSamples.length} samples)`
+                )
+              )}" style="position:absolute;top:4px;bottom:4px;left:${left.toFixed(
+                2
+              )}%;width:${width.toFixed(
+                2
+              )}%;border-radius:4px;background:color-mix(in srgb, var(--foreground) 18%, transparent);border:1px solid var(--border);"></div>`
+            );
+          }
+        }
+      }
+
+      // 2. Current active window block
+      const clampedCurStart = Math.max(viewStartMs, curWinStart);
+      const clampedCurEnd = Math.min(viewEndMs, curWinEnd);
+      if (clampedCurEnd > clampedCurStart) {
+        const left = Math.max(0, toPctX(clampedCurStart));
+        const width = Math.max(2, Math.min(100 - left, toPctX(clampedCurEnd) - left));
+        const fillCol =
+          pctLeft <= 15
+            ? TM_COLOR_DANGER
+            : pctLeft <= 40
+            ? TM_COLOR_WARNING
+            : colorful
+            ? successTone.fg
+            : 'var(--foreground)';
+        const resetTxt =
+          resetMs > nowMs
+            ? new Date(resetMs).toLocaleString([], {
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit'
+              })
+            : tmT('满额待激活', 'Full / Ready');
+        const curTip = tmEsc(
+          tmT(
+            `当前${isWeekly ? '周' : '5h'}窗口 · 剩余 ${pctLeft}% · 重置时刻 ${resetTxt}`,
+            `Active ${isWeekly ? 'Weekly' : '5h'} window · ${pctLeft}% left · Resets ${resetTxt}`
+          )
+        );
+        slotsHtml.push(
+          `<div title="${curTip}" style="position:absolute;top:2px;bottom:2px;left:${left.toFixed(
+            2
+          )}%;width:${width.toFixed(
+            2
+          )}%;border-radius:5px;border:1px solid ${accentTone.bd};background:${accentTone.bg};overflow:hidden;display:flex;align-items:center;"><div style="height:100%;width:${pctLeft}%;background:${fillCol};opacity:0.35;"></div><span style="position:absolute;left:5px;right:5px;font-size:9.5px;font-weight:600;color:var(--foreground);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${
+            isWeekly ? tmT('周窗', 'Weekly') : '5h'
+          } · ${pctLeft}%</span></div>`
+        );
+      }
+
+      // 3. Projected future reset windows (up to 4 slots forward)
+      for (let k = 0; k < 4; k += 1) {
+        const pStart = curWinEnd + k * winDurMs;
+        const pEnd = pStart + winDurMs;
+        const cs = Math.max(viewStartMs, pStart);
+        const ce = Math.min(viewEndMs, pEnd);
+        if (ce <= cs) continue;
+        const left = Math.max(0, toPctX(cs));
+        const width = Math.max(1.5, Math.min(100 - left, toPctX(ce) - left));
+        const projLabel = new Date(pStart).toLocaleString([], {
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit'
+        });
+        slotsHtml.push(
+          `<div title="${tmEsc(
+            tmT(`推算后续重置窗口 · 起点 ${projLabel}`, `Projected reset slot · Starts ${projLabel}`)
+          )}" style="position:absolute;top:4px;bottom:4px;left:${left.toFixed(
+            2
+          )}%;width:${width.toFixed(
+            2
+          )}%;border-radius:4px;border:1px dashed var(--border);background:color-mix(in srgb, var(--foreground) 4%, transparent);"></div>`
+        );
+      }
+
+      const nowMarkerHtml =
+        nowPctX >= 0 && nowPctX <= 100
+          ? `<div title="${tmT('当前时刻', 'Now')}" style="position:absolute;top:0;bottom:0;left:${nowPctX.toFixed(
+              2
+            )}%;width:1.5px;background:${accentTone.fg};z-index:3;"></div>`
+          : '';
+
+      const disabledTag = is5hDisabled
+        ? `<span style="font-size:9.5px;padding:0 5px;border-radius:4px;background:${warningTone.bg};color:${warningTone.fg};border:1px solid ${warningTone.bd};font-weight:600;">${tmT(
+            '5h 已禁用 · 周窗回退',
+            '5h disabled · Weekly fallback'
+          )}</span>`
+        : '';
+
+      return `<div style="display:flex;flex-direction:column;gap:3px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;"><span style="display:inline-flex;align-items:center;gap:6px;font-weight:500;color:var(--foreground);"><span>${tmEsc(
+        tmT(g.zhTitle, g.enTitle)
+      )}</span>${disabledTag}</span><span style="font-size:10.5px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;">${
+        resetMs > nowMs
+          ? tmT(
+              `下次重置 ${new Date(resetMs).toLocaleString([], {
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit'
+              })}`,
+              `Next reset ${new Date(resetMs).toLocaleString([], {
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit'
+              })}`
+            )
+          : tmT('余量充足', 'Full')
+      }</span></div><div style="position:relative;height:24px;border-radius:6px;background:var(--background);border:1px solid var(--border);overflow:hidden;">${slotsHtml.join(
+        ''
+      )}${nowMarkerHtml}</div></div>`;
+    })
+    .join('');
+
+  const tickMarks = [0, 0.25, 0.5, 0.75, 1]
+    .map((r) => `<span>${tmEsc(fmtTick(viewStartMs + spanMs * r))}</span>`)
+    .join('');
+
+  return `<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;flex-direction:column;gap:7px;">${headerHtml}${rowsHtml}<div style="display:flex;align-items:center;justify-content:space-between;font-size:9.5px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;padding:0 2px;">${tickMarks}</div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:10px;color:var(--muted-foreground);"><span style="display:inline-flex;align-items:center;gap:4px;"><span style="width:8px;height:8px;border-radius:2px;background:color-mix(in srgb, var(--foreground) 18%, transparent);border:1px solid var(--border);"></span>${tmT(
+    '已记录窗口',
+    'Recorded'
+  )}</span><span style="display:inline-flex;align-items:center;gap:4px;"><span style="width:8px;height:8px;border-radius:2px;background:${accentTone.bg};border:1px solid ${accentTone.bd};"></span>${tmT(
+    '当前活动窗口',
+    'Active Window'
+  )}</span><span style="display:inline-flex;align-items:center;gap:4px;"><span style="width:8px;height:8px;border-radius:2px;border:1px dashed var(--border);"></span>${tmT(
+    '推算重置窗口',
+    'Projected Reset'
+  )}</span></div></div>`;
+}
+
+function renderContextInspectorTab(container) {
+  const prevListScroll =
+    container.querySelector('[data-agyplus-role="tm-ctx-list"]')?.scrollTop || 0;
+  const prevPreviewScroll =
+    container.querySelector('[data-agyplus-role="tm-ctx-pre"]')?.scrollTop || 0;
+  container.textContent = '';
+
+  const accentTone = tmTone('accent');
+  const warningTone = tmTone('warning', true);
+  const successTone = tmTone('success', true);
+
+  if (tmV2State.contextLoading && !tmV2State.contextData) {
+    const ld = document.createElement('div');
+    ld.style.cssText = 'padding:32px;text-align:center;font-size:12.5px;color:var(--muted-foreground);';
+    ld.textContent = tmT('正在扫描当前生效的 Rules / Skills / MCP 配置…', 'Scanning active Rules / Skills / MCP…');
+    container.appendChild(ld);
+    return;
+  }
+
+  if (tmV2State.contextError && !tmV2State.contextData) {
+    const errEl = document.createElement('div');
+    errEl.style.cssText = 'padding:28px;text-align:center;font-size:12.5px;color:var(--muted-foreground);';
+    errEl.textContent = tmV2State.contextError;
+    container.appendChild(errEl);
+    return;
+  }
+
+  const data = tmV2State.contextData;
+  if (!data) return;
+
+  const groupsDef = [
+    {
+      key: 'rules',
+      zh: '规则 Rules',
+      en: 'Rules',
+      items: Array.isArray(data.rules) ? data.rules : data.groups?.rules || []
+    },
+    {
+      key: 'skills',
+      zh: '技能 Skills',
+      en: 'Skills',
+      items: Array.isArray(data.skills) ? data.skills : data.groups?.skills || []
+    },
+    {
+      key: 'mcp',
+      zh: 'MCP 配置',
+      en: 'MCP Config',
+      items: Array.isArray(data.mcp) ? data.mcp : data.groups?.mcp || []
+    }
+  ];
+
+  const topBar = document.createElement('div');
+  topBar.style.cssText =
+    'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;';
+
+  const searchInp = document.createElement('input');
+  searchInp.type = 'text';
+  searchInp.value = tmV2State.contextSearch || '';
+  searchInp.placeholder = tmT('筛选规则、技能或 MCP 名称…', 'Filter rules, skills, or MCP…');
+  searchInp.setAttribute('data-agyplus-role', 'tm-ctx-search');
+  searchInp.style.cssText =
+    'flex:1;max-width:260px;height:28px;padding:0 9px;border-radius:7px;border:1px solid var(--border);background:var(--secondary);color:var(--foreground);font-size:12px;outline:none;';
+  searchInp.addEventListener('input', () => {
+    tmV2State.contextSearch = searchInp.value;
+    renderContextInspectorTab(container);
+    const nextInp = container.querySelector('[data-agyplus-role="tm-ctx-search"]');
+    if (nextInp) {
+      nextInp.focus();
+      try {
+        nextInp.setSelectionRange(nextInp.value.length, nextInp.value.length);
+      } catch {}
+    }
+  });
+
+  const wsMeta = document.createElement('span');
+  wsMeta.style.cssText =
+    'font-size:11px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+  const totalCnt =
+    Number(data.counts?.total) ||
+    groupsDef.reduce((s, g) => s + g.items.length, 0);
+  wsMeta.textContent = tmT(
+    `共 ${totalCnt} 项只读上下文${data.workspaceName ? ` · 工作区 ${data.workspaceName}` : ''}`,
+    `${totalCnt} read-only context items${data.workspaceName ? ` · ${data.workspaceName}` : ''}`
+  );
+
+  topBar.appendChild(searchInp);
+  topBar.appendChild(wsMeta);
+  container.appendChild(topBar);
+
+  const split = document.createElement('div');
+  split.style.cssText = 'flex:1;min-height:0;display:flex;gap:10px;overflow:hidden;';
+
+  const listPane = document.createElement('div');
+  listPane.setAttribute('data-agyplus-role', 'tm-ctx-list');
+  listPane.style.cssText = `width:236px;flex-shrink:0;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:8px;`;
+
+  const q = String(tmV2State.contextSearch || '').trim().toLowerCase();
+  let matchedAny = false;
+  for (const grp of groupsDef) {
+    const filtered = q
+      ? grp.items.filter(
+          (it) =>
+            String(it.name || '').toLowerCase().includes(q) ||
+            String(it.sourceLabel || '').toLowerCase().includes(q)
+        )
+      : grp.items;
+    if (filtered.length === 0) continue;
+    matchedAny = true;
+
+    const gWrap = document.createElement('div');
+    gWrap.style.cssText = 'display:flex;flex-direction:column;gap:3px;';
+    const gTitle = document.createElement('div');
+    gTitle.style.cssText =
+      'padding:2px 6px;font-size:10.5px;font-weight:600;color:var(--muted-foreground);display:flex;align-items:center;justify-content:space-between;';
+    gTitle.textContent = `${tmT(grp.zh, grp.en)} (${filtered.length})`;
+    gWrap.appendChild(gTitle);
+
+    for (const item of filtered) {
+      const isActive = item.itemId === tmV2State.contextSelectedId;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-agyplus-ctx-item-id', String(item.itemId || ''));
+      btn.style.cssText = `display:flex;flex-direction:column;gap:2px;width:100%;padding:6px 8px;border-radius:7px;border:1px solid ${
+        isActive ? accentTone.bd : 'transparent'
+      };background:${
+        isActive ? accentTone.bg : 'transparent'
+      };color:var(--foreground);text-align:left;cursor:pointer;outline:none;`;
+
+      const line1 = document.createElement('div');
+      line1.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:5px;width:100%;';
+      const nameEl = document.createElement('span');
+      nameEl.style.cssText =
+        'font-size:11.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;';
+      nameEl.textContent = item.name || item.displayPath || item.itemId;
+
+      const scopeTag = document.createElement('span');
+      scopeTag.style.cssText = `font-size:9.5px;padding:0 4px;border-radius:4px;border:1px solid var(--border);background:var(--background);color:var(--muted-foreground);flex-shrink:0;`;
+      scopeTag.textContent =
+        item.scope === 'workspace' ? tmT('工作区', 'Workspace') : tmT('全局', 'Global');
+
+      line1.appendChild(nameEl);
+      line1.appendChild(scopeTag);
+
+      const line2 = document.createElement('div');
+      line2.style.cssText =
+        'font-size:10px;color:var(--muted-foreground);display:flex;align-items:center;justify-content:space-between;gap:6px;';
+      const srcEl = document.createElement('span');
+      srcEl.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+      srcEl.textContent = item.sourceLabel || item.category || '';
+      const szEl = document.createElement('span');
+      szEl.style.cssText = 'font-variant-numeric:tabular-nums;flex-shrink:0;';
+      szEl.textContent = formatBytesHuman(item.size);
+      line2.appendChild(srcEl);
+      line2.appendChild(szEl);
+
+      btn.appendChild(line1);
+      btn.appendChild(line2);
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        tmV2State.contextSelectedId = item.itemId;
+        tmV2State.contextReadError = '';
+        renderContextInspectorTab(container);
+        fetchContextItemContent(item.itemId).catch(() => {});
+      });
+      gWrap.appendChild(btn);
+    }
+    listPane.appendChild(gWrap);
+  }
+
+  if (!matchedAny) {
+    const emptyList = document.createElement('div');
+    emptyList.style.cssText =
+      'padding:20px 8px;text-align:center;font-size:11.5px;color:var(--muted-foreground);';
+    emptyList.textContent = tmT('未找到匹配的上下文条目', 'No matching context items');
+    listPane.appendChild(emptyList);
+  }
+
+  const previewPane = document.createElement('div');
+  previewPane.style.cssText = `flex:1;min-width:0;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;flex-direction:column;overflow:hidden;`;
+
+  const selectedDoc = tmV2State.contextSelectedId
+    ? tmV2State.contextReadCache?.[tmV2State.contextSelectedId] || null
+    : null;
+
+  const prevHdr = document.createElement('div');
+  prevHdr.style.cssText =
+    'padding:8px 12px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;';
+
+  const prevMetaLeft = document.createElement('div');
+  prevMetaLeft.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;flex:1;flex-wrap:wrap;';
+
+  const titleSpan = document.createElement('span');
+  titleSpan.style.cssText =
+    'font-size:12px;font-weight:600;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+  titleSpan.textContent = selectedDoc
+    ? selectedDoc.displayPath || selectedDoc.name
+    : tmT('选择左侧条目预览（只读）', 'Select an item to preview (read-only)');
+  prevMetaLeft.appendChild(titleSpan);
+
+  if (selectedDoc?.truncated) {
+    const truncBadge = document.createElement('span');
+    truncBadge.setAttribute('data-agyplus-role', 'tm-ctx-truncated-badge');
+    truncBadge.style.cssText = `font-size:10px;padding:1px 6px;border-radius:4px;background:${warningTone.bg};color:${warningTone.fg};border:1px solid ${warningTone.bd};font-weight:600;flex-shrink:0;`;
+    truncBadge.textContent = tmT('超长已截断 (1MB)', 'Truncated (1MB)');
+    prevMetaLeft.appendChild(truncBadge);
+  }
+  if (selectedDoc?.redacted) {
+    const redBadge = document.createElement('span');
+    redBadge.setAttribute('data-agyplus-role', 'tm-ctx-redacted-badge');
+    redBadge.style.cssText = `display:inline-flex;align-items:center;gap:3px;font-size:10px;padding:1px 6px;border-radius:4px;background:${successTone.bg};color:${successTone.fg};border:1px solid ${successTone.bd};font-weight:600;flex-shrink:0;`;
+    const lockWrap = document.createElement('span');
+    lockWrap.innerHTML = TM_SVG_LOCK(10);
+    const txtSpan = document.createElement('span');
+    txtSpan.textContent = tmT(
+      `密钥已脱敏${selectedDoc.redactedCount ? ` ×${selectedDoc.redactedCount}` : ''}`,
+      `Secrets Redacted${selectedDoc.redactedCount ? ` ×${selectedDoc.redactedCount}` : ''}`
+    );
+    redBadge.appendChild(lockWrap);
+    redBadge.appendChild(txtSpan);
+    prevMetaLeft.appendChild(redBadge);
+  }
+
+  prevHdr.appendChild(prevMetaLeft);
+
+  if (selectedDoc && typeof selectedDoc.content === 'string') {
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.style.cssText = `display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:6px;border:1px solid var(--border);background:${TM_BG_SUBTLE};color:var(--foreground);font-size:11px;cursor:pointer;flex-shrink:0;outline:none;`;
+    copyBtn.innerHTML = `${TM_SVG_COPY(11)}<span>${tmT('复制', 'Copy')}</span>`;
+    copyBtn.addEventListener('click', () => {
+      try {
+        navigator.clipboard?.writeText?.(selectedDoc.content);
+        const sp = copyBtn.querySelector('span');
+        if (sp) {
+          sp.textContent = tmT('已复制', 'Copied');
+          setTimeout(() => {
+            if (sp.isConnected) sp.textContent = tmT('复制', 'Copy');
+          }, 1400);
+        }
+      } catch {}
+    });
+    prevHdr.appendChild(copyBtn);
+  }
+
+  previewPane.appendChild(prevHdr);
+
+  const preEl = document.createElement('pre');
+  preEl.setAttribute('data-agyplus-role', 'tm-ctx-pre');
+  preEl.style.cssText =
+    'flex:1;min-height:0;margin:0;padding:10px 12px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.5;color:var(--foreground);background:var(--background);white-space:pre-wrap;word-break:break-word;user-select:text;';
+
+  const codeEl = document.createElement('code');
+  codeEl.setAttribute('data-agyplus-role', 'tm-ctx-code');
+  if (tmV2State.contextReadLoading && !selectedDoc) {
+    codeEl.textContent = tmT('正在安全读取文件内容…', 'Loading read-only content…');
+  } else if (tmV2State.contextReadError && !selectedDoc) {
+    codeEl.textContent = tmV2State.contextReadError;
+  } else if (selectedDoc && typeof selectedDoc.content === 'string') {
+    // Strictly textContent only — never innerHTML — to prevent XSS from untrusted workspace files
+    codeEl.textContent = selectedDoc.content;
+  } else {
+    codeEl.textContent = tmT(
+      '点击左侧任意规则、技能或 MCP 条目即可安全只读预览。',
+      'Click any rule, skill, or MCP item on the left for safe read-only preview.'
+    );
+  }
+  preEl.appendChild(codeEl);
+  previewPane.appendChild(preEl);
+
+  split.appendChild(listPane);
+  split.appendChild(previewPane);
+  container.appendChild(split);
+
+  if (prevListScroll > 0) listPane.scrollTop = prevListScroll;
+  if (prevPreviewScroll > 0) preEl.scrollTop = prevPreviewScroll;
+}
+
+function renderToolsMcpTab(container) {
+  const prevScroll = container.scrollTop;
+  container.textContent = '';
+
+  const accentTone = tmTone('accent');
+  const warningTone = tmTone('warning', true);
+  const dangerTone = tmTone('danger', true);
+  const successTone = tmTone('success', true);
+
+  const pillBtnStyle = (active) =>
+    `display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px;border-radius:6px;font-size:11px;font-weight:${
+      active ? '600' : '500'
+    };border:1px solid ${active ? accentTone.bd : 'var(--border)'};background:${
+      active ? accentTone.bg : TM_BG_SUBTLE
+    };color:${active ? accentTone.fg : 'var(--muted-foreground)'};cursor:pointer;outline:none;`;
+
+  const controlsRow = document.createElement('div');
+  controlsRow.style.cssText =
+    'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;flex-shrink:0;';
+
+  const filterWrap = document.createElement('div');
+  filterWrap.style.cssText = 'display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;';
+  for (const [id, zh, en] of [
+    ['all', '全部排行', 'All Tools'],
+    ['mcp', '仅 MCP 工具', 'MCP Tools'],
+    ['servers', '按 MCP 服务', 'MCP Servers'],
+    ['builtin', '内置工具', 'Built-in']
+  ]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.style.cssText = pillBtnStyle(tmV2State.toolsFilter === id);
+    b.textContent = tmT(zh, en);
+    b.addEventListener('click', () => {
+      tmV2State.toolsFilter = id;
+      renderToolsMcpTab(container);
+    });
+    filterWrap.appendChild(b);
+  }
+
+  const daysWrap = document.createElement('div');
+  daysWrap.style.cssText = 'display:inline-flex;align-items:center;gap:4px;';
+  for (const d of [7, 14, 30]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.style.cssText = pillBtnStyle(tmV2State.toolsDays === d);
+    b.textContent = tmT(`近 ${d} 天`, `${d}d`);
+    b.addEventListener('click', () => {
+      tmV2State.toolsDays = d;
+      fetchToolsAndCompactionData(d, true).catch(() => {});
+      renderToolsMcpTab(container);
+    });
+    daysWrap.appendChild(b);
+  }
+
+  controlsRow.appendChild(filterWrap);
+  controlsRow.appendChild(daysWrap);
+  container.appendChild(controlsRow);
+
+  if (tmV2State.toolsLoading && !tmV2State.toolsData) {
+    const ld = document.createElement('div');
+    ld.style.cssText = 'padding:32px;text-align:center;font-size:12.5px;color:var(--muted-foreground);';
+    ld.textContent = tmT('正在扫描近 14 天内置工具与 MCP 调用耗时…', 'Scanning tool & MCP latency metrics…');
+    container.appendChild(ld);
+    return;
+  }
+
+  if (tmV2State.toolsError && !tmV2State.toolsData) {
+    const errEl = document.createElement('div');
+    errEl.style.cssText = 'padding:28px;text-align:center;font-size:12.5px;color:var(--muted-foreground);';
+    errEl.textContent = tmV2State.toolsError;
+    container.appendChild(errEl);
+    return;
+  }
+
+  const td = tmV2State.toolsData;
+  const sum = td?.summary || {};
+  const totalCalls = Number(sum.totalCalls) || 0;
+  const successRate =
+    sum.successRate != null
+      ? Math.round(Number(sum.successRate) * 10) / 10
+      : totalCalls > 0
+      ? Math.round(((Number(sum.successCount) || 0) / totalCalls) * 1000) / 10
+      : 0;
+
+  // 4 Summary KPI cards
+  const kpiGrid = document.createElement('div');
+  kpiGrid.style.cssText = 'display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;flex-shrink:0;';
+  const makeKpi = (label, val, sub, valColor = 'var(--foreground)') =>
+    `<div style="padding:8px 10px;border-radius:9px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;flex-direction:column;gap:2px;"><span style="font-size:10.5px;color:var(--muted-foreground);">${tmEsc(
+      label
+    )}</span><span style="font-size:15px;font-weight:700;color:${valColor};font-variant-numeric:tabular-nums;">${tmEsc(
+      val
+    )}</span><span style="font-size:10px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;">${tmEsc(
+      sub
+    )}</span></div>`;
+
+  kpiGrid.innerHTML = [
+    makeKpi(
+      tmT('总调用次数', 'Total Calls'),
+      totalCalls.toLocaleString(),
+      tmT(
+        `内置 ${Number(sum.builtinCalls) || 0} · MCP ${Number(sum.mcpCalls) || 0}`,
+        `Built-in ${Number(sum.builtinCalls) || 0} · MCP ${Number(sum.mcpCalls) || 0}`
+      )
+    ),
+    makeKpi(
+      tmT('整体成功率', 'Success Rate'),
+      totalCalls > 0 ? `${successRate}%` : '--',
+      tmT(`失败 ${Number(sum.errorCount) || 0} 次`, `${Number(sum.errorCount) || 0} errors`),
+      totalCalls > 0 && successRate < 90 ? warningTone.fg : successTone.fg
+    ),
+    makeKpi(
+      tmT('平均耗时', 'Avg Latency'),
+      formatMsHuman(sum.avgDurationMs),
+      tmT(
+        `${Number(sum.uniqueTools) || 0} 个工具`,
+        `${Number(sum.uniqueTools) || 0} unique tools`
+      )
+    ),
+    makeKpi(
+      tmT('P95 耗时', 'P95 Latency'),
+      formatMsHuman(sum.p95DurationMs),
+      tmT(
+        `${Number(sum.uniqueMcpServers) || 0} 个 MCP 服务`,
+        `${Number(sum.uniqueMcpServers) || 0} MCP servers`
+      ),
+      Number(sum.p95DurationMs) >= 3000 ? warningTone.fg : accentTone.fg
+    )
+  ].join('');
+  container.appendChild(kpiGrid);
+
+  // Pick table rows by active filter
+  let rows = [];
+  if (tmV2State.toolsFilter === 'mcp') {
+    rows = Array.isArray(td?.mcpTools) ? td.mcpTools : [];
+  } else if (tmV2State.toolsFilter === 'servers') {
+    rows = Array.isArray(td?.mcpServers) ? td.mcpServers : [];
+  } else if (tmV2State.toolsFilter === 'builtin') {
+    rows = Array.isArray(td?.builtinTools) ? td.builtinTools : [];
+  } else {
+    rows = Array.isArray(td?.slowestTools) && td.slowestTools.length > 0
+      ? td.slowestTools
+      : Array.isArray(td?.tools)
+      ? td.tools
+      : [];
+  }
+
+  const tableBox = document.createElement('div');
+  tableBox.style.cssText = `border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};overflow:hidden;flex-shrink:0;`;
+
+  const tblHead = document.createElement('div');
+  tblHead.style.cssText =
+    'display:grid;grid-template-columns:minmax(0,1.9fr) 64px 72px 76px 76px;gap:6px;padding:7px 10px;border-bottom:1px solid var(--border);font-size:10.5px;font-weight:600;color:var(--muted-foreground);';
+  tblHead.innerHTML = `<span>${tmT(
+    tmV2State.toolsFilter === 'servers' ? 'MCP 服务名称' : '工具名称',
+    tmV2State.toolsFilter === 'servers' ? 'MCP Server' : 'Tool Name'
+  )}</span><span style="text-align:right;">${tmT('调用', 'Calls')}</span><span style="text-align:right;">${tmT(
+    '成功率',
+    'Success'
+  )}</span><span style="text-align:right;">${tmT('平均', 'Avg')}</span><span style="text-align:right;">P95</span>`;
+  tableBox.appendChild(tblHead);
+
+  if (rows.length === 0) {
+    const emptyTbl = document.createElement('div');
+    emptyTbl.style.cssText =
+      'padding:18px;text-align:center;font-size:11.5px;color:var(--muted-foreground);';
+    emptyTbl.textContent = tmT('该分组暂无调用记录', 'No tool calls recorded in this filter');
+    tableBox.appendChild(emptyTbl);
+  } else {
+    const bodyWrap = document.createElement('div');
+    bodyWrap.className = 'divide-y divide-border';
+    bodyWrap.style.cssText = 'max-height:250px;overflow-y:auto;';
+    for (const item of rows.slice(0, 30)) {
+      const name = String(item.name || item.toolName || item.serverName || 'unknown');
+      const isMcp = Boolean(item.isMcp || item.kind === 'mcp' || item.serverName);
+      const calls = Number(item.calls ?? item.totalCalls ?? item.count) || 0;
+      const sr =
+        item.successRate != null
+          ? Math.round(Number(item.successRate) * 10) / 10
+          : calls > 0
+          ? Math.round(((Number(item.successCount) || 0) / calls) * 1000) / 10
+          : 100;
+      const avgMs = Number(item.avgDurationMs) || 0;
+      const p95Ms = Number(item.p95DurationMs) || 0;
+      const isSlow = p95Ms >= 3000;
+      const isErrProne = calls >= 2 && sr < 85;
+
+      const rEl = document.createElement('div');
+      rEl.style.cssText =
+        'display:grid;grid-template-columns:minmax(0,1.9fr) 64px 72px 76px 76px;gap:6px;padding:6px 10px;align-items:center;font-size:11.5px;font-variant-numeric:tabular-nums;';
+      const kindTag =
+        tmV2State.toolsFilter === 'servers'
+          ? ''
+          : `<span style="font-size:9.5px;padding:0 4px;border-radius:4px;background:${
+              isMcp ? accentTone.bg : TM_BG_SUBTLE
+            };color:${isMcp ? accentTone.fg : 'var(--muted-foreground)'};border:1px solid ${
+              isMcp ? accentTone.bd : 'var(--border)'
+            };flex-shrink:0;">${isMcp ? 'MCP' : tmT('内置', 'Built-in')}</span>`;
+
+      rEl.innerHTML = `<span title="${tmEsc(
+        name
+      )}" style="display:inline-flex;align-items:center;gap:6px;min-width:0;">${kindTag}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--foreground);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;">${tmEsc(
+        name
+      )}</span></span><span style="text-align:right;color:var(--foreground);">${calls}</span><span style="text-align:right;font-weight:600;color:${
+        isErrProne ? dangerTone.fg : sr < 95 ? warningTone.fg : successTone.fg
+      };">${sr}%</span><span style="text-align:right;color:var(--muted-foreground);">${tmEsc(
+        formatMsHuman(avgMs)
+      )}</span><span style="text-align:right;font-weight:600;color:${
+        isSlow ? warningTone.fg : 'var(--foreground)'
+      };">${tmEsc(formatMsHuman(p95Ms))}</span>`;
+      bodyWrap.appendChild(rEl);
+    }
+    tableBox.appendChild(bodyWrap);
+  }
+  container.appendChild(tableBox);
+
+  // Slowest individual calls Top 5
+  const slowestCalls = Array.isArray(td?.slowestCalls) ? td.slowestCalls.slice(0, 5) : [];
+  if (slowestCalls.length > 0) {
+    const slowSec = document.createElement('div');
+    slowSec.style.cssText = `padding:9px 11px;border-radius:10px;border:1px solid var(--border);background:${TM_BG_CARD};display:flex;flex-direction:column;gap:5px;flex-shrink:0;`;
+    const slowHdr = document.createElement('div');
+    slowHdr.style.cssText = 'font-size:11.5px;font-weight:600;color:var(--foreground);';
+    slowHdr.textContent = tmT('单次最慢调用 Top 5', 'Top 5 Slowest Calls');
+    slowSec.appendChild(slowHdr);
+
+    for (const c of slowestCalls) {
+      const row = document.createElement('div');
+      row.style.cssText =
+        'display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;';
+      const lbl = document.createElement('span');
+      lbl.style.cssText =
+        'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--foreground);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;';
+      lbl.textContent = `${c.name || c.toolName || 'tool'}${c.serverName ? ` (${c.serverName})` : ''}`;
+      const dur = document.createElement('span');
+      dur.style.cssText = `flex-shrink:0;font-weight:600;color:${
+        c.status === 'error' || c.isError ? dangerTone.fg : warningTone.fg
+      };`;
+      dur.textContent = `${formatMsHuman(c.durationMs)}${
+        c.status === 'error' || c.isError ? ` · ${tmT('失败', 'ERR')}` : ''
+      }`;
+      row.appendChild(lbl);
+      row.appendChild(dur);
+      slowSec.appendChild(row);
+    }
+    container.appendChild(slowSec);
+  }
+
+  if (prevScroll > 0) container.scrollTop = prevScroll;
+}
+
 ctx.syncTelemetryMonitorModal = function syncTelemetryMonitorModal(force = false) {
   const modal = document.querySelector(`[data-agyplus-ext="${TELEMETRY_MODAL_ATTR}"]`);
   if (!modal) return;
+
+  const activeV2Tab = tmV2State.activeTab || 'overview';
+  const tabsBar = modal.querySelector('[data-agyplus-role="tm-v2-tabs"]');
+  if (tabsBar) {
+    const accentTone = tmTone('accent');
+    tabsBar.querySelectorAll('[data-agyplus-v2-tab]').forEach((btn) => {
+      const isAct = btn.getAttribute('data-agyplus-v2-tab') === activeV2Tab;
+      btn.style.background = isAct ? accentTone.bg : 'transparent';
+      btn.style.color = isAct ? accentTone.fg : 'var(--muted-foreground)';
+      btn.style.borderColor = isAct ? accentTone.bd : 'transparent';
+      btn.style.fontWeight = isAct ? '600' : '500';
+    });
+  }
+
+  const paneOverview = modal.querySelector('[data-agyplus-role="tm-pane-overview"]');
+  const paneContext = modal.querySelector('[data-agyplus-role="tm-pane-context"]');
+  const paneTools = modal.querySelector('[data-agyplus-role="tm-pane-tools"]');
+  if (paneOverview) paneOverview.style.display = activeV2Tab === 'overview' ? 'flex' : 'none';
+  if (paneContext) paneContext.style.display = activeV2Tab === 'context' ? 'flex' : 'none';
+  if (paneTools) paneTools.style.display = activeV2Tab === 'tools' ? 'flex' : 'none';
+
+  const colorKey = ctx.state?.colorMode || 'off';
+  const langKey = ctx.state.language;
+
+  if (activeV2Tab === 'context' && paneContext) {
+    const ctxSig = `ctx:${tmV2State.contextFetchedAt}:${tmV2State.contextLoading}:${tmV2State.contextSelectedId}:${Boolean(
+      tmV2State.contextReadCache?.[tmV2State.contextSelectedId]
+    )}:${tmV2State.contextReadLoading}:${tmV2State.contextReadError}:${tmV2State.contextError}:${langKey}:${colorKey}`;
+    if (paneContext.getAttribute('data-agyplus-sig') !== ctxSig || force) {
+      paneContext.setAttribute('data-agyplus-sig', ctxSig);
+      renderContextInspectorTab(paneContext);
+    }
+    return;
+  }
+
+  if (activeV2Tab === 'tools' && paneTools) {
+    const toolsSig = `tools:${tmV2State.toolsFetchedAt}:${tmV2State.toolsLoading}:${tmV2State.toolsDays}:${tmV2State.toolsFilter}:${tmV2State.toolsError}:${langKey}:${colorKey}`;
+    if (paneTools.getAttribute('data-agyplus-sig') !== toolsSig || force) {
+      paneTools.setAttribute('data-agyplus-sig', toolsSig);
+      renderToolsMcpTab(paneTools);
+    }
+    return;
+  }
+
   const overviewEl = modal.querySelector('[data-agyplus-role="tm-live-overview"]');
+  const subagentsEl = modal.querySelector('[data-agyplus-role="tm-subagents-section"]');
+  const anatomyEl = modal.querySelector('[data-agyplus-role="tm-context-anatomy"]');
   const trendEl = modal.querySelector('[data-agyplus-role="tm-daily-trend"]');
+  const sankeyEl = modal.querySelector('[data-agyplus-role="tm-sankey-card"]');
+  const qcalEl = modal.querySelector('[data-agyplus-role="tm-quota-calendar"]');
   const turnsEl = modal.querySelector('[data-agyplus-role="tm-turns-list"]');
   const countEl = modal.querySelector('[data-agyplus-role="tm-turns-count"]');
   if (!overviewEl || !turnsEl) return;
 
-  const colorKey = ctx.state?.colorMode || 'off';
   const data = ctx.extractConversationTelemetry() || cachedTelemetry;
   const attSig = data?.attachmentSummary
     ? `${data.attachmentSummary.count}:${data.attachmentSummary.estimatedTokens}`
     : '0';
   const sig = data
-    ? `${data.conversationId}:${data.totalSteps}:${data.turnCount}:${data.turns?.length || 0}:${data.tokPerSec}:${data.ttftSec || 0}:${data.lastTurnDurationSec}:${data.sessionActiveDurationSec}:${data.contextTokens}:${data.responseModel || ''}:${attSig}:${ctx.state.language}:${colorKey}`
-    : `empty:${ctx.state.language}:${colorKey}`;
-  const trendSig = `${data?.conversationId || 'empty'}:${data?.sessionTotalTokens || 0}:${activeUsageChartTab}:${bridgeLedgerCache.fetchedAt}:${ctx.state.language}:${colorKey}`;
+    ? `${data.conversationId}:${data.totalSteps}:${data.turnCount}:${data.turns?.length || 0}:${data.tokPerSec}:${data.ttftSec || 0}:${data.lastTurnDurationSec}:${data.sessionActiveDurationSec}:${data.contextTokens}:${data.responseModel || ''}:${attSig}:${langKey}:${colorKey}`
+    : `empty:${langKey}:${colorKey}`;
 
   if (overviewEl.getAttribute('data-agyplus-sig') !== sig || (force && !overviewEl.firstElementChild)) {
     overviewEl.setAttribute('data-agyplus-sig', sig);
     overviewEl.innerHTML = buildTelemetryOverviewHtml(data);
   }
+
+  if (subagentsEl) {
+    const subSnap = getLiveSubagentSnapshot(data?.conversationId || '');
+    const subSig = `${data?.conversationId || ''}:${subagentMonitorState.fetchedAt}:${subSnap.subagents
+      .map((x) => `${x.cascadeId}:${x.running}:${x.contextTokens}:${x.stepCount}`)
+      .join(',')}|${subSnap.parallel
+      .map((x) => `${x.cascadeId}:${x.running}:${x.contextTokens}`)
+      .join(',')}:${langKey}:${colorKey}`;
+    if (subagentsEl.getAttribute('data-agyplus-sig') !== subSig || force) {
+      subagentsEl.setAttribute('data-agyplus-sig', subSig);
+      subagentsEl.innerHTML = buildModalSubagentsHtml(subSnap);
+    }
+  }
+
+  if (anatomyEl) {
+    const compSig = tmV2State.compactionData
+      ? `${tmV2State.compactionData.totalCheckpoints || 0}:${tmV2State.compactionData.overall?.medianTokens || 0}`
+      : '0';
+    const anaSig = `${data?.conversationId || 'empty'}:${data?.contextTokens || 0}:${data?.maxContextTokens || 0}:${data?.cacheHitPct || 0}:${data?.totalSteps || 0}:${tmV2State.anatomyMode}:${compSig}:${langKey}:${colorKey}`;
+    if (anatomyEl.getAttribute('data-agyplus-sig') !== anaSig || force) {
+      anatomyEl.setAttribute('data-agyplus-sig', anaSig);
+      const html = buildContextAnatomyHtml(data, tmV2State.compactionData);
+      anatomyEl.style.display = html ? '' : 'none';
+      anatomyEl.innerHTML = html;
+    }
+  }
+
+  const trendSig = `${data?.conversationId || 'empty'}:${data?.sessionTotalTokens || 0}:${activeUsageChartTab}:${tmV2State.sankeyDate}:${bridgeLedgerCache.fetchedAt}:${langKey}:${colorKey}`;
   if (
     trendEl &&
     (trendEl.getAttribute('data-agyplus-sig') !== trendSig || (force && !trendEl.firstElementChild))
@@ -2593,9 +5027,36 @@ ctx.syncTelemetryMonitorModal = function syncTelemetryMonitorModal(force = false
     trendEl.innerHTML = build14DayUsageTrendHtml();
   }
 
+  if (sankeyEl) {
+    const showSankey = Boolean(tmV2State.sankeyVisible);
+    sankeyEl.style.display = showSankey ? '' : 'none';
+    if (showSankey) {
+      const sKey = `${tmV2State.sankeyDate}:${tmV2State.sankeyKey}:${tmV2State.sankeyLoading}:${tmV2State.sankeyError}:${tmV2State.sankeyData?.totalTokens || 0}:${langKey}:${colorKey}`;
+      if (sankeyEl.getAttribute('data-agyplus-sig') !== sKey || force) {
+        sankeyEl.setAttribute('data-agyplus-sig', sKey);
+        sankeyEl.innerHTML = buildSankeySvgHtml(
+          tmV2State.sankeyData,
+          tmV2State.sankeyDate,
+          tmV2State.sankeyLoading,
+          tmV2State.sankeyError
+        );
+      }
+    }
+  }
+
+  if (qcalEl) {
+    const qCache = typeof ctx.getCachedQuotaData === 'function' ? ctx.getCachedQuotaData() : null;
+    const byokFlag = typeof ctx.isPersonalApiKeyActive === 'function' && ctx.isPersonalApiKeyActive();
+    const qSig = `${qCache?.fetchedAt || 0}:${qCache?.groups?.length || 0}:${byokFlag}:${tmV2State.quotaZoom}:${tmV2State.quotaOffsetMs}:${langKey}:${colorKey}`;
+    if (qcalEl.getAttribute('data-agyplus-sig') !== qSig || force) {
+      qcalEl.setAttribute('data-agyplus-sig', qSig);
+      qcalEl.innerHTML = buildQuotaCalendarHtml();
+    }
+  }
+
   const turnsSig = data
-    ? `${data.conversationId}:${data.turns?.length || 0}:${data.lastTurn?.outputTokens || 0}:${data.lastTurn?.turnDurationSec || 0}:${Boolean(data.lastTurn?.isRunning)}:${data.lastTurn?.tokPerSec || 0}:${ctx.state.language}:${colorKey}`
-    : `empty:${ctx.state.language}:${colorKey}`;
+    ? `${data.conversationId}:${data.turns?.length || 0}:${data.lastTurn?.outputTokens || 0}:${data.lastTurn?.turnDurationSec || 0}:${Boolean(data.lastTurn?.isRunning)}:${data.lastTurn?.tokPerSec || 0}:${langKey}:${colorKey}`
+    : `empty:${langKey}:${colorKey}`;
   if (turnsEl.getAttribute('data-agyplus-sig') !== turnsSig || (force && !turnsEl.firstElementChild)) {
     const prevScroll = turnsEl.scrollTop;
     const prevHighlighted = turnsEl.querySelector('[data-agyplus-highlighted="true"]');
@@ -2631,8 +5092,14 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
         opts.highlightStartSec ||
         opts.highlightOutTok)
   );
+  if (hasHighlightOpt) {
+    tmV2State.activeTab = 'overview';
+  } else if (opts && ['overview', 'context', 'tools'].includes(opts.initialTab)) {
+    tmV2State.activeTab = opts.initialTab;
+  }
   if (existing) {
     syncBridgeUsageLedger(cachedTelemetry, false).catch(() => {});
+    fetchAllTrajectoriesSnapshot(false).catch(() => {});
     ctx.syncTelemetryMonitorModal(true);
     if (hasHighlightOpt) {
       highlightTurnRowInModal(existing, opts);
@@ -2654,13 +5121,13 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
   dialog.setAttribute('data-browser-occluder', 'true');
   dialog.className =
     'bg-background text-foreground rounded-2xl border border-border shadow-2xl select-none flex flex-col overflow-hidden';
-  dialog.style.cssText = `width:min(696px,calc(100vw - 24px));height:min(680px,calc(100vh - 28px));box-shadow:${TM_SHADOW_MODAL};position:relative;`;
+  dialog.style.cssText = `width:min(760px,calc(100vw - 24px));height:min(712px,calc(100vh - 28px));box-shadow:${TM_SHADOW_MODAL};position:relative;`;
 
   const clampModalOffset = (dxRaw, dyRaw) => {
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 800;
-    const dw = dialog.offsetWidth || Math.min(696, vw - 24);
-    const dh = dialog.offsetHeight || Math.min(680, vh - 28);
+    const dw = dialog.offsetWidth || Math.min(760, vw - 24);
+    const dh = dialog.offsetHeight || Math.min(712, vh - 28);
     const maxDx = Math.max(0, Math.floor((vw - dw) / 2) - 8);
     const maxDy = Math.max(0, Math.floor((vh - dh) / 2) - 8);
     return {
@@ -2679,14 +5146,42 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
   const header = document.createElement('div');
   header.setAttribute('data-agyplus-role', 'tm-drag-header');
   header.style.cssText =
-    'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border);flex-shrink:0;';
+    'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;border-bottom:1px solid var(--border);flex-shrink:0;';
 
   const titleWrap = document.createElement('div');
   titleWrap.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;';
-  titleWrap.innerHTML = `<span style="display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;background:${accentTone.bg};color:${accentTone.fg};border:1px solid ${accentTone.bd};flex-shrink:0;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span><span style="font-size:15px;font-weight:600;color:var(--foreground);line-height:1.25;">${tmT(
+  titleWrap.innerHTML = `<span style="display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;background:${accentTone.bg};color:${accentTone.fg};border:1px solid ${accentTone.bd};flex-shrink:0;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span><span style="font-size:14.5px;font-weight:600;color:var(--foreground);line-height:1.25;white-space:nowrap;">${tmT(
     '会话实时状态监测',
     'Live Session Telemetry Monitor'
   )}</span>`;
+
+  // Segmented tabs bar for Telemetry Modal v2
+  const tabsBar = document.createElement('div');
+  tabsBar.setAttribute('data-agyplus-role', 'tm-v2-tabs');
+  tabsBar.style.cssText = `display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;background:${TM_BG_SUBTLE};border:1px solid var(--border);`;
+  for (const [tabId, iconHtml, zhLbl, enLbl] of [
+    ['overview', TM_SVG_GAUGE(12), '总览与趋势', 'Overview'],
+    ['context', TM_SVG_FILE_CODE(12), '上下文规则', 'Context Rules'],
+    ['tools', TM_SVG_WRENCH(12), '工具与 MCP', 'Tools & MCP']
+  ]) {
+    const tBtn = document.createElement('button');
+    tBtn.type = 'button';
+    tBtn.setAttribute('data-agyplus-v2-tab', tabId);
+    tBtn.style.cssText =
+      'display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:6px;font-size:11.5px;border:1px solid transparent;background:transparent;color:var(--muted-foreground);cursor:pointer;line-height:1.35;outline:none;white-space:nowrap;';
+    tBtn.innerHTML = `${iconHtml}<span>${tmEsc(tmT(zhLbl, enLbl))}</span>`;
+    tBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (tmV2State.activeTab !== tabId) {
+        tmV2State.activeTab = tabId;
+        if (tabId === 'context') fetchContextInspectData(false).catch(() => {});
+        if (tabId === 'tools') fetchToolsAndCompactionData(tmV2State.toolsDays, false).catch(() => {});
+        ctx.syncTelemetryMonitorModal(true);
+      }
+    });
+    tabsBar.appendChild(tBtn);
+  }
 
   const actionsWrap = document.createElement('div');
   actionsWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-shrink:0;';
@@ -2709,8 +5204,21 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
     const labelSpan = refreshBtn.querySelector('span');
     if (labelSpan) labelSpan.textContent = tmT('刷新中…', 'Refreshing…');
     try {
-      await ctx.fetchFullConversationTurns(true);
-      await syncBridgeUsageLedger(ctx.extractConversationTelemetry() || cachedTelemetry, true);
+      if (tmV2State.activeTab === 'context') {
+        await fetchContextInspectData(true);
+      } else if (tmV2State.activeTab === 'tools') {
+        await fetchToolsAndCompactionData(tmV2State.toolsDays, true);
+      } else {
+        await ctx.fetchFullConversationTurns(true);
+        const curTelem = ctx.extractConversationTelemetry() || cachedTelemetry;
+        await Promise.all([
+          syncBridgeUsageLedger(curTelem, true),
+          fetchAllTrajectoriesSnapshot(true),
+          fetchToolsAndCompactionData(tmV2State.toolsDays, true),
+          tmV2State.sankeyVisible ? fetchSankeyBreakdownData(tmV2State.sankeyDate, true) : Promise.resolve(),
+          typeof ctx.fetchQuotaData === 'function' ? ctx.fetchQuotaData(true).catch(() => null) : Promise.resolve()
+        ]);
+      }
       ctx.syncTelemetryMonitorModal(true);
     } finally {
       refreshBusy = false;
@@ -2734,6 +5242,7 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
   actionsWrap.appendChild(closeBtn);
 
   header.appendChild(titleWrap);
+  header.appendChild(tabsBar);
   header.appendChild(actionsWrap);
 
   // Dragging via header bar with viewport boundary clamping (no grab/grabbing cursors)
@@ -2776,9 +5285,11 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
     applyPos();
   });
 
-  const body = document.createElement('div');
-  body.style.cssText =
-    'flex:1;min-height:0;display:flex;flex-direction:column;gap:12px;padding:14px 16px 16px;overflow-y:auto;';
+  // Pane 1: Overview & Trends
+  const paneOverview = document.createElement('div');
+  paneOverview.setAttribute('data-agyplus-role', 'tm-pane-overview');
+  paneOverview.style.cssText =
+    'flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;padding:12px 16px 16px;overflow-y:auto;';
 
   const overviewSec = document.createElement('div');
   overviewSec.style.cssText = 'display:flex;flex-direction:column;gap:6px;flex-shrink:0;';
@@ -2790,23 +5301,141 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
   overviewSec.appendChild(overviewTitle);
   overviewSec.appendChild(overviewSlot);
 
+  const subagentsSlot = document.createElement('div');
+  subagentsSlot.setAttribute('data-agyplus-role', 'tm-subagents-section');
+  subagentsSlot.style.cssText = 'flex-shrink:0;';
+  subagentsSlot.addEventListener('click', (e) => {
+    const jumpBtn = e.target && e.target.closest ? e.target.closest('[data-agyplus-jump-cid]') : null;
+    if (!jumpBtn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const targetCid = jumpBtn.getAttribute('data-agyplus-jump-cid');
+    if (targetCid && typeof ctx.navigateToMonitorConversation === 'function') {
+      ctx.closeTelemetryMonitorModal();
+      ctx.navigateToMonitorConversation(targetCid);
+    }
+  });
+
+  const anatomySlot = document.createElement('div');
+  anatomySlot.setAttribute('data-agyplus-role', 'tm-context-anatomy');
+  anatomySlot.style.cssText = 'flex-shrink:0;';
+  anatomySlot.addEventListener('click', (e) => {
+    const modeBtn = e.target && e.target.closest ? e.target.closest('[data-agyplus-anatomy-mode]') : null;
+    if (!modeBtn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const nextMode = modeBtn.getAttribute('data-agyplus-anatomy-mode') === 'waffle' ? 'waffle' : 'treemap';
+    if (tmV2State.anatomyMode !== nextMode) {
+      tmV2State.anatomyMode = nextMode;
+      ctx.syncTelemetryMonitorModal(false);
+    }
+  });
+
   const trendSlot = document.createElement('div');
   trendSlot.setAttribute('data-agyplus-role', 'tm-daily-trend');
   trendSlot.style.cssText = 'flex-shrink:0;';
   trendSlot.addEventListener('click', (e) => {
     const tabBtn = e.target && e.target.closest ? e.target.closest('[data-agyplus-tm-tab]') : null;
-    if (!tabBtn) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const nextTab = tabBtn.getAttribute('data-agyplus-tm-tab') === '52w' ? '52w' : '14d';
-    if (activeUsageChartTab !== nextTab) {
-      activeUsageChartTab = nextTab;
+    if (tabBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const nextTab = tabBtn.getAttribute('data-agyplus-tm-tab') === '52w' ? '52w' : '14d';
+      if (activeUsageChartTab !== nextTab) {
+        activeUsageChartTab = nextTab;
+        if (nextTab === '52w') {
+          tmV2State.sankeyVisible = true;
+          fetchSankeyBreakdownData(tmV2State.sankeyDate, false).catch(() => {});
+        }
+        ctx.syncTelemetryMonitorModal(false);
+      }
+      return;
+    }
+    const dayCell = e.target && e.target.closest ? e.target.closest('[data-agyplus-heatmap-date]') : null;
+    if (dayCell) {
+      e.preventDefault();
+      e.stopPropagation();
+      const clickedDate = String(dayCell.getAttribute('data-agyplus-heatmap-date') || '').trim();
+      if (!clickedDate) return;
+      tmV2State.sankeyDate = tmV2State.sankeyDate === clickedDate ? '' : clickedDate;
+      tmV2State.sankeyVisible = true;
+      fetchSankeyBreakdownData(tmV2State.sankeyDate, true).catch(() => {});
       ctx.syncTelemetryMonitorModal(false);
     }
   });
 
+  const sankeySlot = document.createElement('div');
+  sankeySlot.setAttribute('data-agyplus-role', 'tm-sankey-card');
+  sankeySlot.style.cssText = 'flex-shrink:0;display:none;';
+  sankeySlot.addEventListener('click', (e) => {
+    const resetBtn = e.target && e.target.closest ? e.target.closest('[data-agyplus-sankey-reset]') : null;
+    if (resetBtn) {
+      e.preventDefault();
+      tmV2State.sankeyDate = '';
+      fetchSankeyBreakdownData('', true).catch(() => {});
+      ctx.syncTelemetryMonitorModal(false);
+      return;
+    }
+    const hideBtn = e.target && e.target.closest ? e.target.closest('[data-agyplus-sankey-close]') : null;
+    if (hideBtn) {
+      e.preventDefault();
+      tmV2State.sankeyVisible = false;
+      tmV2State.sankeyDate = '';
+      ctx.syncTelemetryMonitorModal(false);
+    }
+  });
+  sankeySlot.addEventListener('mouseover', (e) => {
+    const tipNode = e.target && e.target.closest ? e.target.closest('[data-agyplus-sankey-tip]') : null;
+    const readout = sankeySlot.querySelector('[data-agyplus-role="tm-sankey-readout"] span');
+    if (tipNode && readout) {
+      readout.textContent = tipNode.getAttribute('data-agyplus-sankey-tip') || '';
+      if (tipNode.tagName.toLowerCase() === 'path') {
+        tipNode.setAttribute('fill-opacity', '0.52');
+      }
+    }
+  });
+  sankeySlot.addEventListener('mouseout', (e) => {
+    const tipNode = e.target && e.target.closest ? e.target.closest('[data-agyplus-sankey-tip]') : null;
+    if (tipNode && tipNode.tagName.toLowerCase() === 'path') {
+      tipNode.setAttribute('fill-opacity', '0.24');
+    }
+    const readoutWrap = sankeySlot.querySelector('[data-agyplus-role="tm-sankey-readout"]');
+    const readout = readoutWrap ? readoutWrap.querySelector('span') : null;
+    if (tipNode && readout && readoutWrap) {
+      readout.textContent = readoutWrap.getAttribute('data-agyplus-default') || '';
+    }
+  });
+
+  const qcalSlot = document.createElement('div');
+  qcalSlot.setAttribute('data-agyplus-role', 'tm-quota-calendar');
+  qcalSlot.style.cssText = 'flex-shrink:0;';
+  qcalSlot.addEventListener('click', (e) => {
+    const panBtn = e.target && e.target.closest ? e.target.closest('[data-agyplus-qcal-pan]') : null;
+    if (panBtn) {
+      e.preventDefault();
+      const dir = Number(panBtn.getAttribute('data-agyplus-qcal-pan')) || 0;
+      const stepMs =
+        tmV2State.quotaZoom === '24h'
+          ? 6 * 3600 * 1000
+          : tmV2State.quotaZoom === '14d'
+          ? 4 * 86400 * 1000
+          : 2 * 86400 * 1000;
+      tmV2State.quotaOffsetMs = dir === 0 ? 0 : (Number(tmV2State.quotaOffsetMs) || 0) + dir * stepMs;
+      ctx.syncTelemetryMonitorModal(false);
+      return;
+    }
+    const zoomBtn = e.target && e.target.closest ? e.target.closest('[data-agyplus-qcal-zoom]') : null;
+    if (zoomBtn) {
+      e.preventDefault();
+      const z = zoomBtn.getAttribute('data-agyplus-qcal-zoom');
+      if (['24h', '7d', '14d'].includes(z) && tmV2State.quotaZoom !== z) {
+        tmV2State.quotaZoom = z;
+        ctx.syncTelemetryMonitorModal(false);
+      }
+    }
+  });
+
   const turnsSec = document.createElement('div');
-  turnsSec.style.cssText = 'flex:1;min-height:150px;display:flex;flex-direction:column;gap:6px;';
+  turnsSec.style.cssText = 'flex:1;min-height:150px;display:flex;flex-direction:column;gap:6px;flex-shrink:0;';
   const turnsHeader = document.createElement('div');
   turnsHeader.style.cssText =
     'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;';
@@ -2818,17 +5447,35 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
   const turnsList = document.createElement('div');
   turnsList.setAttribute('data-agyplus-role', 'tm-turns-list');
   turnsList.className = 'rounded-xl border border-border overflow-y-auto divide-y divide-border';
-  turnsList.style.cssText = `flex:1;min-height:120px;background:${TM_BG_CARD};`;
+  turnsList.style.cssText = `min-height:140px;max-height:260px;background:${TM_BG_CARD};`;
 
   turnsSec.appendChild(turnsHeader);
   turnsSec.appendChild(turnsList);
 
-  body.appendChild(overviewSec);
-  body.appendChild(trendSlot);
-  body.appendChild(turnsSec);
+  paneOverview.appendChild(overviewSec);
+  paneOverview.appendChild(subagentsSlot);
+  paneOverview.appendChild(anatomySlot);
+  paneOverview.appendChild(trendSlot);
+  paneOverview.appendChild(sankeySlot);
+  paneOverview.appendChild(qcalSlot);
+  paneOverview.appendChild(turnsSec);
+
+  // Pane 2: Secure Read-Only Context Inspector (P2-2)
+  const paneContext = document.createElement('div');
+  paneContext.setAttribute('data-agyplus-role', 'tm-pane-context');
+  paneContext.style.cssText =
+    'flex:1;min-height:0;display:none;flex-direction:column;gap:10px;padding:12px 16px 16px;overflow:hidden;';
+
+  // Pane 3: Tool & MCP Latency / Failure Analytics (P2-7)
+  const paneTools = document.createElement('div');
+  paneTools.setAttribute('data-agyplus-role', 'tm-pane-tools');
+  paneTools.style.cssText =
+    'flex:1;min-height:0;display:none;flex-direction:column;gap:10px;padding:12px 16px 16px;overflow-y:auto;';
 
   dialog.appendChild(header);
-  dialog.appendChild(body);
+  dialog.appendChild(paneOverview);
+  dialog.appendChild(paneContext);
+  dialog.appendChild(paneTools);
   overlay.appendChild(dialog);
 
   overlay.addEventListener('click', (e) => {
@@ -2856,7 +5503,19 @@ ctx.openTelemetryMonitorModal = function openTelemetryMonitorModal(opts = {}) {
     highlightTurnRowInModal(overlay, opts);
   }
 
+  // Trigger background data enrichment gracefully
   syncBridgeUsageLedger(ctx.extractConversationTelemetry() || cachedTelemetry, true).catch(() => {});
+  fetchAllTrajectoriesSnapshot(false).catch(() => {});
+  fetchToolsAndCompactionData(tmV2State.toolsDays, false).catch(() => {});
+  if (tmV2State.activeTab === 'context') {
+    fetchContextInspectData(false).catch(() => {});
+  }
+  if (typeof ctx.getCachedQuotaData === 'function' && !ctx.getCachedQuotaData() && typeof ctx.fetchQuotaData === 'function') {
+    ctx.fetchQuotaData(false).then(() => ctx.syncTelemetryMonitorModal(false)).catch(() => {});
+  }
+  if (tmV2State.sankeyVisible) {
+    fetchSankeyBreakdownData(tmV2State.sankeyDate, false).catch(() => {});
+  }
 
   ctx.fetchFullConversationTurns(false).then(() => {
     ctx.syncTelemetryMonitorModal(false);
@@ -3051,6 +5710,82 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
   ].join('');
   card.appendChild(grid);
 
+  // Subagents & Parallel Sessions compact summary inside popover
+  const subagentsBox = document.createElement('div');
+  subagentsBox.setAttribute('data-agyplus-role', 'popover-subagents-section');
+  subagentsBox.style.cssText = 'display:none;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid var(--border);';
+  const renderPopoverSubagents = (snap) => {
+    if (!subagentsBox.isConnected) return;
+    const subs = Array.isArray(snap?.subagents) ? snap.subagents : [];
+    const pars = Array.isArray(snap?.parallel) ? snap.parallel : [];
+    const combined = [
+      ...subs.map((x) => ({ ...x, _group: 'subagent' })),
+      ...pars.map((x) => ({ ...x, _group: 'parallel' }))
+    ];
+    if (combined.length === 0) {
+      subagentsBox.style.display = 'none';
+      subagentsBox.textContent = '';
+      return;
+    }
+    subagentsBox.style.display = 'flex';
+    subagentsBox.textContent = '';
+    const hdr = document.createElement('div');
+    hdr.style.cssText =
+      'display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;color:var(--muted-foreground);';
+    const countParts = [];
+    if (subs.length > 0) countParts.push(tmT(`${subs.length} 个子代理`, `${subs.length} Subagents`));
+    if (pars.length > 0) countParts.push(tmT(`${pars.length} 个并行`, `${pars.length} Parallel`));
+    hdr.innerHTML = `<span style="display:inline-flex;align-items:center;gap:4px;font-weight:600;color:var(--foreground);">${TM_SVG_BRANCH(
+      11
+    )}<span>${tmT('子代理与并行会话', 'Subagents & Parallel')}</span></span><span style="font-variant-numeric:tabular-nums;">${tmEsc(
+      countParts.join(' · ')
+    )}</span>`;
+    subagentsBox.appendChild(hdr);
+
+    const listWrap = document.createElement('div');
+    listWrap.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-height:112px;overflow-y:auto;';
+    const successTone = tmTone('success', true);
+    for (const item of combined.slice(0, 4)) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:${TM_BG_SUBTLE};cursor:pointer;text-align:left;width:100%;outline:none;`;
+      const dotColor = item.running
+        ? successTone.fg
+        : item.killed
+        ? TM_COLOR_DANGER
+        : 'var(--muted-foreground)';
+      const roleTag = item.subagentRole || item.subagentTypeName || (item._group === 'parallel' ? tmT('并行', 'Parallel') : tmT('子代理', 'Subagent'));
+      const cap = item.maxContextTokens || DEFAULT_CONTEXT_WINDOW_CAP;
+      const pct = item.contextTokens > 0 ? Math.min(100, Math.round((item.contextTokens / cap) * 100)) : 0;
+      const rightStat =
+        item.contextTokens > 0
+          ? `${formatCompactTokens(item.contextTokens)} (${pct}%)`
+          : item.stepCount > 0
+          ? `${item.stepCount} ${tmT('步', 'steps')}`
+          : item.running
+          ? tmT('运行中', 'Running')
+          : tmT('空闲', 'Idle');
+      row.innerHTML = `<span style="display:inline-flex;align-items:center;gap:5px;min-width:0;flex:1;"><span style="width:6px;height:6px;border-radius:9999px;background:${dotColor};flex-shrink:0;"></span><span style="font-size:10px;padding:0 4px;border-radius:4px;background:var(--background);border:1px solid var(--border);color:var(--muted-foreground);flex-shrink:0;max-width:74px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${tmEsc(
+        roleTag
+      )}</span><span style="font-size:11px;color:var(--foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${tmEsc(
+        item.title
+      )}</span></span><span style="font-size:10.5px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;flex-shrink:0;">${tmEsc(
+        rightStat
+      )}</span>`;
+      row.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        ctx.closeTelemetryPopover();
+        if (typeof ctx.navigateToMonitorConversation === 'function') {
+          ctx.navigateToMonitorConversation(item.cascadeId);
+        }
+      });
+      listWrap.appendChild(row);
+    }
+    subagentsBox.appendChild(listWrap);
+  };
+  card.appendChild(subagentsBox);
+
   // Session Cumulative Footer
   const footer = document.createElement('div');
   footer.style.cssText =
@@ -3079,12 +5814,26 @@ ctx.openTelemetryPopover = function openTelemetryPopover(anchorEl) {
   window.addEventListener('keydown', window.__AGYPLUS_TPOP_ESC_HANDLER__, true);
 
   document.body.appendChild(overlay);
+  renderPopoverSubagents(getLiveSubagentSnapshot(data.conversationId));
   positionPopoverNearAnchor(card, anchorEl, {
     align: 'left',
     margin: 12,
     fallbackW: 332,
-    fallbackH: hasModelBar ? 296 : 264
+    fallbackH: hasModelBar ? 320 : 284
   });
+  fetchAllTrajectoriesSnapshot(false)
+    .then((snap) => {
+      renderPopoverSubagents(snap);
+      if (card.isConnected) {
+        positionPopoverNearAnchor(card, anchorEl, {
+          align: 'left',
+          margin: 12,
+          fallbackW: 332,
+          fallbackH: 320
+        });
+      }
+    })
+    .catch(() => {});
 };
 
 function isTmCollapsedFloatingCard(cardEl) {
@@ -4200,7 +6949,10 @@ ctx.openSnippetsPopover = function openSnippetsPopover(anchorEl, cardEl, initial
     promptArea.setAttribute('data-agyplus-role', 'snippet-form-prompt');
     promptArea.rows = 3;
     promptArea.value = editorState.prompt || '';
-    promptArea.placeholder = tmT('输入提示词正文…', 'Enter prompt content…');
+    promptArea.placeholder = tmT(
+      '输入提示词正文（支持 $1..$9、$ARGUMENTS、$KEY 占位符）…',
+      'Enter prompt content (supports $1..$9, $ARGUMENTS, $KEY placeholders)…'
+    );
     promptArea.spellcheck = false;
     promptArea.style.cssText =
       'width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--background);color:var(--foreground);font-size:11.5px;line-height:1.45;resize:vertical;min-height:60px;max-height:130px;outline:none;font-family:inherit;';
@@ -4341,7 +7093,7 @@ ctx.openSnippetsPopover = function openSnippetsPopover(anchorEl, cardEl, initial
 
       for (const item of filteredCustoms) {
         const entryIndex = snippetVisibleEntries.length;
-        snippetVisibleEntries.push({ prompt: item.prompt });
+        snippetVisibleEntries.push({ title: item.title, prompt: item.prompt });
 
         const row = document.createElement('div');
         row.setAttribute('data-agyplus-role', 'custom-snippet-row');
@@ -4372,9 +7124,7 @@ ctx.openSnippetsPopover = function openSnippetsPopover(anchorEl, cardEl, initial
           e.preventDefault();
           e.stopPropagation();
           ctx.closeSnippetsPopover();
-          if (typeof ctx.insertPromptIntoActiveComposer === 'function') {
-            ctx.insertPromptIntoActiveComposer(item.prompt, { cardEl });
-          }
+          applySnippetSelectionToComposer(item.title, item.prompt, cardEl);
         });
 
         const editBtn = document.createElement('button');
@@ -4494,7 +7244,7 @@ ctx.openSnippetsPopover = function openSnippetsPopover(anchorEl, cardEl, initial
       for (const tpl of filteredBuiltins) {
         const promptText = tmT(tpl.zhPrompt, tpl.enPrompt);
         const entryIndex = snippetVisibleEntries.length;
-        snippetVisibleEntries.push({ prompt: promptText });
+        snippetVisibleEntries.push({ title: tmT(tpl.zhTitle, tpl.enTitle), prompt: promptText });
 
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -4516,9 +7266,7 @@ ctx.openSnippetsPopover = function openSnippetsPopover(anchorEl, cardEl, initial
           e.preventDefault();
           e.stopPropagation();
           ctx.closeSnippetsPopover();
-          if (typeof ctx.insertPromptIntoActiveComposer === 'function') {
-            ctx.insertPromptIntoActiveComposer(promptText, { cardEl });
-          }
+          applySnippetSelectionToComposer(tmT(tpl.zhTitle, tpl.enTitle), promptText, cardEl);
         });
         snippetRowEls.push(btn);
         bodyScroll.appendChild(btn);
@@ -4657,9 +7405,9 @@ ctx.openSnippetsPopover = function openSnippetsPopover(anchorEl, cardEl, initial
       } else if (e.key === 'Enter' && !e.isComposing) {
         e.preventDefault();
         const target = snippetVisibleEntries[snippetSelectedIdx] || snippetVisibleEntries[0];
-        if (target && typeof ctx.insertPromptIntoActiveComposer === 'function') {
+        if (target) {
           ctx.closeSnippetsPopover();
-          ctx.insertPromptIntoActiveComposer(target.prompt, { cardEl });
+          applySnippetSelectionToComposer(target.title || '', target.prompt, cardEl);
         }
       }
     });
@@ -4797,6 +7545,601 @@ ctx.syncPromptSnippetsButtons = function syncPromptSnippetsButtons() {
     }
   }
 };
+
+// === P1-6: Parameterized Prompt Template Expansion (/tpl:<name> <args...>) ===
+const PARAM_TEMPLATE_BAR_ATTR = 'param-template-bar';
+
+function tokenizeTemplateArgs(argStr) {
+  const raw = String(argStr || '').trim();
+  const tokens = [];
+  let i = 0;
+  while (i < raw.length) {
+    while (i < raw.length && /\s/.test(raw[i])) i += 1;
+    if (i >= raw.length) break;
+    let tok = '';
+    let inQuote = '';
+    while (i < raw.length) {
+      const ch = raw[i];
+      if (inQuote) {
+        if (ch === '\\' && i + 1 < raw.length) {
+          tok += raw[i + 1];
+          i += 2;
+          continue;
+        }
+        if (ch === inQuote) {
+          inQuote = '';
+          i += 1;
+          continue;
+        }
+        tok += ch;
+        i += 1;
+      } else {
+        if (/\s/.test(ch)) break;
+        if (ch === '"' || ch === "'") {
+          inQuote = ch;
+          i += 1;
+          continue;
+        }
+        if (ch === '\\' && i + 1 < raw.length) {
+          tok += raw[i + 1];
+          i += 2;
+          continue;
+        }
+        tok += ch;
+        i += 1;
+      }
+    }
+    tokens.push(tok);
+  }
+
+  const positional = [];
+  const named = {};
+  for (const token of tokens) {
+    const namedMatch = token.match(/^\$?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+    if (namedMatch) {
+      const key = namedMatch[1];
+      const val = namedMatch[2];
+      named[key] = val;
+      named[key.toUpperCase()] = val;
+    } else {
+      positional.push(token);
+    }
+  }
+
+  return { rawArgs: raw, tokens, positional, named };
+}
+
+function extractTemplatePlaceholders(templateText) {
+  const src = String(templateText || '');
+  const positional = [];
+  const positionalSet = new Set();
+  const named = [];
+  const namedSet = new Set();
+  const namedDefaults = {};
+  let hasArguments = false;
+
+  const re = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\$(ARGUMENTS|[1-9]|[A-Za-z_][A-Za-z0-9_]*)/g;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    if (m[1]) {
+      const key = m[1];
+      if (key === 'ARGUMENTS') {
+        hasArguments = true;
+      } else {
+        if (!namedSet.has(key)) {
+          namedSet.add(key);
+          named.push(key);
+        }
+        if (m[2] !== undefined) namedDefaults[key] = m[2];
+      }
+    } else if (m[3]) {
+      const tok = m[3];
+      if (tok === 'ARGUMENTS') {
+        hasArguments = true;
+      } else if (/^[1-9]$/.test(tok)) {
+        const idx = Number(tok);
+        if (!positionalSet.has(idx)) {
+          positionalSet.add(idx);
+          positional.push(idx);
+        }
+      } else if (!namedSet.has(tok)) {
+        namedSet.add(tok);
+        named.push(tok);
+      }
+    }
+  }
+  positional.sort((a, b) => a - b);
+  return { positional, named, namedDefaults, hasArguments };
+}
+
+function expandParameterizedTemplate(templateText, argStr = '', extraValues = {}) {
+  const src = String(templateText || '');
+  const parsedArgs = tokenizeTemplateArgs(argStr);
+  const ph = extractTemplatePlaceholders(src);
+
+  const namedValues = { ...parsedArgs.named };
+  const positionalValues = [...parsedArgs.positional];
+  if (extraValues && typeof extraValues === 'object') {
+    for (const [k, v] of Object.entries(extraValues)) {
+      if (v == null) continue;
+      const valStr = String(v);
+      if (/^[1-9]$/.test(k)) {
+        positionalValues[Number(k) - 1] = valStr;
+      } else if (k === 'ARGUMENTS') {
+        parsedArgs.rawArgs = valStr;
+      } else {
+        namedValues[k] = valStr;
+      }
+    }
+  }
+
+  const missingNamed = [];
+  for (const key of ph.named) {
+    const resolved =
+      namedValues[key] !== undefined
+        ? namedValues[key]
+        : namedValues[key.toUpperCase()] !== undefined
+        ? namedValues[key.toUpperCase()]
+        : ph.namedDefaults[key];
+    if (resolved === undefined || String(resolved).trim() === '') {
+      missingNamed.push(key);
+    }
+  }
+
+  const missingPositional = [];
+  for (const idx of ph.positional) {
+    if (positionalValues[idx - 1] === undefined || String(positionalValues[idx - 1]).trim() === '') {
+      missingPositional.push(idx);
+    }
+  }
+
+  const re = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\$(ARGUMENTS|[1-9]|[A-Za-z_][A-Za-z0-9_]*)/g;
+  const expandedText = src.replace(re, (full, bracedKey, defVal, bareTok) => {
+    const key = bracedKey || bareTok;
+    if (key === 'ARGUMENTS') {
+      return parsedArgs.rawArgs || '';
+    }
+    if (/^[1-9]$/.test(key)) {
+      const v = positionalValues[Number(key) - 1];
+      return v !== undefined ? String(v) : '';
+    }
+    if (namedValues[key] !== undefined) return String(namedValues[key]);
+    if (namedValues[key.toUpperCase()] !== undefined) return String(namedValues[key.toUpperCase()]);
+    if (defVal !== undefined) return String(defVal);
+    return full;
+  });
+
+  return {
+    ok: missingNamed.length === 0,
+    expandedText,
+    missingNamed,
+    missingPositional,
+    placeholders: ph,
+    parsedArgs
+  };
+}
+
+function findTemplateByName(rawName) {
+  const needle = String(rawName || '')
+    .trim()
+    .replace(/^["']|["']$/g, '');
+  if (!needle) return null;
+  const norm = (s) =>
+    String(s || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[\s_-]+/g, '');
+  const needleLow = needle.toLowerCase();
+  const needleNorm = norm(needle);
+
+  const customs = loadCustomSnippets();
+  for (const it of customs) {
+    const tLow = String(it.title || '').trim().toLowerCase();
+    const idLow = String(it.id || '').trim().toLowerCase();
+    if (tLow === needleLow || idLow === needleLow || norm(it.title) === needleNorm) {
+      return { id: it.id, title: it.title, prompt: it.prompt, source: 'custom' };
+    }
+  }
+  for (const tpl of BUILTIN_SNIPPETS) {
+    const cands = [tpl.id, tpl.zhTitle, tpl.enTitle];
+    if (
+      cands.some((c) => {
+        const s = String(c || '').trim().toLowerCase();
+        return s === needleLow || norm(s) === needleNorm;
+      })
+    ) {
+      return {
+        id: tpl.id,
+        title: tmT(tpl.zhTitle, tpl.enTitle),
+        prompt: tmT(tpl.zhPrompt, tpl.enPrompt),
+        source: 'builtin'
+      };
+    }
+  }
+  return null;
+}
+
+function parseTemplateInvocationText(rawText) {
+  const text = String(rawText || '').trim();
+  if (!/^\/tpl:/i.test(text)) return null;
+  const quoted = text.match(/^\/tpl:"([^"]+)"(?:\s+([\s\S]*))?$/i);
+  if (quoted) {
+    return { name: quoted[1], argStr: String(quoted[2] || '') };
+  }
+  const simple = text.match(/^\/tpl:([^\s]+)(?:\s+([\s\S]*))?$/i);
+  if (simple) {
+    return { name: simple[1], argStr: String(simple[2] || '') };
+  }
+  return null;
+}
+
+ctx.tokenizeTemplateArgs = tokenizeTemplateArgs;
+ctx.extractTemplatePlaceholders = extractTemplatePlaceholders;
+ctx.expandParameterizedTemplate = expandParameterizedTemplate;
+ctx.findTemplateByName = findTemplateByName;
+ctx.parseTemplateInvocationText = parseTemplateInvocationText;
+
+ctx.closeParamTemplateBar = function closeParamTemplateBar() {
+  document
+    .querySelectorAll(`[data-agyplus-ext="${PARAM_TEMPLATE_BAR_ATTR}"]`)
+    .forEach((el) => el.remove());
+};
+
+function triggerComposerSendButton(cardEl) {
+  const card = resolveTmActiveComposerCard(cardEl);
+  if (!card) return false;
+  const sendBtn = card.querySelector(
+    '[data-testid="input-send-button"], button[aria-label="Send"], button[aria-label="发送"]'
+  );
+  if (sendBtn && !sendBtn.disabled) {
+    sendBtn.setAttribute('data-agyplus-tpl-bypass', 'true');
+    sendBtn.click();
+    setTimeout(() => {
+      if (sendBtn.isConnected) sendBtn.removeAttribute('data-agyplus-tpl-bypass');
+    }, 80);
+    return true;
+  }
+  return false;
+}
+
+function openParamTemplateFillBar(cardEl, opts = {}) {
+  ctx.closeParamTemplateBar();
+  const card = resolveTmActiveComposerCard(cardEl);
+  if (!card || !card.parentElement) return;
+
+  const {
+    title = '',
+    prompt = '',
+    argStr = '',
+    missingNamed = [],
+    missingPositional = [],
+    notFoundName = '',
+    rawDraft = ''
+  } = opts;
+
+  const bar = document.createElement('div');
+  bar.setAttribute('data-agyplus-ext', PARAM_TEMPLATE_BAR_ATTR);
+  bar.setAttribute('translate', 'no');
+  bar.style.cssText = `margin:0 0 6px;padding:8px 10px;border-radius:10px;border:1px solid ${TM_BD_ACCENT};background:var(--background);color:var(--foreground);box-shadow:${TM_SHADOW_POP};display:flex;flex-direction:column;gap:7px;font-size:12px;`;
+
+  const hdr = document.createElement('div');
+  hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
+
+  const hdrLeft = document.createElement('div');
+  hdrLeft.style.cssText = 'display:inline-flex;align-items:center;gap:6px;min-width:0;font-weight:600;font-size:12px;';
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', tmT('关闭', 'Close'));
+  closeBtn.style.cssText =
+    'width:22px;height:22px;border-radius:6px;border:none;background:transparent;color:var(--muted-foreground);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;outline:none;';
+  closeBtn.innerHTML = TM_SVG_CLOSE(13);
+  closeBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    ctx.closeParamTemplateBar();
+  });
+
+  if (notFoundName) {
+    hdrLeft.innerHTML = `${TM_SVG_ALERT(13, TM_COLOR_WARNING)}<span>${tmEsc(
+      tmT(`未找到模板「${notFoundName}」`, `Template "${notFoundName}" not found`)
+    )}</span>`;
+    hdr.appendChild(hdrLeft);
+    hdr.appendChild(closeBtn);
+    bar.appendChild(hdr);
+
+    const actRow = document.createElement('div');
+    actRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+    const hint = document.createElement('span');
+    hint.style.cssText = 'font-size:11px;color:var(--muted-foreground);';
+    hint.textContent = tmT(
+      '可打开模板库查看可用名称，或按原样发送当前内容',
+      'Open snippets library to check names, or send text as-is'
+    );
+    const sendRawBtn = document.createElement('button');
+    sendRawBtn.type = 'button';
+    sendRawBtn.style.cssText =
+      'padding:3px 9px;border-radius:6px;font-size:11px;font-weight:600;border:1px solid var(--border);background:var(--secondary);color:var(--foreground);cursor:pointer;outline:none;';
+    sendRawBtn.textContent = tmT('仍按原样发送', 'Send As-Is');
+    sendRawBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      ctx.closeParamTemplateBar();
+      card.setAttribute('data-agyplus-tpl-skip-once', rawDraft);
+      triggerComposerSendButton(card);
+    });
+    actRow.appendChild(hint);
+    actRow.appendChild(sendRawBtn);
+    bar.appendChild(actRow);
+    card.parentElement.insertBefore(bar, card);
+    return;
+  }
+
+  const parsed = tokenizeTemplateArgs(argStr);
+  const ph = extractTemplatePlaceholders(prompt);
+  const fieldsToFill = [];
+  for (const key of ph.named) {
+    const existingVal =
+      parsed.named[key] ?? parsed.named[key.toUpperCase()] ?? ph.namedDefaults[key] ?? '';
+    fieldsToFill.push({
+      key,
+      label: `$${key}`,
+      required: missingNamed.includes(key) || ph.namedDefaults[key] === undefined,
+      value: existingVal
+    });
+  }
+  for (const idx of ph.positional) {
+    fieldsToFill.push({
+      key: String(idx),
+      label: `$${idx}`,
+      required: false,
+      value: parsed.positional[idx - 1] ?? ''
+    });
+  }
+  if (ph.hasArguments && fieldsToFill.length === 0) {
+    fieldsToFill.push({
+      key: 'ARGUMENTS',
+      label: '$ARGUMENTS',
+      required: false,
+      value: parsed.rawArgs || ''
+    });
+  }
+
+  hdrLeft.innerHTML = `${TM_SVG_BOLT(13, TM_COLOR_ACCENT)}<span>${tmEsc(
+    tmT(
+      `补填模板参数${title ? ` · ${title}` : ''}`,
+      `Fill Template Parameters${title ? ` · ${title}` : ''}`
+    )
+  )}</span>`;
+  hdr.appendChild(hdrLeft);
+  hdr.appendChild(closeBtn);
+  bar.appendChild(hdr);
+
+  const grid = document.createElement('div');
+  grid.style.cssText =
+    'display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px;';
+  const inputsMap = new Map();
+
+  for (const field of fieldsToFill) {
+    const cell = document.createElement('label');
+    cell.style.cssText = 'display:flex;flex-direction:column;gap:3px;min-width:0;';
+    const lbl = document.createElement('span');
+    lbl.style.cssText =
+      'font-size:11px;font-weight:500;color:var(--muted-foreground);display:inline-flex;align-items:center;gap:4px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;';
+    lbl.textContent = field.label + (field.required ? ' *' : '');
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.value = field.value;
+    inp.spellcheck = false;
+    inp.setAttribute('data-agyplus-tpl-field', field.key);
+    inp.placeholder = field.required
+      ? tmT('必填参数值…', 'Required value…')
+      : tmT('可选参数值…', 'Optional value…');
+    inp.style.cssText = `height:26px;padding:0 8px;border-radius:6px;border:1px solid ${
+      field.required && !field.value ? TM_BD_WARNING : 'var(--border)'
+    };background:var(--secondary);color:var(--foreground);font-size:11.5px;outline:none;width:100%;`;
+    inp.addEventListener('input', () => {
+      inp.style.borderColor = 'var(--border)';
+    });
+    cell.appendChild(lbl);
+    cell.appendChild(inp);
+    grid.appendChild(cell);
+    inputsMap.set(field.key, { field, inp });
+  }
+  bar.appendChild(grid);
+
+  const footer = document.createElement('div');
+  footer.style.cssText = 'display:flex;align-items:center;justify-content:flex-end;gap:6px;';
+
+  const collectAndExpand = () => {
+    const extra = {};
+    let firstMissing = null;
+    for (const [k, { field, inp }] of inputsMap.entries()) {
+      const v = String(inp.value || '').trim();
+      if (field.required && !v) {
+        inp.style.borderColor = TM_COLOR_DANGER;
+        if (!firstMissing) firstMissing = inp;
+      }
+      extra[k] = v;
+    }
+    if (firstMissing) {
+      firstMissing.focus();
+      return null;
+    }
+    const res = expandParameterizedTemplate(prompt, argStr, extra);
+    if (!res.ok) return null;
+    return res.expandedText;
+  };
+
+  const applyExpanded = (andSend) => {
+    const expanded = collectAndExpand();
+    if (expanded == null) return;
+    ctx.closeParamTemplateBar();
+    if (typeof ctx.insertPromptIntoActiveComposer === 'function') {
+      ctx.insertPromptIntoActiveComposer(expanded, { cardEl: card });
+    }
+    if (andSend) {
+      requestAnimationFrame(() => triggerComposerSendButton(card));
+    }
+  };
+
+  const fillBtn = document.createElement('button');
+  fillBtn.type = 'button';
+  fillBtn.setAttribute('data-agyplus-role', 'param-tpl-fill-btn');
+  fillBtn.style.cssText =
+    'padding:3px 10px;border-radius:6px;font-size:11px;font-weight:600;border:1px solid var(--border);background:var(--secondary);color:var(--foreground);cursor:pointer;outline:none;';
+  fillBtn.textContent = tmT('展开填入', 'Expand & Fill');
+  fillBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    applyExpanded(false);
+  });
+
+  const sendBtn = document.createElement('button');
+  sendBtn.type = 'button';
+  sendBtn.setAttribute('data-agyplus-role', 'param-tpl-send-btn');
+  sendBtn.style.cssText =
+    'padding:3px 10px;border-radius:6px;font-size:11px;font-weight:600;border:none;background:var(--primary, #2563eb);color:var(--primary-foreground, #ffffff);cursor:pointer;outline:none;';
+  sendBtn.textContent = tmT('展开并发送', 'Expand & Send');
+  sendBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    applyExpanded(true);
+  });
+
+  bar.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      ctx.closeParamTemplateBar();
+    } else if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      applyExpanded(Boolean(e.ctrlKey || e.metaKey));
+    }
+  });
+
+  footer.appendChild(fillBtn);
+  footer.appendChild(sendBtn);
+  bar.appendChild(footer);
+
+  card.parentElement.insertBefore(bar, card);
+  const firstEmpty = Array.from(inputsMap.values()).find((x) => !x.inp.value)?.inp;
+  const firstAny = Array.from(inputsMap.values())[0]?.inp;
+  setTimeout(() => {
+    const targetInp = firstEmpty || firstAny;
+    if (targetInp && targetInp.isConnected) targetInp.focus();
+  }, 16);
+}
+
+function applySnippetSelectionToComposer(title, promptText, cardEl) {
+  const ph = extractTemplatePlaceholders(promptText);
+  if (ph.named.length > 0 || ph.positional.length > 0) {
+    openParamTemplateFillBar(cardEl, {
+      title,
+      prompt: promptText,
+      argStr: '',
+      missingNamed: ph.named.filter((k) => ph.namedDefaults[k] === undefined),
+      missingPositional: ph.positional
+    });
+    return;
+  }
+  if (typeof ctx.insertPromptIntoActiveComposer === 'function') {
+    ctx.insertPromptIntoActiveComposer(promptText, { cardEl });
+  }
+}
+
+function tryInterceptParamTemplateSend(cardEl, event) {
+  if (ctx.state.nativePreviewMode || ctx.state.promptSnippetsEnabled === false) return false;
+  const card = resolveTmActiveComposerCard(cardEl);
+  if (!card) return false;
+  const draft =
+    typeof ctx.extractActiveComposerText === 'function'
+      ? String(ctx.extractActiveComposerText(card) || '').trim()
+      : '';
+  if (!draft || !/^\/tpl:/i.test(draft)) return false;
+
+  const skipOnce = card.getAttribute('data-agyplus-tpl-skip-once');
+  if (skipOnce && skipOnce === draft) {
+    card.removeAttribute('data-agyplus-tpl-skip-once');
+    return false;
+  }
+
+  const inv = parseTemplateInvocationText(draft);
+  if (!inv) return false;
+
+  if (event) {
+    event.preventDefault();
+    if (typeof event.stopImmediatePropagation === 'function') {
+      event.stopImmediatePropagation();
+    } else if (typeof event.stopPropagation === 'function') {
+      event.stopPropagation();
+    }
+  }
+
+  const tpl = findTemplateByName(inv.name);
+  if (!tpl) {
+    openParamTemplateFillBar(card, { notFoundName: inv.name, rawDraft: draft });
+    return true;
+  }
+
+  const res = expandParameterizedTemplate(tpl.prompt, inv.argStr);
+  if (!res.ok) {
+    openParamTemplateFillBar(card, {
+      title: tpl.title,
+      prompt: tpl.prompt,
+      argStr: inv.argStr,
+      missingNamed: res.missingNamed,
+      missingPositional: res.missingPositional
+    });
+    return true;
+  }
+
+  if (typeof ctx.insertPromptIntoActiveComposer === 'function') {
+    ctx.insertPromptIntoActiveComposer(res.expandedText, { cardEl: card });
+    requestAnimationFrame(() => triggerComposerSendButton(card));
+  }
+  return true;
+}
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  const onParamTplKeyDown = (e) => {
+    if (ctx.state.nativePreviewMode || ctx.state.promptSnippetsEnabled === false) return;
+    if (e.key !== 'Enter' || e.isComposing || e.shiftKey || e.altKey) return;
+    const target = e.target;
+    if (!target || typeof target.closest !== 'function') return;
+    const ed = target.closest('[data-lexical-editor="true"]');
+    if (!ed) return;
+    const card = ed.closest('.surface-composer-card');
+    if (!card || isTmCollapsedFloatingCard(card)) return;
+    const isCtrlMode = ctx.state.sendKeyMode === 'ctrl-enter';
+    const isSendGesture = isCtrlMode ? Boolean(e.ctrlKey || e.metaKey) : !e.ctrlKey && !e.metaKey;
+    if (!isSendGesture) return;
+    tryInterceptParamTemplateSend(card, e);
+  };
+
+  const onParamTplSendClick = (e) => {
+    if (ctx.state.nativePreviewMode || ctx.state.promptSnippetsEnabled === false) return;
+    const target = e.target;
+    if (!target || typeof target.closest !== 'function') return;
+    const sendBtn = target.closest(
+      '[data-testid="input-send-button"], button[aria-label="Send"], button[aria-label="发送"]'
+    );
+    if (!sendBtn || sendBtn.getAttribute('data-agyplus-tpl-bypass') === 'true') return;
+    const card = sendBtn.closest('.surface-composer-card');
+    if (!card || isTmCollapsedFloatingCard(card)) return;
+    tryInterceptParamTemplateSend(card, e);
+  };
+
+  window.__AGYPLUS_TPL_KEYDOWN_HANDLER__ = onParamTplKeyDown;
+  window.__AGYPLUS_TPL_SUBMIT_CLICK_HANDLER__ = onParamTplSendClick;
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('keydown', onParamTplKeyDown, true);
+  }
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('click', onParamTplSendClick, true);
+  }
+}
 
 // === B2: Safe Auto-Approve (with High-Risk Command Guardrail) & Auto-Retry on Transient Error ===
 const autoApprovedSteps = new Set();
@@ -5439,6 +8782,12 @@ ctx.syncNativeRetryGuard = function syncNativeRetryGuard() {
       cooldownDeadlineMs: canCooldownRetry ? now + NATIVE_RETRY_COOLDOWN_SEC * 1000 : 0
     };
     nativeRetryTrippedByConvo.set(convoId, tripRecord);
+    dispatchWebhookEvent('error', {
+      conversationId: convoId,
+      title: getConversationTitleFallback(convoId),
+      summary: formatNativeRetryTripHeadline(tripRecord),
+      dedupeKey: `breaker_${tripRecord.reason}_${tripRecord.attempt}`
+    });
     if (canCooldownRetry) {
       nativeRetryCooldownCountByTurn.set(convoTurnKey, tripRecord.cooldownUsed);
     }
@@ -6146,8 +9495,32 @@ ctx.syncSafeAutoApproveAndRetry = function syncSafeAutoApproveAndRetry() {
   } else {
     const info = inspectTakeoverPermissionCard(takeoverCard);
     maybeNotifyInteractiveQuestion(takeoverCard, Boolean(info));
+    const qCardInfo = !info ? inspectInteractiveQuestionCard(takeoverCard) : null;
+    if (qCardInfo) {
+      const tmCur = cachedTelemetry;
+      dispatchWebhookEvent('approval', {
+        conversationId: tmCur?.conversationId || '',
+        title: getConversationTitleFallback(tmCur?.conversationId || ''),
+        summary: qCardInfo.preview || tmT('对话出现交互式确认卡片，等待人工选择', 'Interactive question waiting for user input'),
+        dedupeKey: `question_${qCardInfo.key}`
+      });
+    }
     if (info) {
       const safety = evaluatePermissionSafety(info.permProps.permissionSpec, info.editorText);
+      const needsHumanApproval =
+        !safety.safe || !ctx.state.autoAcceptSafe || cancelledAutoApproveSteps.has(info.stepKey);
+      if (needsHumanApproval) {
+        const tmCur = cachedTelemetry;
+        const permReason = !safety.safe
+          ? tmT(`高危护栏拦截待确认：${safety.reason}`, `High-risk guardrail pending approval: ${safety.reason}`)
+          : tmT('检测到待人工审批的工具或命令请求', 'Pending manual approval for tool or command');
+        dispatchWebhookEvent('approval', {
+          conversationId: tmCur?.conversationId || '',
+          title: getConversationTitleFallback(tmCur?.conversationId || ''),
+          summary: permReason,
+          dedupeKey: `perm_${info.stepKey}`
+        });
+      }
       let banner = takeoverCard.querySelector(`[data-agyplus-ext="${GUARDRAIL_BANNER_ATTR}"]`);
 
       if (!safety.safe) {
@@ -6266,6 +9639,20 @@ ctx.syncSafeAutoApproveAndRetry = function syncSafeAutoApproveAndRetry() {
   const cardText = extractNativeErrorCardText(errCard);
   const errInfo = classifyConversationError(cardText);
   const tm = cachedTelemetry || ctx.extractConversationTelemetry();
+
+  if (errInfo && errInfo.category !== 'none') {
+    dispatchWebhookEvent('error', {
+      conversationId: tm?.conversationId || '',
+      title: getConversationTitleFallback(tm?.conversationId || ''),
+      summary: `${tmT(errInfo.labelZh || '异常中断', errInfo.labelEn || 'Interrupted')}: ${String(
+        cardText || ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 180)}`,
+      dedupeKey: `err_${errInfo.category}_${String(cardText || '').slice(0, 40)}`
+    });
+  }
 
   syncErrorDiagnosticRecoveryBanner(errCard, errInfo, tm);
 
@@ -6404,6 +9791,7 @@ ctx.startTelemetryAndAutopilotLoop = function startTelemetryAndAutopilotLoop() {
     ctx.syncPromptSnippetsButtons();
     ctx.syncSafeAutoApproveAndRetry();
     ctx.syncNativeRetryGuard();
+    checkWebhookCompletionEvents(cachedTelemetry);
     if (typeof ctx.syncTelemetryMonitorModal === 'function') {
       ctx.syncTelemetryMonitorModal();
     }
